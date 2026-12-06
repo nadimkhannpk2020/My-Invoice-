@@ -3,9 +3,15 @@ import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
 import { downloadCSV, formatINR } from '../utils/formatters';
+import {
+  downloadPDFBlob,
+  generateLedgerPDFBlob,
+  shareFileNatively,
+} from '../utils/pdfShareUtils';
 
 export const SupplierLedgerView: React.FC = () => {
   const {
+    activeFirm,
     workspace,
     selectedSupplierId,
     setSelectedSupplierId,
@@ -49,14 +55,58 @@ export const SupplierLedgerView: React.FC = () => {
     };
   }, [entries, supplier]);
 
-  const handleExport = () => {
+  const buildStatementPDF = () => {
+    if (!supplier) return null;
+    const filename = `${supplier.name.replace(/[^\w-]+/g, '_')}_Supplier_Ledger.pdf`;
+    const blob = generateLedgerPDFBlob({
+      firm: activeFirm,
+      partyType: 'supplier',
+      partyName: supplier.name,
+      partyGstin: supplier.gstin,
+      partyPhone: supplier.phone,
+      partyEmail: supplier.email,
+      openingBalance: supplier.openingBalance,
+      currentBalance: supplier.currentBalance,
+      entries,
+    });
+    return { filename, blob };
+  };
+
+  const handleDownloadPDF = async () => {
+    const built = buildStatementPDF();
+    if (!built || !supplier) return;
+    try {
+      await downloadPDFBlob(built.filename, built.blob);
+      showToast(`Saved PDF ledger statement for ${supplier.name}`);
+    } catch {
+      showToast('Unable to generate supplier ledger PDF');
+    }
+  };
+
+  const handleSharePDF = async () => {
+    const built = buildStatementPDF();
+    if (!built || !supplier) return;
+    try {
+      const res = await shareFileNatively(
+        built.filename,
+        built.blob,
+        `Supplier Ledger - ${supplier.name}`,
+        `${activeFirm.name} · Supplier Ledger for ${supplier.name} · Payable: ${formatINR(supplier.currentBalance)} Cr`
+      );
+      showToast(res === 'shared' ? `Shared ledger statement for ${supplier.name}` : `Downloaded ${built.filename} to share`);
+    } catch {
+      showToast('Unable to share supplier ledger PDF');
+    }
+  };
+
+  const handleExportCSV = () => {
     if (!supplier) return;
     downloadCSV(
       `${supplier.name.replace(/\s+/g, '_')}_Ledger.csv`,
       ['Date', 'Ref No', 'Particulars', 'Type', 'Amount (INR)', 'Balance (INR)'],
       entries.map((e) => [e.date, e.refNo, e.particulars, e.drCr, e.amount.toFixed(2), e.balanceAfter.toFixed(2)])
     );
-    showToast(`Exported supplier ledger for ${supplier.name}`);
+    showToast(`Exported CSV ledger for ${supplier.name}`);
   };
 
   const handlePaySubmit = (e: React.FormEvent) => {
@@ -86,16 +136,39 @@ export const SupplierLedgerView: React.FC = () => {
       subtitle={supplier.name}
       backTo="supplier-master"
       headerRight={
-        <button
-          type="button"
-          onClick={handleExport}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm hover:opacity-95"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            picture_as_pdf
-          </span>
-          <span>{t('Export', 'निर्यात')}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleDownloadPDF}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm hover:opacity-95"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              picture_as_pdf
+            </span>
+            <span>PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSharePDF}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              share
+            </span>
+            <span className="hidden sm:inline">Share</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCSV}
+            title="Export CSV"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-light-on-primary/30 text-light-on-primary text-label-sm hover:opacity-95"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              download
+            </span>
+            <span className="hidden sm:inline">CSV</span>
+          </button>
+        </div>
       }
       stickyFooter={
         <div className="flex gap-2.5">

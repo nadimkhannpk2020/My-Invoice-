@@ -5,14 +5,14 @@ import { DrugSchedule } from '../types';
 import { downloadCSV } from '../utils/formatters';
 
 export const MedicineMasterView: React.FC = () => {
-  const { activeFirm, workspace, navigate, showToast } = useApp();
+  const { activeFirm, isPharmacy, itemLabel, workspace, navigate, showToast } = useApp();
   const [search, setSearch] = useState('');
   const [schFilter, setSchFilter] = useState<'ALL' | DrugSchedule>('ALL');
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return workspace.medicines.filter((m) => {
-      if (schFilter !== 'ALL' && m.schedule !== schFilter) return false;
+      if (isPharmacy && schFilter !== 'ALL' && m.schedule !== schFilter) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
@@ -22,32 +22,51 @@ export const MedicineMasterView: React.FC = () => {
         m.code.toLowerCase().includes(q)
       );
     });
-  }, [workspace.medicines, search, schFilter]);
+  }, [workspace.medicines, search, schFilter, isPharmacy]);
 
   const handleExportCsv = () => {
-    downloadCSV(
-      `${activeFirm.initials}_Medicine_Master.csv`,
-      ['Code', 'Name', 'Generic Salt', 'Manufacturer', 'Pack', 'HSN', 'GST%', 'MRP', 'Pur Rate', 'Sale Rate', 'Schedule'],
-      filtered.map((m) => [
-        m.code,
-        m.name,
-        m.genericSalt,
-        m.manufacturer,
-        m.pack,
-        m.hsn,
-        m.gstPercent,
-        m.mrp,
-        m.purRate,
-        m.saleRate,
-        m.schedule,
-      ])
-    );
-    showToast('Exported Medicine Master CSV');
+    if (isPharmacy) {
+      downloadCSV(
+        `${activeFirm.initials}_Medicine_Master.csv`,
+        ['Code', 'Medicine Name', 'Generic Salt', 'Manufacturer', 'Pack', 'HSN', 'GST%', 'MRP', 'Pur Rate', 'Sale Rate', 'Schedule'],
+        filtered.map((m) => [
+          m.code,
+          m.name,
+          m.genericSalt,
+          m.manufacturer,
+          m.pack,
+          m.hsn,
+          m.gstPercent,
+          m.mrp,
+          m.purRate,
+          m.saleRate,
+          m.schedule,
+        ])
+      );
+    } else {
+      downloadCSV(
+        `${activeFirm.initials}_Product_Master.csv`,
+        ['Code', 'Product Name', 'Description', 'Brand / Mfg', 'Pack / Unit', 'HSN', 'GST%', 'MRP', 'Pur Rate', 'Sale Rate'],
+        filtered.map((m) => [
+          m.code,
+          m.name,
+          m.genericSalt,
+          m.manufacturer,
+          m.pack,
+          m.hsn,
+          m.gstPercent,
+          m.mrp,
+          m.purRate,
+          m.saleRate,
+        ])
+      );
+    }
+    showToast(`Exported ${itemLabel} Master CSV`);
   };
 
   return (
     <LayoutShell
-      title="Medicine Master"
+      title={`${itemLabel} Master`}
       subtitle={`${workspace.medicines.length} Active SKUs · ${activeFirm.name}`}
       backTo="dashboard"
       showBottomNav
@@ -85,37 +104,43 @@ export const MedicineMasterView: React.FC = () => {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search brand, generic, HSN, barcode..."
+          placeholder={
+            isPharmacy
+              ? 'Search brand, generic, HSN, barcode...'
+              : 'Search product name, SKU code, HSN, barcode...'
+          }
           className="w-full pl-9 pr-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-body-md"
         />
       </div>
 
-      {/* Schedule Filter Chips */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {[
-          { id: 'ALL' as const, label: `All (${workspace.medicines.length})`, cls: 'bg-light-primary text-light-on-primary' },
-          { id: 'H1' as const, label: 'Schedule H1', cls: 'bg-light-secondary-container text-light-on-secondary-container' },
-          { id: 'H' as const, label: 'Schedule H', cls: 'bg-warning-container text-on-warning-container' },
-          { id: 'X' as const, label: 'Schedule X', cls: 'bg-light-error-container text-light-on-error-container' },
-          { id: 'OTC' as const, label: 'OTC', cls: 'bg-light-surface-container text-light-on-surface-variant' },
-        ].map((chip) => {
-          const active = schFilter === chip.id;
-          return (
-            <button
-              key={chip.id}
-              type="button"
-              onClick={() => setSchFilter(chip.id)}
-              className={`px-3 py-1 rounded-full text-label-sm whitespace-nowrap transition-opacity ${
-                active ? `${chip.cls} ring-2 ring-light-primary/40` : `${chip.cls} opacity-80`
-              }`}
-            >
-              {chip.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Schedule Filter Chips (Pharmacy Only) */}
+      {isPharmacy && (
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {[
+            { id: 'ALL' as const, label: `All (${workspace.medicines.length})`, cls: 'bg-light-primary text-light-on-primary' },
+            { id: 'H1' as const, label: 'Schedule H1', cls: 'bg-light-secondary-container text-light-on-secondary-container' },
+            { id: 'H' as const, label: 'Schedule H', cls: 'bg-warning-container text-on-warning-container' },
+            { id: 'X' as const, label: 'Schedule X', cls: 'bg-light-error-container text-light-on-error-container' },
+            { id: 'OTC' as const, label: 'OTC', cls: 'bg-light-surface-container text-light-on-surface-variant' },
+          ].map((chip) => {
+            const active = schFilter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setSchFilter(chip.id)}
+                className={`px-3 py-1 rounded-full text-label-sm whitespace-nowrap transition-opacity ${
+                  active ? `${chip.cls} ring-2 ring-light-primary/40` : `${chip.cls} opacity-80`
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Medicine Catalog List */}
+      {/* Catalog List */}
       <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {filtered.map((m) => (
           <article
@@ -129,22 +154,28 @@ export const MedicineMasterView: React.FC = () => {
                   {m.name}
                 </h2>
                 <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                  {m.genericSalt}
+                  {m.genericSalt || m.category}
                 </p>
               </div>
-              <span
-                className={`px-2 py-0.5 rounded text-label-sm shrink-0 ${
-                  m.schedule === 'H1'
-                    ? 'bg-light-secondary-container text-light-on-secondary-container'
-                    : m.schedule === 'H'
-                      ? 'bg-warning-container text-on-warning-container'
-                      : m.schedule === 'X'
-                        ? 'bg-light-error-container text-light-on-error-container'
-                        : 'bg-light-surface-container text-light-on-surface-variant'
-                }`}
-              >
-                {m.schedule === 'OTC' ? 'OTC' : `Sch ${m.schedule}`}
-              </span>
+              {isPharmacy ? (
+                <span
+                  className={`px-2 py-0.5 rounded text-label-sm shrink-0 ${
+                    m.schedule === 'H1'
+                      ? 'bg-light-secondary-container text-light-on-secondary-container'
+                      : m.schedule === 'H'
+                        ? 'bg-warning-container text-on-warning-container'
+                        : m.schedule === 'X'
+                          ? 'bg-light-error-container text-light-on-error-container'
+                          : 'bg-light-surface-container text-light-on-surface-variant'
+                  }`}
+                >
+                  {m.schedule === 'OTC' ? 'OTC' : `Sch ${m.schedule}`}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded text-label-sm shrink-0 bg-light-surface-container text-light-on-surface-variant font-mono">
+                  {m.code}
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">

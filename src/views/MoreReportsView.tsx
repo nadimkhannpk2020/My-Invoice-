@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { LayoutShell } from '../components/LayoutShell';
+import { Modal } from '../components/Modal';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import {
   DriveUploadConfirmModal,
   PendingDriveUpload,
 } from '../components/DriveUploadConfirmModal';
 import { PersistedState, useApp } from '../context/AppContext';
-import { ScreenId } from '../types';
+import { PurchaseEntryRecord, SalesInvoiceRecord, ScreenId } from '../types';
 import {
   downloadCSV,
   formatINR,
@@ -34,6 +35,8 @@ import {
 import { matchesFyFilter } from '../utils/dateFyUtils';
 import {
   downloadPDFBlob,
+  generateInvoicePDFBlob,
+  generatePurchasePDFBlob,
   generateReportPDFBlob,
   shareFileNatively,
 } from '../utils/pdfShareUtils';
@@ -50,6 +53,9 @@ type ReportTab =
 export const MoreReportsView: React.FC = () => {
   const {
     activeFirm,
+    isPharmacy,
+    itemLabel,
+    itemNameLabel,
     activeFy,
     availableFys,
     setActiveFy,
@@ -68,6 +74,31 @@ export const MoreReportsView: React.FC = () => {
   const [showManualFy, setShowManualFy] = useState(false);
   const [manualFyInput, setManualFyInput] = useState('');
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Searchable Sales Report & Purchase Report filters + Click-to-Open Detail Modals
+  const [salesQuery, setSalesQuery] = useState('');
+  const [salesDateFilter, setSalesDateFilter] = useState('');
+  const [salesCustomerFilter, setSalesCustomerFilter] = useState('');
+
+  const [purchaseQuery, setPurchaseQuery] = useState('');
+  const [purchaseDateFilter, setPurchaseDateFilter] = useState('');
+  const [purchaseSupplierFilter, setPurchaseSupplierFilter] = useState('');
+
+  const [selectedInvoiceForModal, setSelectedInvoiceForModal] =
+    useState<SalesInvoiceRecord | null>(null);
+  const [selectedPurchaseForModal, setSelectedPurchaseForModal] =
+    useState<PurchaseEntryRecord | null>(null);
+
+  useEffect(() => {
+    setSalesQuery('');
+    setSalesDateFilter('');
+    setSalesCustomerFilter('');
+    setPurchaseQuery('');
+    setPurchaseDateFilter('');
+    setPurchaseSupplierFilter('');
+    setSelectedInvoiceForModal(null);
+    setSelectedPurchaseForModal(null);
+  }, [activeFirm.id]);
 
   // Google Drive Auth & Cloud Backup State
   const [driveUser, setDriveUser] = useState<User | null>(() =>
@@ -134,15 +165,63 @@ export const MoreReportsView: React.FC = () => {
     [workspace.salesInvoices, activeFy]
   );
 
+  const searchedSales = useMemo(() => {
+    const q = salesQuery.trim().toLowerCase();
+    const d = salesDateFilter.trim().toLowerCase();
+    const c = salesCustomerFilter.trim().toLowerCase();
+    return filteredSales.filter((inv) => {
+      if (q) {
+        const hitNo = inv.invoiceNo.toLowerCase().includes(q);
+        const hitCust = inv.customerName.toLowerCase().includes(q);
+        const hitItem = inv.items.some((it) => it.medicineName.toLowerCase().includes(q));
+        if (!hitNo && !hitCust && !hitItem) return false;
+      }
+      if (d && !inv.date.toLowerCase().includes(d)) return false;
+      if (c && !inv.customerName.toLowerCase().includes(c)) return false;
+      return true;
+    });
+  }, [filteredSales, salesQuery, salesDateFilter, salesCustomerFilter]);
+
   const filteredPurchases = useMemo(
     () => workspace.purchaseEntries.filter((pur) => matchesFyFilter(pur.fy, pur.date, activeFy)),
     [workspace.purchaseEntries, activeFy]
   );
 
+  const searchedPurchases = useMemo(() => {
+    const q = purchaseQuery.trim().toLowerCase();
+    const d = purchaseDateFilter.trim().toLowerCase();
+    const s = purchaseSupplierFilter.trim().toLowerCase();
+    return filteredPurchases.filter((pur) => {
+      if (q) {
+        const hitNo = pur.purchaseNo.toLowerCase().includes(q);
+        const hitInv = (pur.supplierInvNo || '').toLowerCase().includes(q);
+        const hitSup = pur.supplierName.toLowerCase().includes(q);
+        const hitItem = pur.items.some((it) => it.medicineName.toLowerCase().includes(q));
+        if (!hitNo && !hitInv && !hitSup && !hitItem) return false;
+      }
+      if (d && !pur.date.toLowerCase().includes(d)) return false;
+      if (s && !pur.supplierName.toLowerCase().includes(s)) return false;
+      return true;
+    });
+  }, [filteredPurchases, purchaseQuery, purchaseDateFilter, purchaseSupplierFilter]);
+
   const filteredReturns = useMemo(
     () => workspace.returnNotes.filter((rn) => matchesFyFilter(rn.fy, rn.date, activeFy)),
     [workspace.returnNotes, activeFy]
   );
+
+  const searchedSalesTotals = useMemo(() => {
+    const totalSales = searchedSales.reduce((s, i) => s + i.grandTotal, 0);
+    const taxable = searchedSales.reduce((s, i) => s + i.taxableValue, 0);
+    const gst = searchedSales.reduce((s, i) => s + i.cgstAmt + i.sgstAmt + i.igstAmt, 0);
+    return { totalSales, taxable, gst };
+  }, [searchedSales]);
+
+  const searchedPurchaseTotals = useMemo(() => {
+    const totalPurchase = searchedPurchases.reduce((s, p) => s + p.netTotal, 0);
+    const itc = searchedPurchases.reduce((s, p) => s + p.gstInput, 0);
+    return { totalPurchase, itc };
+  }, [searchedPurchases]);
 
   const periodLabel = activeFy === 'ALL' ? 'All Financial Years' : activeFy;
 
@@ -212,7 +291,7 @@ export const MoreReportsView: React.FC = () => {
             'IGST',
             'Grand Total',
           ],
-          rows: filteredSales.map((inv) => [
+          rows: searchedSales.map((inv) => [
             inv.invoiceNo,
             inv.date,
             inv.customerName,
@@ -236,21 +315,29 @@ export const MoreReportsView: React.FC = () => {
             'Date',
             'Supplier',
             'GSTIN',
+            'Tax Mode',
             'Items',
             'Units+Free',
             'Taxable Value',
             'GST Input (ITC)',
             'Net Total',
           ],
-          rows: filteredPurchases.map((pur) => {
-            const base = pur.items.reduce((s, it) => s + it.qty * it.purRate, 0);
+          rows: searchedPurchases.map((pur) => {
+            const mode = pur.taxMode || 'excl';
+            const base =
+              pur.taxableValue ??
+              pur.items.reduce((s, it) => {
+                const lb = it.qty * it.purRate;
+                return s + (mode === 'incl' ? lb / (1 + it.gstPercent / 100) : lb);
+              }, 0);
             const units = pur.items.reduce((s, it) => s + it.qty + it.freeQty, 0);
             return [
               pur.purchaseNo,
-              pur.supplierInvNo,
+              pur.supplierInvNo || '-',
               pur.date,
               pur.supplierName,
               pur.supplierGstin || 'URP',
+              mode === 'incl' ? 'Inclusive' : 'Exclusive',
               pur.items.length,
               units,
               Number(base.toFixed(2)),
@@ -262,13 +349,13 @@ export const MoreReportsView: React.FC = () => {
       case 'sales-return':
         return {
           name: 'Sales Return Report',
-          headers: ['Credit Note No', 'Date', 'Customer', 'Medicine', 'Batch No', 'Return Qty', 'Reason', 'Credit Amount'],
+          headers: ['Credit Note No', 'Date', 'Customer', itemLabel, 'Batch No', 'Return Qty', 'Reason', 'Credit Amount'],
           rows: metrics.creditNotes.map((cn) => [
             cn.noteNo,
             cn.date,
             cn.partyName,
             cn.medicineName,
-            cn.batchNo,
+            cn.batchNo || '-',
             cn.qty,
             cn.reason,
             Number(cn.amount.toFixed(2)),
@@ -277,13 +364,13 @@ export const MoreReportsView: React.FC = () => {
       case 'purchase-return':
         return {
           name: 'Purchase Return Report',
-          headers: ['Debit Note No', 'Date', 'Supplier', 'Medicine', 'Batch No', 'Return Qty', 'Reason', 'Debit Amount'],
+          headers: ['Debit Note No', 'Date', 'Supplier', itemLabel, 'Batch No', 'Return Qty', 'Reason', 'Debit Amount'],
           rows: metrics.debitNotes.map((dn) => [
             dn.noteNo,
             dn.date,
             dn.partyName,
             dn.medicineName,
-            dn.batchNo,
+            dn.batchNo || '-',
             dn.qty,
             dn.reason,
             Number(dn.amount.toFixed(2)),
@@ -292,12 +379,12 @@ export const MoreReportsView: React.FC = () => {
       case 'stock':
         return {
           name: 'Stock Valuation',
-          headers: ['Medicine', 'Manufacturer', 'Batch No', 'Expiry', 'Open+Pur', 'Sold+Free', 'Returns/Adj', 'Available', 'PTR', 'MRP', 'Valuation (PTR)'],
+          headers: [itemLabel, 'Brand / Mfg', 'Batch No', 'Expiry', 'Open+Pur', 'Sold+Free', 'Returns/Adj', 'Available', 'Rate', 'MRP', 'Valuation'],
           rows: workspace.batches.map((b) => [
             b.medicineName,
             b.manufacturer,
-            b.batchNo,
-            b.expiry,
+            b.batchNo || '-',
+            b.expiry || '-',
             b.openPur,
             b.soldFree,
             b.returnsAdj,
@@ -387,16 +474,16 @@ export const MoreReportsView: React.FC = () => {
     switch (tabId) {
       case 'sales':
         return [
-          { label: 'Invoices', value: String(filteredSales.length) },
-          { label: 'Taxable Sales', value: formatINR(metrics.totalSalesTaxable) },
-          { label: 'Output GST', value: formatINR(metrics.outwardGst) },
-          { label: 'Total Sales', value: formatINR(metrics.totalSales) },
+          { label: 'Invoices', value: String(searchedSales.length) },
+          { label: 'Taxable Sales', value: formatINR(searchedSalesTotals.taxable) },
+          { label: 'Output GST', value: formatINR(searchedSalesTotals.gst) },
+          { label: 'Total Sales', value: formatINR(searchedSalesTotals.totalSales) },
         ];
       case 'purchase':
         return [
-          { label: 'Purchase Bills', value: String(filteredPurchases.length) },
-          { label: 'Input GST (ITC)', value: formatINR(metrics.inputCredit) },
-          { label: 'Total Purchase', value: formatINR(metrics.totalPurchase) },
+          { label: 'Purchase Bills', value: String(searchedPurchases.length) },
+          { label: 'Input GST (ITC)', value: formatINR(searchedPurchaseTotals.itc) },
+          { label: 'Total Purchase', value: formatINR(searchedPurchaseTotals.totalPurchase) },
         ];
       case 'sales-return':
         return [
@@ -410,8 +497,8 @@ export const MoreReportsView: React.FC = () => {
         ];
       case 'stock':
         return [
-          { label: 'Active Batches', value: String(workspace.batches.length) },
-          { label: 'Stock Valuation (PTR)', value: formatINR(metrics.stockValuation) },
+          { label: isPharmacy ? 'Active Batches' : 'Active Stock Lines', value: String(workspace.batches.length) },
+          { label: 'Stock Valuation', value: formatINR(metrics.stockValuation) },
         ];
       case 'expiry-reorder':
         return [
@@ -441,24 +528,88 @@ export const MoreReportsView: React.FC = () => {
     };
   };
 
-  const handleExportCurrentPDF = () => {
-    const { sheet, blob } = buildCurrentReportPdfBlob();
-    const fyTag = activeFy.replace(/\s+/g, '_');
-    downloadPDFBlob(`${activeFirm.initials}_${sheet.name.replace(/\s+/g, '_')}_${fyTag}.pdf`, blob);
-    showToast(`Saved ${sheet.name} PDF (${periodLabel})`);
+  const handleExportCurrentPDF = async () => {
+    try {
+      const { sheet, blob } = buildCurrentReportPdfBlob();
+      const fyTag = activeFy.replace(/\s+/g, '_');
+      await downloadPDFBlob(`${activeFirm.initials}_${sheet.name.replace(/\s+/g, '_')}_${fyTag}.pdf`, blob);
+      showToast(`Saved ${sheet.name} PDF (${periodLabel})`);
+    } catch {
+      showToast('Unable to generate report PDF');
+    }
   };
 
   const handleShareCurrentPDF = async () => {
-    const { sheet, blob } = buildCurrentReportPdfBlob();
-    const fyTag = activeFy.replace(/\s+/g, '_');
-    const filename = `${activeFirm.initials}_${sheet.name.replace(/\s+/g, '_')}_${fyTag}.pdf`;
-    const result = await shareFileNatively(
-      filename,
-      blob,
-      `${sheet.name} - ${activeFirm.name}`,
-      `${activeFirm.name} · ${sheet.name} (${periodLabel})`
-    );
-    showToast(result === 'shared' ? `Opened share sheet for ${sheet.name} PDF` : `Downloaded ${filename} for sharing`);
+    try {
+      const { sheet, blob } = buildCurrentReportPdfBlob();
+      const fyTag = activeFy.replace(/\s+/g, '_');
+      const filename = `${activeFirm.initials}_${sheet.name.replace(/\s+/g, '_')}_${fyTag}.pdf`;
+      const result = await shareFileNatively(
+        filename,
+        blob,
+        `${sheet.name} - ${activeFirm.name}`,
+        `${activeFirm.name} · ${sheet.name} (${periodLabel})`
+      );
+      showToast(result === 'shared' ? `Opened share sheet for ${sheet.name} PDF` : `Downloaded ${filename} for sharing`);
+    } catch {
+      showToast('Unable to share report PDF');
+    }
+  };
+
+  const handleDownloadInvoiceModalPDF = async (inv: SalesInvoiceRecord) => {
+    try {
+      const colProfile = workspace.columnProfiles[inv.formMode] || workspace.columnProfiles.pharma;
+      const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile);
+      const filename = `${inv.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`;
+      await downloadPDFBlob(filename, blob);
+      showToast(`Downloaded Invoice PDF ${inv.invoiceNo}`);
+    } catch {
+      showToast('Unable to generate Invoice PDF');
+    }
+  };
+
+  const handleShareInvoiceModalPDF = async (inv: SalesInvoiceRecord) => {
+    try {
+      const colProfile = workspace.columnProfiles[inv.formMode] || workspace.columnProfiles.pharma;
+      const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile);
+      const filename = `${inv.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`;
+      const res = await shareFileNatively(
+        filename,
+        blob,
+        `Tax Invoice ${inv.invoiceNo}`,
+        `${activeFirm.name} · Invoice ${inv.invoiceNo} · ${inv.customerName} · ${formatINR(inv.grandTotal)}`
+      );
+      showToast(res === 'shared' ? `Shared Invoice ${inv.invoiceNo}` : `Downloaded ${filename} to share`);
+    } catch {
+      showToast('Unable to share Invoice PDF');
+    }
+  };
+
+  const handleDownloadPurchaseModalPDF = async (pur: PurchaseEntryRecord) => {
+    try {
+      const blob = generatePurchasePDFBlob(activeFirm, pur);
+      const filename = `${pur.purchaseNo.replace(/[^\w-]/g, '_')}.pdf`;
+      await downloadPDFBlob(filename, blob);
+      showToast(`Downloaded Purchase PDF ${pur.purchaseNo}`);
+    } catch {
+      showToast('Unable to generate Purchase PDF');
+    }
+  };
+
+  const handleSharePurchaseModalPDF = async (pur: PurchaseEntryRecord) => {
+    try {
+      const blob = generatePurchasePDFBlob(activeFirm, pur);
+      const filename = `${pur.purchaseNo.replace(/[^\w-]/g, '_')}.pdf`;
+      const res = await shareFileNatively(
+        filename,
+        blob,
+        `Purchase Bill ${pur.purchaseNo}`,
+        `${activeFirm.name} · Purchase ${pur.purchaseNo} (${pur.supplierInvNo || '-'}) · ${pur.supplierName} · ${formatINR(pur.netTotal)}`
+      );
+      showToast(res === 'shared' ? `Shared Purchase ${pur.purchaseNo}` : `Downloaded ${filename} to share`);
+    } catch {
+      showToast('Unable to share Purchase PDF');
+    }
   };
 
   const handleExportCurrentCSV = () => {
@@ -504,7 +655,7 @@ export const MoreReportsView: React.FC = () => {
   const handleDownloadJsonBackup = () => {
     const stamp = new Date().toISOString().slice(0, 10);
     downloadJSONBackup(`MY_INVOICE_Backup_${stamp}.json`, exportBackupPayload());
-    showToast('Downloaded full 3-firm JSON backup');
+    showToast('Downloaded full 5-firm JSON backup');
   };
 
   const handleRestoreJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -594,8 +745,8 @@ export const MoreReportsView: React.FC = () => {
   };
 
   const reportTabs: Array<{ id: ReportTab; label: string; count: number }> = [
-    { id: 'sales', label: 'Sales Report', count: filteredSales.length },
-    { id: 'purchase', label: 'Purchase Report', count: filteredPurchases.length },
+    { id: 'sales', label: 'Sales Report', count: searchedSales.length },
+    { id: 'purchase', label: 'Purchase Report', count: searchedPurchases.length },
     { id: 'sales-return', label: 'Sales Return', count: metrics.creditNotes.length },
     { id: 'purchase-return', label: 'Purchase Return', count: metrics.debitNotes.length },
     { id: 'stock', label: 'Stock Valuation', count: workspace.batches.length },
@@ -649,13 +800,17 @@ export const MoreReportsView: React.FC = () => {
       subtitle: 'Payables & Payouts',
       icon: 'account_balance_wallet',
     },
-    {
-      screen: 'drug-compliance',
-      title: 'Drug Schedule Compliance',
-      subtitle: `${workspace.complianceRecords.length} H1 / H / X Logs`,
-      icon: 'verified_user',
-      badge: 'Inspector Ready',
-    },
+    ...(isPharmacy
+      ? [
+          {
+            screen: 'drug-compliance' as ScreenId,
+            title: 'Drug Schedule Compliance',
+            subtitle: `${workspace.complianceRecords.length} H1 / H / X Logs`,
+            icon: 'verified_user',
+            badge: 'Inspector Ready',
+          },
+        ]
+      : []),
     {
       screen: 'billing-docs',
       title: 'Billing & Dispatch Docs',
@@ -682,13 +837,13 @@ export const MoreReportsView: React.FC = () => {
     },
     {
       screen: 'medicine-master',
-      title: 'Medicine Master',
+      title: `${itemLabel} Master`,
       subtitle: `${workspace.medicines.length} Active SKUs`,
-      icon: 'medication',
+      icon: isPharmacy ? 'medication' : 'inventory_2',
     },
     {
       screen: 'business-selection',
-      title: '3-Firm Switcher',
+      title: '5-Firm Switcher',
       subtitle: `Active: ${activeFirm.name}`,
       icon: 'storefront',
     },
@@ -696,7 +851,7 @@ export const MoreReportsView: React.FC = () => {
 
   const activeSheet = useMemo(
     () => getReportSheet(activeReport),
-    [activeReport, workspace, metrics, filteredSales, filteredPurchases]
+    [activeReport, workspace, metrics, searchedSales, searchedPurchases, itemLabel]
   );
 
   return (
@@ -948,17 +1103,112 @@ export const MoreReportsView: React.FC = () => {
           })}
         </div>
 
+        {/* Searchable Filter Bar for Sales Report */}
+        {activeReport === 'sales' && (
+          <div className="p-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex flex-wrap items-center gap-2">
+            <div className="flex-1 min-w-[150px] relative">
+              <span className="material-symbols-outlined text-body-md text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true">
+                search
+              </span>
+              <input
+                type="text"
+                value={salesQuery}
+                onChange={(e) => setSalesQuery(e.target.value)}
+                placeholder="Search Invoice No / Item..."
+                className="w-full pl-8 pr-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+              />
+            </div>
+            <input
+              type="text"
+              value={salesDateFilter}
+              onChange={(e) => setSalesDateFilter(e.target.value)}
+              placeholder="Date (e.g. 05/12/2026)"
+              className="w-36 px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+            />
+            <input
+              type="text"
+              value={salesCustomerFilter}
+              onChange={(e) => setSalesCustomerFilter(e.target.value)}
+              placeholder="Customer Name..."
+              className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+            />
+            {(salesQuery || salesDateFilter || salesCustomerFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSalesQuery('');
+                  setSalesDateFilter('');
+                  setSalesCustomerFilter('');
+                }}
+                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant text-label-sm text-light-error"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Searchable Filter Bar for Purchase Report */}
+        {activeReport === 'purchase' && (
+          <div className="p-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex flex-wrap items-center gap-2">
+            <div className="flex-1 min-w-[150px] relative">
+              <span className="material-symbols-outlined text-body-md text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true">
+                search
+              </span>
+              <input
+                type="text"
+                value={purchaseQuery}
+                onChange={(e) => setPurchaseQuery(e.target.value)}
+                placeholder="Search Purchase / Bill No..."
+                className="w-full pl-8 pr-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+              />
+            </div>
+            <input
+              type="text"
+              value={purchaseDateFilter}
+              onChange={(e) => setPurchaseDateFilter(e.target.value)}
+              placeholder="Date (e.g. 05/12/2026)"
+              className="w-36 px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+            />
+            <input
+              type="text"
+              value={purchaseSupplierFilter}
+              onChange={(e) => setPurchaseSupplierFilter(e.target.value)}
+              placeholder="Supplier / Party Name..."
+              className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+            />
+            {(purchaseQuery || purchaseDateFilter || purchaseSupplierFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPurchaseQuery('');
+                  setPurchaseDateFilter('');
+                  setPurchaseSupplierFilter('');
+                }}
+                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant text-label-sm text-light-error"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Summary KPI Bar for Selected Report */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm tabular-nums">
           <span className="font-semibold text-light-primary dark:text-dark-primary">
             {activeSheet.name} · {activeFirm.name}
+            {(activeReport === 'sales' || activeReport === 'purchase') && (
+              <span className="ml-2 text-[11px] font-normal text-light-secondary dark:text-dark-secondary">
+                (Click any row to open &amp; re-generate PDF)
+              </span>
+            )}
           </span>
           <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            {activeReport === 'sales' && `Total Sales: ${formatINR(metrics.totalSales)} (GST: ${formatINR(metrics.outwardGst)})`}
-            {activeReport === 'purchase' && `Total Purchase: ${formatINR(metrics.totalPurchase)} (ITC: ${formatINR(metrics.inputCredit)})`}
+            {activeReport === 'sales' && `Matching Sales: ${formatINR(searchedSalesTotals.totalSales)} (GST: ${formatINR(searchedSalesTotals.gst)})`}
+            {activeReport === 'purchase' && `Matching Purchase: ${formatINR(searchedPurchaseTotals.totalPurchase)} (ITC: ${formatINR(searchedPurchaseTotals.itc)})`}
             {activeReport === 'sales-return' && `Total Credit Notes: ${formatINR(metrics.salesReturnsTotal)}`}
             {activeReport === 'purchase-return' && `Total Debit Notes: ${formatINR(metrics.purchaseReturnsTotal)}`}
-            {activeReport === 'stock' && `Total Stock Value (PTR): ${formatINR(metrics.stockValuation)}`}
+            {activeReport === 'stock' && `Total Stock Value: ${formatINR(metrics.stockValuation)}`}
             {activeReport === 'expiry-reorder' && `${metrics.nearExpiry.length} Expiry Alerts · ${metrics.lowStock.length} Low Stock SKUs`}
             {activeReport === 'outstanding' && `Receivables: ${formatINR(metrics.receivables, false)} · Payables: ${formatINR(metrics.payables, false)}`}
           </span>
@@ -974,39 +1224,89 @@ export const MoreReportsView: React.FC = () => {
                     {h}
                   </th>
                 ))}
+                {(activeReport === 'sales' || activeReport === 'purchase') && (
+                  <th className="px-3 py-2 whitespace-nowrap text-label-sm text-right">
+                    Open / PDF
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-              {activeSheet.rows.map((row, rIdx) => (
-                <tr key={rIdx} className="hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container">
-                  {row.map((cell, cIdx) => (
-                    <td key={cIdx} className="px-3 py-2 whitespace-nowrap">
-                      {typeof cell === 'number' &&
-                      (activeSheet.headers[cIdx]?.toLowerCase().includes('total') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('amount') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('value') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('balance') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('gst') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('tax') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('ptr') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('mrp') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('discount') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('credit') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('debit') ||
-                        activeSheet.headers[cIdx]?.toLowerCase().includes('valuation'))
-                        ? formatINR(cell)
-                        : cell}
-                    </td>
-                  ))}
-                </tr>
-              ))}
+              {activeSheet.rows.map((row, rIdx) => {
+                const isClickable = activeReport === 'sales' || activeReport === 'purchase';
+                const handleRowClick = () => {
+                  if (activeReport === 'sales') {
+                    const inv = searchedSales[rIdx];
+                    if (inv) setSelectedInvoiceForModal(inv);
+                  } else if (activeReport === 'purchase') {
+                    const pur = searchedPurchases[rIdx];
+                    if (pur) setSelectedPurchaseForModal(pur);
+                  }
+                };
+                return (
+                  <tr
+                    key={rIdx}
+                    onClick={isClickable ? handleRowClick : undefined}
+                    className={`${
+                      isClickable
+                        ? 'cursor-pointer hover:bg-light-secondary-container/30 dark:hover:bg-dark-secondary-container/25'
+                        : 'hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container'
+                    }`}
+                  >
+                    {row.map((cell, cIdx) => (
+                      <td
+                        key={cIdx}
+                        className={`px-3 py-2 whitespace-nowrap ${
+                          isClickable && cIdx === 0
+                            ? 'font-mono font-semibold text-light-primary dark:text-dark-primary underline'
+                            : ''
+                        }`}
+                      >
+                        {typeof cell === 'number' &&
+                        (activeSheet.headers[cIdx]?.toLowerCase().includes('total') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('amount') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('value') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('balance') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('gst') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('tax') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('rate') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('ptr') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('mrp') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('discount') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('credit') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('debit') ||
+                          activeSheet.headers[cIdx]?.toLowerCase().includes('valuation'))
+                          ? formatINR(cell)
+                          : cell}
+                      </td>
+                    ))}
+                    {isClickable && (
+                      <td className="px-3 py-2 whitespace-nowrap text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRowClick();
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-light-primary text-light-on-primary text-[11px] font-medium"
+                        >
+                          <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                            picture_as_pdf
+                          </span>
+                          <span>View / PDF</span>
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
               {activeSheet.rows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={activeSheet.headers.length}
+                    colSpan={activeSheet.headers.length + (activeReport === 'sales' || activeReport === 'purchase' ? 1 : 0)}
                     className="px-4 py-6 text-center text-light-on-surface-variant"
                   >
-                    No records in {activeSheet.name} for {activeFirm.name} yet.
+                    No matching records in {activeSheet.name} for {activeFirm.name}.
                   </td>
                 </tr>
               )}
@@ -1067,7 +1367,7 @@ export const MoreReportsView: React.FC = () => {
             <div className="min-w-0">
               <p className="text-label-md font-semibold truncate">Download JSON Backup</p>
               <p className="text-[11px] text-light-on-surface-variant truncate">
-                All 3 isolated firms snapshot
+                All 5 isolated firms snapshot
               </p>
             </div>
           </button>
@@ -1140,7 +1440,7 @@ export const MoreReportsView: React.FC = () => {
                   <span className="material-symbols-outlined text-body-md" aria-hidden="true">
                     backup
                   </span>
-                  <span>Back Up All 3 Firms (.json) to Drive</span>
+                  <span>Back Up All 5 Firms (.json) to Drive</span>
                 </button>
               </div>
 
@@ -1213,6 +1513,304 @@ export const MoreReportsView: React.FC = () => {
         onCancel={() => setPendingUpload(null)}
         onConfirm={handleConfirmDriveUpload}
       />
+
+      {/* Sales Invoice Detail & Re-Generate PDF Modal */}
+      <Modal
+        open={Boolean(selectedInvoiceForModal)}
+        title={selectedInvoiceForModal ? `Tax Invoice · ${selectedInvoiceForModal.invoiceNo}` : 'Invoice Detail'}
+        onClose={() => setSelectedInvoiceForModal(null)}
+        maxWidthClass="max-w-3xl"
+      >
+        {selectedInvoiceForModal && (
+          <div className="flex flex-col gap-3 tabular-nums">
+            <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container flex flex-wrap items-start justify-between gap-2 text-body-sm">
+              <div>
+                <p className="font-headline text-title-sm text-light-primary dark:text-dark-primary">
+                  {selectedInvoiceForModal.customerName}
+                </p>
+                <p className="font-mono text-[11px] text-light-on-surface-variant">
+                  GSTIN: {selectedInvoiceForModal.customerGstin || 'URP'}
+                  {isPharmacy && selectedInvoiceForModal.customerDl
+                    ? ` · DL: ${selectedInvoiceForModal.customerDl}`
+                    : ''}
+                </p>
+                {(selectedInvoiceForModal.customerPhone || selectedInvoiceForModal.customerEmail) && (
+                  <p className="text-[11px] text-light-on-surface-variant">
+                    {[selectedInvoiceForModal.customerPhone, selectedInvoiceForModal.customerEmail]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
+              <div className="text-right text-[11px]">
+                <p className="font-semibold">
+                  Date: {selectedInvoiceForModal.date} · {selectedInvoiceForModal.fy || activeFirm.fy}
+                </p>
+                <p className="text-light-on-surface-variant">
+                  {selectedInvoiceForModal.paymentMode} ·{' '}
+                  {selectedInvoiceForModal.taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}
+                </p>
+              </div>
+            </div>
+
+            <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
+              <table className="w-full text-left border-collapse text-[12px]">
+                <thead className="bg-light-primary text-light-on-primary">
+                  <tr>
+                    <th className="px-2.5 py-2">#</th>
+                    <th className="px-2.5 py-2">{itemNameLabel}</th>
+                    {isPharmacy && (
+                      <>
+                        <th className="px-2.5 py-2">Batch</th>
+                        <th className="px-2.5 py-2">Exp</th>
+                      </>
+                    )}
+                    <th className="px-2.5 py-2 text-right">Qty</th>
+                    <th className="px-2.5 py-2 text-right">Rate</th>
+                    <th className="px-2.5 py-2 text-right">GST%</th>
+                    <th className="px-2.5 py-2 text-right">GST Amt</th>
+                    <th className="px-2.5 py-2 text-right">Gross Amt</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  {selectedInvoiceForModal.items.map((item, idx) => {
+                    const base = item.qty * item.rate;
+                    const afterGen = base * (1 - (item.genDiscPercent || 0) / 100);
+                    const afterDisc = afterGen * (1 - (item.splDiscPercent || 0) / 100);
+                    const taxable =
+                      selectedInvoiceForModal.taxMode === 'incl'
+                        ? afterDisc / (1 + (item.gstPercent || 0) / 100)
+                        : afterDisc;
+                    const gstAmt =
+                      selectedInvoiceForModal.taxMode === 'incl'
+                        ? afterDisc - taxable
+                        : afterDisc * ((item.gstPercent || 0) / 100);
+                    const grossAmt =
+                      selectedInvoiceForModal.taxMode === 'incl' ? afterDisc : afterDisc + gstAmt;
+                    return (
+                      <tr key={item.id}>
+                        <td className="px-2.5 py-1.5">{idx + 1}</td>
+                        <td className="px-2.5 py-1.5 font-medium">{item.medicineName}</td>
+                        {isPharmacy && (
+                          <>
+                            <td className="px-2.5 py-1.5 font-mono text-[11px]">{item.batchNo || '-'}</td>
+                            <td className="px-2.5 py-1.5 text-[11px]">{item.expiry || '-'}</td>
+                          </>
+                        )}
+                        <td className="px-2.5 py-1.5 text-right">
+                          {item.qty}
+                          {item.freeQty > 0 ? `+${item.freeQty}` : ''}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right">{formatINR(item.rate)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{item.gstPercent}%</td>
+                        <td className="px-2.5 py-1.5 text-right text-light-secondary">
+                          {formatINR(gstAmt)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-semibold">
+                          {formatINR(grossAmt)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container flex flex-wrap items-center justify-between gap-2 text-body-sm">
+              <div className="flex flex-wrap gap-4">
+                <span>
+                  Taxable: <strong>{formatINR(selectedInvoiceForModal.taxableValue)}</strong>
+                </span>
+                <span>
+                  Total GST:{' '}
+                  <strong>
+                    {formatINR(
+                      selectedInvoiceForModal.cgstAmt +
+                        selectedInvoiceForModal.sgstAmt +
+                        selectedInvoiceForModal.igstAmt
+                    )}
+                  </strong>
+                </span>
+              </div>
+              <span className="font-headline text-title-md text-light-primary dark:text-dark-primary">
+                Grand Total: {formatINR(selectedInvoiceForModal.grandTotal)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleDownloadInvoiceModalPDF(selectedInvoiceForModal)}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md bg-light-primary text-light-on-primary text-label-md font-semibold"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  picture_as_pdf
+                </span>
+                <span>Download PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleShareInvoiceModalPDF(selectedInvoiceForModal)}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  share
+                </span>
+                <span>Share PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = selectedInvoiceForModal.id;
+                  setSelectedInvoiceForModal(null);
+                  navigate('invoice-print-preview', { invoiceId: id });
+                }}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-semibold"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  print
+                </span>
+                <span>Print Preview</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Purchase Bill Detail & Re-Generate PDF Modal */}
+      <Modal
+        open={Boolean(selectedPurchaseForModal)}
+        title={
+          selectedPurchaseForModal
+            ? `Purchase Bill · ${selectedPurchaseForModal.purchaseNo}`
+            : 'Purchase Detail'
+        }
+        onClose={() => setSelectedPurchaseForModal(null)}
+        maxWidthClass="max-w-3xl"
+      >
+        {selectedPurchaseForModal && (
+          <div className="flex flex-col gap-3 tabular-nums">
+            <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container flex flex-wrap items-start justify-between gap-2 text-body-sm">
+              <div>
+                <p className="font-headline text-title-sm text-light-primary dark:text-dark-primary">
+                  {selectedPurchaseForModal.supplierName}
+                </p>
+                <p className="font-mono text-[11px] text-light-on-surface-variant">
+                  Supplier Inv: {selectedPurchaseForModal.supplierInvNo || '-'} · GSTIN:{' '}
+                  {selectedPurchaseForModal.supplierGstin || 'URP'}
+                  {isPharmacy && selectedPurchaseForModal.supplierDl
+                    ? ` · DL: ${selectedPurchaseForModal.supplierDl}`
+                    : ''}
+                </p>
+              </div>
+              <div className="text-right text-[11px]">
+                <p className="font-semibold">
+                  Date: {selectedPurchaseForModal.date} · {selectedPurchaseForModal.fy || activeFirm.fy}
+                </p>
+                <p className="text-light-on-surface-variant">
+                  Tax Mode:{' '}
+                  {(selectedPurchaseForModal.taxMode || 'excl') === 'incl'
+                    ? 'Including GST'
+                    : 'Excluding GST'}
+                </p>
+              </div>
+            </div>
+
+            <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
+              <table className="w-full text-left border-collapse text-[12px]">
+                <thead className="bg-light-primary text-light-on-primary">
+                  <tr>
+                    <th className="px-2.5 py-2">#</th>
+                    <th className="px-2.5 py-2">{itemNameLabel}</th>
+                    <th className="px-2.5 py-2">Pack</th>
+                    {isPharmacy && (
+                      <>
+                        <th className="px-2.5 py-2">Batch</th>
+                        <th className="px-2.5 py-2">Exp</th>
+                      </>
+                    )}
+                    <th className="px-2.5 py-2 text-right">Qty</th>
+                    <th className="px-2.5 py-2 text-right">Pur Rate</th>
+                    <th className="px-2.5 py-2 text-right">GST%</th>
+                    <th className="px-2.5 py-2 text-right">GST Amt</th>
+                    <th className="px-2.5 py-2 text-right">Total Value</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  {selectedPurchaseForModal.items.map((item, idx) => {
+                    const mode = selectedPurchaseForModal.taxMode || 'excl';
+                    const lineBase = item.qty * item.purRate;
+                    const taxable =
+                      mode === 'incl' ? lineBase / (1 + (item.gstPercent || 0) / 100) : lineBase;
+                    const gstAmt =
+                      mode === 'incl' ? lineBase - taxable : lineBase * ((item.gstPercent || 0) / 100);
+                    const totalVal = mode === 'incl' ? lineBase : lineBase + gstAmt;
+                    return (
+                      <tr key={item.id}>
+                        <td className="px-2.5 py-1.5">{idx + 1}</td>
+                        <td className="px-2.5 py-1.5 font-medium">{item.medicineName}</td>
+                        <td className="px-2.5 py-1.5 text-[11px]">{item.pack || '-'}</td>
+                        {isPharmacy && (
+                          <>
+                            <td className="px-2.5 py-1.5 font-mono text-[11px]">{item.batchNo || '-'}</td>
+                            <td className="px-2.5 py-1.5 text-[11px]">{item.expiry || '-'}</td>
+                          </>
+                        )}
+                        <td className="px-2.5 py-1.5 text-right">
+                          {item.qty}
+                          {item.freeQty > 0 ? `+${item.freeQty}` : ''}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right">{formatINR(item.purRate)}</td>
+                        <td className="px-2.5 py-1.5 text-right">{item.gstPercent}%</td>
+                        <td className="px-2.5 py-1.5 text-right text-light-secondary">
+                          {formatINR(gstAmt)}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-semibold">
+                          {formatINR(totalVal)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container flex flex-wrap items-center justify-between gap-2 text-body-sm">
+              <div className="flex flex-wrap gap-4">
+                <span>
+                  Input GST (ITC): <strong>{formatINR(selectedPurchaseForModal.gstInput)}</strong>
+                </span>
+              </div>
+              <span className="font-headline text-title-md text-light-primary dark:text-dark-primary">
+                Net Purchase: {formatINR(selectedPurchaseForModal.netTotal)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleDownloadPurchaseModalPDF(selectedPurchaseForModal)}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md bg-light-primary text-light-on-primary text-label-md font-semibold"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  picture_as_pdf
+                </span>
+                <span>Download Purchase PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSharePurchaseModalPDF(selectedPurchaseForModal)}
+                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  share
+                </span>
+                <span>Share Purchase PDF</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </LayoutShell>
   );
 };

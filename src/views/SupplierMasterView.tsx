@@ -5,16 +5,18 @@ import { useApp } from '../context/AppContext';
 import { formatINR, formatLakhs } from '../utils/formatters';
 
 export const SupplierMasterView: React.FC = () => {
-  const { workspace, navigate, addSupplier, t } = useApp();
+  const { workspace, isPharmacy, navigate, addSupplier, t } = useApp();
   const [search, setSearch] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
 
   const [form, setForm] = useState({
     name: '',
     location: '',
-    category: 'C&F Stockist',
+    category: isPharmacy ? 'C&F Stockist' : 'Distributor',
     gstin: '',
     drugLicence: '',
+    phone: '',
+    email: '',
     termsDays: '30',
     paymentModes: 'NEFT / RTGS',
     openingBalance: '0',
@@ -43,9 +45,11 @@ export const SupplierMasterView: React.FC = () => {
     const created = addSupplier({
       name: form.name.trim(),
       location: form.location.trim() || 'Mumbai',
-      category: form.category.trim() || 'Stockist',
-      gstin: form.gstin.trim().toUpperCase() || '27XXXXX0000X1Z8',
-      drugLicence: form.drugLicence.trim().toUpperCase() || 'MH-TH1-20B-000',
+      category: form.category.trim() || (isPharmacy ? 'Stockist' : 'Supplier'),
+      gstin: form.gstin.trim().toUpperCase() || 'URP',
+      drugLicence: isPharmacy ? form.drugLicence.trim().toUpperCase() : '',
+      phone: form.phone.trim() || undefined,
+      email: form.email.trim() || undefined,
       termsDays: Math.max(0, parseInt(form.termsDays, 10) || 30),
       paymentModes: form.paymentModes.trim() || 'NEFT / RTGS',
       openingBalance: Math.max(0, parseFloat(form.openingBalance) || 0),
@@ -53,9 +57,11 @@ export const SupplierMasterView: React.FC = () => {
     setForm({
       name: '',
       location: '',
-      category: 'C&F Stockist',
+      category: isPharmacy ? 'C&F Stockist' : 'Distributor',
       gstin: '',
       drugLicence: '',
+      phone: '',
+      email: '',
       termsDays: '30',
       paymentModes: 'NEFT / RTGS',
       openingBalance: '0',
@@ -129,7 +135,9 @@ export const SupplierMasterView: React.FC = () => {
               </div>
 
               <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                GSTIN: {sup.gstin} · DL: {sup.drugLicence}
+                GSTIN: {sup.gstin}
+                {isPharmacy && sup.drugLicence ? ` · DL: ${sup.drugLicence}` : ''}
+                {sup.phone ? ` · ${sup.phone}` : ''}
               </p>
 
               <div className="flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant tabular-nums w-full">
@@ -154,14 +162,14 @@ export const SupplierMasterView: React.FC = () => {
         <form onSubmit={handleAddSupplier} className="flex flex-col gap-3">
           <label className="flex flex-col gap-1">
             <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Stockist / Depot Name *
+              {isPharmacy ? 'Stockist / Depot Name *' : 'Supplier / Vendor Name *'}
             </span>
             <input
               type="text"
               required
               value={form.name}
               onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-              placeholder="e.g. Lupin C&F Depot"
+              placeholder={isPharmacy ? 'e.g. Lupin C&F Depot' : 'e.g. Bharat Spares Wholesale'}
               className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
             />
           </label>
@@ -187,13 +195,40 @@ export const SupplierMasterView: React.FC = () => {
                 type="text"
                 value={form.category}
                 onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
-                placeholder="C&F Stockist"
+                placeholder={isPharmacy ? 'C&F Stockist' : 'Distributor'}
                 className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
               />
             </label>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Phone Number (Optional)
+              </span>
+              <input
+                type="tel"
+                value={form.phone}
+                onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                placeholder="+91 98XXXXXXXX"
+                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Email (Optional)
+              </span>
+              <input
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                placeholder="vendor@example.com"
+                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+          </div>
+
+          <div className={`grid gap-2.5 ${isPharmacy ? 'grid-cols-2' : 'grid-cols-1'}`}>
             <label className="flex flex-col gap-1">
               <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 GSTIN
@@ -206,18 +241,20 @@ export const SupplierMasterView: React.FC = () => {
                 className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm uppercase"
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Drug Licence (20B/21B)
-              </span>
-              <input
-                type="text"
-                value={form.drugLicence}
-                onChange={(e) => setForm((f) => ({ ...f, drugLicence: e.target.value }))}
-                placeholder="MH-TH1-20B-112"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm uppercase"
-              />
-            </label>
+            {isPharmacy && (
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Drug Licence (20B/21B)
+                </span>
+                <input
+                  type="text"
+                  value={form.drugLicence}
+                  onChange={(e) => setForm((f) => ({ ...f, drugLicence: e.target.value }))}
+                  placeholder="MH-TH1-20B-112"
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm uppercase"
+                />
+              </label>
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-2">

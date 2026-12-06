@@ -5,9 +5,11 @@ import {
   ColumnTarget,
   Customer,
   DeliveryChallanRecord,
+  FirmIndustryType,
   FirmProfile,
   FirmWorkspaceData,
   FormMode,
+  isPharmacyFirm,
   LetterPadData,
   MedicineItem,
   PaymentMode,
@@ -19,7 +21,11 @@ import {
   ScreenId,
   Supplier,
 } from '../types';
-import { createInitialWorkspaces, DEFAULT_COLUMN_PROFILES, INITIAL_FIRMS } from '../data/seedData';
+import {
+  createInitialWorkspaces,
+  getDefaultColumnProfilesForFirm,
+  INITIAL_FIRMS,
+} from '../data/seedData';
 import {
   DEFAULT_FINANCIAL_YEARS,
   getFinancialYearFromDate,
@@ -34,6 +40,9 @@ interface AppContextValue {
   firms: FirmProfile[];
   activeFirmId: string;
   activeFirm: FirmProfile;
+  isPharmacy: boolean;
+  itemLabel: string;
+  itemNameLabel: string;
   workspace: FirmWorkspaceData;
   setActiveFirm: (firmId: string) => void;
   saveFirmProfile: (firm: FirmProfile) => void;
@@ -71,7 +80,8 @@ interface AppContextValue {
   recordSupplierPayment: (supplierId: string, amount: number, mode: string, refNo?: string) => void;
   saveColumnProfile: (target: ColumnTarget, columns: ColumnConfig[]) => void;
   toggleQuickColumn: (target: FormMode | 'purchase', colId: string) => void;
-  addCustomColumn: (target: ColumnTarget, label: string) => void;
+  addCustomColumn: (target: ColumnTarget, label: string) => ColumnConfig;
+  removeCustomColumn: (target: ColumnTarget, colId: string) => void;
   saveLetterPad: (data: LetterPadData) => void;
   saveQuotation: (quote: QuotationRecord) => QuotationRecord;
   saveChallan: (challan: DeliveryChallanRecord) => DeliveryChallanRecord;
@@ -110,7 +120,11 @@ export interface PersistedState {
   customFys?: string[];
 }
 
-function createEmptyWorkspace(firmName = 'Business Firm', drugLicence = ''): FirmWorkspaceData {
+function createEmptyWorkspace(
+  firmName = 'Business Firm',
+  drugLicence = '',
+  firmType: FirmIndustryType = 'general'
+): FirmWorkspaceData {
   return {
     medicines: [],
     batches: [],
@@ -124,12 +138,12 @@ function createEmptyWorkspace(firmName = 'Business Firm', drugLicence = ''): Fir
     returnNotes: [],
     letterPad: {
       toSubject: 'Official Correspondence',
-      body: `This letter is issued by ${firmName}${drugLicence ? ` (${drugLicence})` : ''}.`,
+      body: `This letter is issued by ${firmName}${firmType === 'pharmacy' && drugLicence ? ` (${drugLicence})` : ''}.`,
       date: '05/12/2026',
     },
     ledgerEntries: [],
     complianceRecords: [],
-    columnProfiles: structuredClone(DEFAULT_COLUMN_PROFILES),
+    columnProfiles: getDefaultColumnProfilesForFirm(firmType),
     monthlyChart: [
       { month: 'Jul', salesLakhs: 0, purchaseLakhs: 0 },
       { month: 'Aug', salesLakhs: 0, purchaseLakhs: 0 },
@@ -138,16 +152,112 @@ function createEmptyWorkspace(firmName = 'Business Firm', drugLicence = ''): Fir
       { month: 'Nov', salesLakhs: 0, purchaseLakhs: 0 },
       { month: 'Dec', salesLakhs: 0, purchaseLakhs: 0 },
     ],
-    quickActionIds: [
-      'new-sales',
-      'purchase',
-      'stock-batch',
-      'add-item',
-      'ledgers',
-      'docs-notes',
-      'inspector',
-      'reports',
-    ],
+    quickActionIds:
+      firmType === 'pharmacy'
+        ? [
+            'new-sales',
+            'purchase',
+            'stock-batch',
+            'add-item',
+            'ledgers',
+            'docs-notes',
+            'inspector',
+            'reports',
+          ]
+        : [
+            'new-sales',
+            'purchase',
+            'stock-batch',
+            'add-item',
+            'ledgers',
+            'docs-notes',
+            'reports',
+          ],
+  };
+}
+
+function normalizeAndMigrateState(parsed: PersistedState): PersistedState {
+  const seedWorkspaces = createInitialWorkspaces();
+  const existingFirms = parsed.firms.map((f, idx): FirmProfile => {
+    const slot = (f.slotNumber || idx + 1) as 1 | 2 | 3 | 4 | 5;
+    const inferredType: FirmIndustryType =
+      f.firmType || (slot === 1 ? 'pharmacy' : slot === 4 ? 'autoparts' : 'general');
+    return {
+      ...f,
+      slotNumber: slot,
+      firmType: inferredType,
+      drugLicence: inferredType === 'pharmacy' ? f.drugLicence || '' : '',
+    };
+  });
+
+  const mergedFirms: FirmProfile[] = [...existingFirms];
+  const mergedWorkspaces: Record<string, FirmWorkspaceData> = { ...parsed.workspaces };
+
+  // Ensure all 5 firm slots exist (migrating older 2-firm or 3-firm localStorage data seamlessly)
+  for (const seedFirm of INITIAL_FIRMS) {
+    const slotTaken = mergedFirms.some(
+      (f) => f.id === seedFirm.id || f.slotNumber === seedFirm.slotNumber
+    );
+    if (!slotTaken && mergedFirms.length < 5) {
+      mergedFirms.push(seedFirm);
+      if (!mergedWorkspaces[seedFirm.id]) {
+        mergedWorkspaces[seedFirm.id] = seedWorkspaces[seedFirm.id];
+      }
+    }
+  }
+
+  // Ensure every firm has a workspace and up-to-date purchase columns (pack, drugSchedule)
+  for (const f of mergedFirms) {
+    const fType: FirmIndustryType = f.firmType || (f.slotNumber === 1 ? 'pharmacy' : 'general');
+    if (!mergedWorkspaces[f.id]) {
+      mergedWorkspaces[f.id] =
+        seedWorkspaces[f.id] || createEmptyWorkspace(f.name, f.drugLicence, fType);
+    } else {
+      const ws = mergedWorkspaces[f.id];
+      const purCols = ws.columnProfiles?.purchase || [];
+      const hasPack = purCols.some((c) => c.id === 'pack');
+      const hasSchedule = purCols.some((c) => c.id === 'drugSchedule');
+      if (!hasPack || !hasSchedule) {
+        const updatedPurCols = purCols.map((c) =>
+          c.id === 'batchExpiry' ? { ...c, mandatory: false } : c
+        );
+        if (!hasPack) {
+          updatedPurCols.splice(1, 0, {
+            id: 'pack',
+            label: fType === 'pharmacy' ? 'Pack' : 'Pack / Unit',
+            subtitle: 'Optional · Strip / Box',
+            visible: true,
+          });
+        }
+        if (!hasSchedule) {
+          updatedPurCols.push({
+            id: 'drugSchedule',
+            label: 'Drug Schedule',
+            subtitle: fType === 'pharmacy' ? 'Optional · H / H1 / X / OTC' : 'Optional · Hidden for General/Auto',
+            visible: fType === 'pharmacy',
+          });
+        }
+        mergedWorkspaces[f.id] = {
+          ...ws,
+          columnProfiles: {
+            ...ws.columnProfiles,
+            purchase: updatedPurCols,
+          },
+        };
+      }
+    }
+  }
+
+  mergedFirms.sort((a, b) => a.slotNumber - b.slotNumber);
+  const validActiveId = mergedFirms.some((f) => f.id === parsed.activeFirmId)
+    ? parsed.activeFirmId
+    : mergedFirms[0].id;
+
+  return {
+    ...parsed,
+    firms: mergedFirms,
+    activeFirmId: validActiveId,
+    workspaces: mergedWorkspaces,
   };
 }
 
@@ -157,7 +267,7 @@ function loadInitialState(): PersistedState {
     if (raw) {
       const parsed = JSON.parse(raw) as PersistedState;
       if (parsed && Array.isArray(parsed.firms) && parsed.firms.length > 0 && parsed.workspaces) {
-        return parsed;
+        return normalizeAndMigrateState(parsed);
       }
     }
   } catch {
@@ -242,9 +352,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [firms, activeFirmId]
   );
 
+  const isPharmacy = useMemo(() => isPharmacyFirm(activeFirm), [activeFirm]);
+  const itemLabel = isPharmacy ? 'Medicine' : 'Product';
+  const itemNameLabel = isPharmacy ? 'Medicine Name' : 'Product Name';
+
   const workspace = useMemo(
-    () => workspaces[activeFirm.id] || createEmptyWorkspace(activeFirm.name, activeFirm.drugLicence),
-    [workspaces, activeFirm.id, activeFirm.name, activeFirm.drugLicence]
+    () =>
+      workspaces[activeFirm.id] ||
+      createEmptyWorkspace(
+        activeFirm.name,
+        activeFirm.drugLicence,
+        activeFirm.firmType || (activeFirm.slotNumber === 1 ? 'pharmacy' : 'general')
+      ),
+    [workspaces, activeFirm]
   );
 
   const availableFys = useMemo(() => {
@@ -290,7 +410,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setWorkspaces((prev) => ({
       ...prev,
       [activeFirm.id]: updater(
-        prev[activeFirm.id] || createEmptyWorkspace(activeFirm.name, activeFirm.drugLicence)
+        prev[activeFirm.id] ||
+          createEmptyWorkspace(
+            activeFirm.name,
+            activeFirm.drugLicence,
+            activeFirm.firmType || (activeFirm.slotNumber === 1 ? 'pharmacy' : 'general')
+          )
       ),
     }));
   };
@@ -322,21 +447,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const saveFirmProfile = (firm: FirmProfile) => {
+    const resolvedType: FirmIndustryType =
+      firm.firmType || (firm.slotNumber === 1 ? 'pharmacy' : firm.slotNumber === 4 ? 'autoparts' : 'general');
+    const normalizedFirm: FirmProfile = {
+      ...firm,
+      firmType: resolvedType,
+      drugLicence: resolvedType === 'pharmacy' ? firm.drugLicence : '',
+    };
     setFirms((prev) => {
-      const exists = prev.some((f) => f.id === firm.id);
+      const exists = prev.some((f) => f.id === normalizedFirm.id);
       if (exists) {
-        return prev.map((f) => (f.id === firm.id ? firm : f));
+        return prev.map((f) => (f.id === normalizedFirm.id ? normalizedFirm : f));
       }
-      return [...prev, firm];
+      return [...prev, normalizedFirm];
     });
     setWorkspaces((prev) => {
-      if (prev[firm.id]) return prev;
+      if (prev[normalizedFirm.id]) return prev;
       return {
         ...prev,
-        [firm.id]: createEmptyWorkspace(firm.name, firm.drugLicence),
+        [normalizedFirm.id]: createEmptyWorkspace(
+          normalizedFirm.name,
+          normalizedFirm.drugLicence,
+          resolvedType
+        ),
       };
     });
-    showToast(`Saved profile for ${firm.name}`);
+    showToast(`Saved profile for ${normalizedFirm.name}`);
   };
 
   const toggleDarkMode = () => setDarkMode((d) => !d);
@@ -377,13 +513,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           newMovements.unshift({
             id: `mov-${Date.now()}-${item.id}`,
             title: `Sales Invoice ${newInv.invoiceNo}`,
-            deltaText: `-${totalOut} Strips`,
+            deltaText: `-${totalOut} ${isPharmacy ? 'Strips' : 'Units'}`,
             isPositive: false,
-            detail: `${item.medicineName} (${item.batchNo}) · Just now`,
+            detail: `${item.medicineName}${item.batchNo ? ` (${item.batchNo})` : ''} · Just now`,
             timestamp: 'Just now',
           });
         }
-        if (item.schedule === 'H1' || item.schedule === 'H' || item.schedule === 'X') {
+        if (
+          isPharmacy &&
+          (item.schedule === 'H1' || item.schedule === 'H' || item.schedule === 'X')
+        ) {
           newCompliance.unshift({
             id: `comp-${Date.now()}-${item.id}`,
             date: newInv.date.slice(0, 8),
@@ -466,6 +605,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             gstPercent: item.gstPercent ?? existingMed.gstPercent,
             manufacturer: item.mfg || existingMed.manufacturer,
             pack: item.pack || existingMed.pack,
+            schedule:
+              isPharmacy && item.schedule
+                ? item.schedule
+                : existingMed.schedule,
           };
           updatedMedicines[medIdx] = resolvedMed;
         } else {
@@ -477,30 +620,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             name: item.medicineName,
             genericSalt: item.medicineName,
             code: `PRD${(updatedMedicines.length + 101).toString()}`,
-            pack: item.pack || '1x10',
-            manufacturer: item.mfg || 'Pharma Mfg',
-            category: newPur.formMode === 'surgical' ? 'Surgical Supply' : newPur.formMode === 'general' ? 'General Trade' : 'Pharmaceuticals',
-            hsn: item.hsn || '30049099',
+            pack: item.pack || (isPharmacy ? '1x10' : '1 Pc'),
+            manufacturer: item.mfg || (isPharmacy ? 'Pharma Mfg' : activeFirm.name),
+            category: !isPharmacy
+              ? activeFirm.firmType === 'autoparts'
+                ? 'Auto Parts'
+                : 'General Trade'
+              : newPur.formMode === 'surgical'
+                ? 'Surgical Supply'
+                : newPur.formMode === 'general'
+                  ? 'General Trade'
+                  : 'Pharmaceuticals',
+            hsn: item.hsn || (isPharmacy ? '30049099' : ''),
             gstPercent: item.gstPercent ?? 12,
             oldMrp: item.mrp || 0,
             mrp: item.mrp || Math.round(item.purRate * 1.35 * 100) / 100,
             purRate: item.purRate,
             saleRate: Math.round(item.purRate * 1.15 * 100) / 100,
-            schedule: 'OTC',
+            schedule: isPharmacy && item.schedule ? item.schedule : 'OTC',
             barcode: '',
             minStock: 20,
             reorderLevel: 50,
-            rxRequired: false,
+            rxRequired: isPharmacy && (item.schedule === 'H' || item.schedule === 'H1' || item.schedule === 'X'),
             active: true,
-            formType: newPur.formMode,
+            formType: isPharmacy ? newPur.formMode : 'general',
           };
           updatedMedicines.unshift(resolvedMed);
         }
 
-        // 2. Sync Batch-Wise Stock
+        // 2. Sync Stock (Batch/Expiry are optional!)
+        const cleanBatch = (item.batchNo || '').trim();
+        const cleanExpiry = (item.expiry || '').trim();
         const bIdx = updatedBatches.findIndex(
           (b) =>
-            b.batchNo.toLowerCase() === item.batchNo.toLowerCase() &&
+            (b.batchNo || '').toLowerCase() === cleanBatch.toLowerCase() &&
             (b.medicineId === resolvedMed.id ||
               b.medicineName.toLowerCase() === item.medicineName.toLowerCase())
         );
@@ -513,15 +666,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             avail: existing.avail + totalIn,
             mrp: item.mrp || existing.mrp,
             ptr: item.purRate || existing.ptr,
+            expiry: cleanExpiry || existing.expiry,
           };
         } else {
           updatedBatches.unshift({
             id: `bat-${Date.now()}-${item.id}`,
             medicineId: resolvedMed.id,
             medicineName: resolvedMed.name,
-            manufacturer: item.mfg || resolvedMed.manufacturer || 'Pharma Mfg',
-            batchNo: item.batchNo || 'NEW01',
-            expiry: item.expiry || '12/2028',
+            manufacturer: item.mfg || resolvedMed.manufacturer || '',
+            batchNo: cleanBatch,
+            expiry: cleanExpiry,
             openPur: totalIn,
             soldFree: 0,
             returnsAdj: 0,
@@ -536,28 +690,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         newMovements.unshift({
           id: `mov-${Date.now()}-${item.id}`,
           title: `Purchase ${newPur.purchaseNo}`,
-          deltaText: `+${totalIn} Strips`,
+          deltaText: `+${totalIn} ${isPharmacy ? 'Strips' : 'Units'}`,
           isPositive: true,
-          detail: `${item.medicineName} (${item.batchNo}) · Just now`,
+          detail: `${item.medicineName}${cleanBatch ? ` (${cleanBatch})` : ''} · Just now`,
           timestamp: 'Just now',
         });
 
-        // 4. Sync Drug Schedule Compliance Register for H1 / H / X Purchases
+        // 4. Sync Drug Schedule Compliance Register ONLY for Pharmacy firm with H1 / H / X
+        const itemSchedule = item.schedule || resolvedMed.schedule;
         if (
-          resolvedMed.schedule === 'H1' ||
-          resolvedMed.schedule === 'H' ||
-          resolvedMed.schedule === 'X'
+          isPharmacy &&
+          (itemSchedule === 'H1' || itemSchedule === 'H' || itemSchedule === 'X')
         ) {
           newCompliance.unshift({
             id: `comp-pur-${Date.now()}-${item.id}`,
             date: newPur.date.slice(0, 8),
             invoiceNo: newPur.supplierInvNo || newPur.purchaseNo,
             medicineName: resolvedMed.name,
-            batchNo: item.batchNo || 'NEW01',
+            batchNo: cleanBatch || 'N/A',
             buyerName: `Purchase · ${newPur.supplierName}`,
             prescriber: newPur.supplierDl || 'Supplier DL on file',
             qty: totalIn,
-            schedule: resolvedMed.schedule,
+            schedule: itemSchedule,
             recordType: 'purchase',
             fy: resolvedFy,
           });
@@ -598,7 +752,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         complianceRecords: newCompliance,
       };
     });
-    showToast(`Posted ${newPur.purchaseNo} to Medicine Master, Stock & Supplier Ledger`);
+    showToast(`Posted ${newPur.purchaseNo} to ${itemLabel} Master, Stock & Supplier Ledger`);
     return newPur;
   };
 
@@ -759,22 +913,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const addCustomColumn = (target: ColumnTarget, label: string) => {
-    const id = `custom_${label.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now().toString().slice(-3)}`;
+  const addCustomColumn = (target: ColumnTarget, label: string): ColumnConfig => {
+    const cleanLabel = label.trim();
+    const id = `custom_${cleanLabel.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now().toString().slice(-4)}`;
+    const newCol: ColumnConfig = {
+      id,
+      label: cleanLabel,
+      subtitle: 'Custom Column · Active on Form & Invoice',
+      visible: true,
+      isCustom: true,
+    };
     updateWorkspace((prev) => {
       const list = prev.columnProfiles[target] || [];
       return {
         ...prev,
         columnProfiles: {
           ...prev.columnProfiles,
-          [target]: [
-            ...list,
-            { id, label, subtitle: 'Custom Field · Editable', visible: true, isCustom: true },
-          ],
+          [target]: [...list, newCol],
         },
       };
     });
-    showToast(`Added custom column "${label}"`);
+    showToast(`Created custom column "${cleanLabel}"`);
+    return newCol;
+  };
+
+  const removeCustomColumn = (target: ColumnTarget, colId: string) => {
+    updateWorkspace((prev) => {
+      const list = prev.columnProfiles[target] || [];
+      return {
+        ...prev,
+        columnProfiles: {
+          ...prev.columnProfiles,
+          [target]: list.filter((c) => c.id !== colId || !c.isCustom),
+        },
+      };
+    });
+    showToast('Removed custom column');
   };
 
   const saveLetterPad = (data: LetterPadData) => {
@@ -1086,6 +1260,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         firms,
         activeFirmId: activeFirm.id,
         activeFirm,
+        isPharmacy,
+        itemLabel,
+        itemNameLabel,
         workspace,
         setActiveFirm,
         saveFirmProfile,
@@ -1121,6 +1298,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveColumnProfile,
         toggleQuickColumn,
         addCustomColumn,
+        removeCustomColumn,
         saveLetterPad,
         saveQuotation,
         saveChallan,

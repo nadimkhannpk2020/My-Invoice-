@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BrandLogo, LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
@@ -121,6 +121,8 @@ const INVOICE_THEMES: InvoiceTheme[] = [
 export const InvoicePrintPreviewView: React.FC = () => {
   const {
     activeFirm,
+    isPharmacy,
+    itemNameLabel,
     workspace,
     selectedInvoiceId,
     setSelectedInvoiceId,
@@ -147,7 +149,11 @@ export const InvoicePrintPreviewView: React.FC = () => {
   const [showLogo, setShowLogo] = useState(true);
   const [showBank, setShowBank] = useState(true);
   const [showSignatory, setShowSignatory] = useState(true);
-  const [showDrugLicence, setShowDrugLicence] = useState(true);
+  const [showDrugLicence, setShowDrugLicence] = useState(isPharmacy);
+
+  useEffect(() => {
+    setShowDrugLicence(isPharmacy);
+  }, [isPharmacy]);
 
   const activeTheme = useMemo(
     () => INVOICE_THEMES.find((th) => th.id === printThemeId) || INVOICE_THEMES[0],
@@ -161,10 +167,12 @@ export const InvoicePrintPreviewView: React.FC = () => {
     [workspace.salesInvoices, selectedInvoiceId]
   );
 
-  // Determine active columns + auto-hidden empty columns
+  // Determine active columns + auto-hidden empty columns + enabled custom columns
   const columnAnalysis = useMemo(() => {
     if (!invoice) {
       return {
+        profile: workspace.columnProfiles.pharma || [],
+        visibleCustomCols: [] as typeof workspace.columnProfiles.pharma,
         visibleIds: new Set<string>(['medicineName', 'batchExpiry', 'mrp', 'gst']),
         hiddenNotices: [] as string[],
       };
@@ -193,7 +201,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
       visibleIds.add(c.id);
     });
 
-    return { visibleIds, hiddenNotices };
+    const visibleCustomCols = profile.filter((c) => c.visible && c.isCustom);
+
+    return { profile, visibleCustomCols, visibleIds, hiddenNotices };
   }, [invoice, workspace.columnProfiles]);
 
   const activeQuote = workspace.quotations[0];
@@ -217,36 +227,44 @@ export const InvoicePrintPreviewView: React.FC = () => {
     if (invoice) {
       return {
         filename: `${invoice.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`,
-        blob: generateInvoicePDFBlob(activeFirm, invoice),
+        blob: generateInvoicePDFBlob(activeFirm, invoice, columnAnalysis.profile),
         title: `Tax Invoice ${invoice.invoiceNo}`,
       };
     }
     return null;
   };
 
-  const handleDownloadPDF = () => {
-    const built = buildCurrentDocPDF();
-    if (!built) {
-      showToast('No document available to export as PDF');
-      return;
+  const handleDownloadPDF = async () => {
+    try {
+      const built = buildCurrentDocPDF();
+      if (!built) {
+        showToast('No document available to export as PDF');
+        return;
+      }
+      await downloadPDFBlob(built.filename, built.blob);
+      showToast(`Downloaded ${built.filename}`);
+    } catch {
+      showToast('Unable to generate PDF');
     }
-    downloadPDFBlob(built.filename, built.blob);
-    showToast(`Downloaded ${built.filename}`);
   };
 
   const handleShare = async () => {
-    const built = buildCurrentDocPDF();
-    if (!built) {
-      showToast('No document available to share');
-      return;
+    try {
+      const built = buildCurrentDocPDF();
+      if (!built) {
+        showToast('No document available to share');
+        return;
+      }
+      const result = await shareFileNatively(
+        built.filename,
+        built.blob,
+        built.title,
+        `${activeFirm.name} · ${built.title}`
+      );
+      showToast(result === 'shared' ? `Shared ${built.title}` : `Downloaded ${built.filename} to share`);
+    } catch {
+      showToast('Unable to share PDF');
     }
-    const result = await shareFileNatively(
-      built.filename,
-      built.blob,
-      built.title,
-      `${activeFirm.name} · ${built.title}`
-    );
-    showToast(result === 'shared' ? `Shared ${built.title}` : `Downloaded ${built.filename} to share`);
   };
 
   const handlePrint = () => {
@@ -271,7 +289,13 @@ export const InvoicePrintPreviewView: React.FC = () => {
     setChallanModalOpen(false);
   };
 
-  const visibleCountSummary = [showLogo, showBank, showSignatory, showDrugLicence].filter(Boolean).length;
+  const toggleItems = [
+    { label: 'Header Logo', val: showLogo, set: setShowLogo },
+    { label: 'Bank Details', val: showBank, set: setShowBank },
+    { label: 'Signatory', val: showSignatory, set: setShowSignatory },
+    ...(isPharmacy ? [{ label: 'Drug Licence', val: showDrugLicence, set: setShowDrugLicence }] : []),
+  ];
+  const visibleCountSummary = toggleItems.filter((el) => el.val).length;
 
   return (
     <LayoutShell
@@ -528,7 +552,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 <p className="text-[11px] text-light-on-surface-variant">{activeFirm.address}</p>
                 <p className="font-mono text-[10px] text-light-on-surface-variant">
                   GSTIN: {activeFirm.gstin || 'URP'}
-                  {showDrugLicence ? ` · DL: ${activeFirm.drugLicence || 'N/A'}` : ''}
+                  {isPharmacy && showDrugLicence && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
                 </p>
                 {(activeFirm.phone || activeFirm.email) && (
                   <p className="text-[10px] text-light-on-surface-variant">
@@ -583,13 +607,21 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 : invoice?.customerName || 'Walk-in / No Invoice Yet'}
               <p className="font-mono text-[10px] text-light-on-surface-variant">
                 GSTIN: {invoice?.customerGstin || 'URP'}
-                {showDrugLicence && invoice?.customerDl ? ` · DL: ${invoice.customerDl}` : ''}
+                {isPharmacy && showDrugLicence && invoice?.customerDl ? ` · DL: ${invoice.customerDl}` : ''}
               </p>
+              {(invoice?.customerPhone || invoice?.customerEmail) && (
+                <p className="text-[10px] text-light-on-surface-variant">
+                  {[invoice.customerPhone, invoice.customerEmail].filter(Boolean).join(' · ')}
+                </p>
+              )}
             </div>
             <div className="text-right">
               <span className="font-semibold">{invoice?.paymentMode || 'Credit'}</span>
               <p className="text-[10px] text-light-on-surface-variant">
                 {invoice?.supplyType === 'inter' ? 'Inter-State (IGST)' : 'Intra-State (CGST+SGST)'}
+              </p>
+              <p className="text-[9px] text-light-on-surface-variant">
+                {invoice?.taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}
               </p>
             </div>
           </div>
@@ -603,7 +635,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
                     className="border-b border-light-outline-variant"
                     style={{ backgroundColor: activeTheme.tableHeadBg, color: activeTheme.tableHeadText }}
                   >
-                    <th className="py-1.5 px-1.5">Item</th>
+                    <th className="py-1.5 px-1.5">{itemNameLabel}</th>
                     {columnAnalysis.visibleIds.has('mfg') && <th className="py-1.5 px-1.5">Mfg</th>}
                     {columnAnalysis.visibleIds.has('pack') && <th className="py-1.5 px-1.5">Pack</th>}
                     {columnAnalysis.visibleIds.has('batchExpiry') && (
@@ -618,19 +650,30 @@ export const InvoicePrintPreviewView: React.FC = () => {
                     <th className="py-1.5 px-1.5 text-right">Rate</th>
                     {columnAnalysis.visibleIds.has('genDisc') && <th className="py-1.5 px-1.5 text-right">Disc%</th>}
                     {columnAnalysis.visibleIds.has('splDisc') && <th className="py-1.5 px-1.5 text-right">Spl%</th>}
-                    {columnAnalysis.visibleIds.has('gst') && <th className="py-1.5 px-1.5 text-right">GST</th>}
-                    <th className="py-1.5 px-1.5 text-right">Net Amt</th>
+                    {columnAnalysis.visibleIds.has('gst') && <th className="py-1.5 px-1.5 text-right">GST%</th>}
+                    <th className="py-1.5 px-1.5 text-right">GST Amt</th>
+                    <th className="py-1.5 px-1.5 text-right">Gross Amt</th>
+                    {columnAnalysis.visibleCustomCols.map((cc) => (
+                      <th key={cc.id} className="py-1.5 px-1.5">
+                        {cc.label}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-light-outline-variant/50">
                   {invoice.items.map((item) => {
                     const base = item.qty * item.rate;
                     const afterGen = base * (1 - item.genDiscPercent / 100);
-                    const taxable = afterGen * (1 - item.splDiscPercent / 100);
-                    const net =
+                    const afterDisc = afterGen * (1 - item.splDiscPercent / 100);
+                    const taxable =
                       invoice.taxMode === 'incl'
-                        ? taxable
-                        : taxable * (1 + item.gstPercent / 100);
+                        ? afterDisc / (1 + item.gstPercent / 100)
+                        : afterDisc;
+                    const gstAmt =
+                      invoice.taxMode === 'incl'
+                        ? afterDisc - taxable
+                        : afterDisc * (item.gstPercent / 100);
+                    const grossAmt = invoice.taxMode === 'incl' ? afterDisc : afterDisc + gstAmt;
                     return (
                       <tr key={item.id}>
                         <td className="py-1.5 px-1.5 font-medium">{item.medicineName}</td>
@@ -640,8 +683,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
                         {columnAnalysis.visibleIds.has('pack') && <td className="py-1.5 px-1.5">{item.pack}</td>}
                         {columnAnalysis.visibleIds.has('batchExpiry') && (
                           <>
-                            <td className="py-1.5 px-1.5 font-mono">{item.batchNo}</td>
-                            <td className="py-1.5 px-1.5">{item.expiry}</td>
+                            <td className="py-1.5 px-1.5 font-mono">{item.batchNo || '-'}</td>
+                            <td className="py-1.5 px-1.5">{item.expiry || '-'}</td>
                           </>
                         )}
                         {columnAnalysis.visibleIds.has('hsn') && (
@@ -664,7 +707,13 @@ export const InvoicePrintPreviewView: React.FC = () => {
                         {columnAnalysis.visibleIds.has('gst') && (
                           <td className="py-1.5 px-1.5 text-right">{item.gstPercent}%</td>
                         )}
-                        <td className="py-1.5 px-1.5 text-right font-semibold">{net.toFixed(2)}</td>
+                        <td className="py-1.5 px-1.5 text-right text-light-secondary">{gstAmt.toFixed(2)}</td>
+                        <td className="py-1.5 px-1.5 text-right font-semibold">{grossAmt.toFixed(2)}</td>
+                        {columnAnalysis.visibleCustomCols.map((cc) => (
+                          <td key={cc.id} className="py-1.5 px-1.5">
+                            {item.customValues?.[cc.id] || '-'}
+                          </td>
+                        ))}
                       </tr>
                     );
                   })}
@@ -781,19 +830,16 @@ export const InvoicePrintPreviewView: React.FC = () => {
       <section className="no-print p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
           <span className="font-body text-label-md text-light-on-surface dark:text-dark-on-surface">
-            Header Logo · Bank · Signature · DL
+            {isPharmacy ? 'Header Logo · Bank · Signature · DL' : 'Header Logo · Bank · Signature'}
           </span>
           <span className="font-body text-label-sm text-light-secondary dark:text-dark-secondary">
-            {visibleCountSummary === 4 ? 'All Visible' : `${visibleCountSummary}/4 Visible`}
+            {visibleCountSummary === toggleItems.length
+              ? 'All Visible'
+              : `${visibleCountSummary}/${toggleItems.length} Visible`}
           </span>
         </div>
         <div className="flex flex-wrap gap-2">
-          {[
-            { label: 'Header Logo', val: showLogo, set: setShowLogo },
-            { label: 'Bank Details', val: showBank, set: setShowBank },
-            { label: 'Signatory', val: showSignatory, set: setShowSignatory },
-            { label: 'Drug Licence', val: showDrugLicence, set: setShowDrugLicence },
-          ].map((el) => (
+          {toggleItems.map((el) => (
             <button
               key={el.label}
               type="button"

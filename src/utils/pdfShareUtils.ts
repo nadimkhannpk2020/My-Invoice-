@@ -2,16 +2,71 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import * as autoTableModule from 'jspdf-autotable';
+import type { UserOptions } from 'jspdf-autotable';
 import {
+  ColumnConfig,
   DeliveryChallanRecord,
   FirmProfile,
+  isPharmacyFirm,
+  LedgerEntry,
   LetterPadData,
+  PurchaseEntryRecord,
   QuotationRecord,
   SalesInvoiceRecord,
 } from '../types';
 import { numberToIndianWords } from './formatters';
 import { triggerBlobDownload } from './exportUtils';
+
+type AutoTableFn = (doc: jsPDF, options: UserOptions) => void;
+
+function runAutoTable(doc: jsPDF, options: UserOptions): void {
+  const mod = autoTableModule as unknown as {
+    default?: AutoTableFn | { default?: AutoTableFn; autoTable?: AutoTableFn; applyPlugin?: (ctor: unknown) => void };
+    autoTable?: AutoTableFn;
+    applyPlugin?: (ctor: unknown) => void;
+  };
+
+  const candidate =
+    typeof mod.default === 'function'
+      ? mod.default
+      : typeof mod.default?.default === 'function'
+        ? mod.default.default
+        : typeof mod.default?.autoTable === 'function'
+          ? mod.default.autoTable
+          : typeof mod.autoTable === 'function'
+            ? mod.autoTable
+            : null;
+
+  if (candidate) {
+    candidate(doc, options);
+    return;
+  }
+
+  const docWithPlugin = doc as unknown as { autoTable?: (opts: UserOptions) => void };
+  if (typeof docWithPlugin.autoTable === 'function') {
+    docWithPlugin.autoTable(options);
+    return;
+  }
+
+  const applyPluginFn =
+    typeof mod.applyPlugin === 'function'
+      ? mod.applyPlugin
+      : typeof mod.default === 'object' && typeof mod.default?.applyPlugin === 'function'
+        ? mod.default.applyPlugin
+        : null;
+
+  if (applyPluginFn) {
+    applyPluginFn(jsPDF);
+    const attachedAutoTable = (doc as unknown as { autoTable?: (opts: UserOptions) => void }).autoTable;
+    if (typeof attachedAutoTable === 'function') {
+      attachedAutoTable.call(doc, options);
+      return;
+    }
+  }
+
+  throw new Error('Unable to initialize PDF table generator');
+}
 
 function fmtRs(val: number): string {
   const abs = Math.abs(val);
@@ -22,43 +77,80 @@ function fmtRs(val: number): string {
   return `${val < 0 ? '-' : ''}Rs. ${str}`;
 }
 
+function sanitizeFileName(filename: string, fallbackExt = ''): string {
+  const cleaned = filename.replace(/[^\w.-]/g, '_').replace(/_+/g, '_');
+  if (fallbackExt && !cleaned.toLowerCase().endsWith(fallbackExt.toLowerCase())) {
+    return `${cleaned}${fallbackExt}`;
+  }
+  return cleaned || `Document${fallbackExt}`;
+}
+
 function addFirmHeader(doc: jsPDF, firm: FirmProfile, docTitle: string, rightLines: string[]): number {
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pharmacy = isPharmacyFirm(firm);
   doc.setFillColor(0, 21, 57); // #001539 Deep Royal Navy
-  doc.rect(0, 0, pageWidth, 26, 'F');
+  doc.rect(0, 0, pageWidth, 27, 'F');
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text(firm.name.toUpperCase(), 12, 10);
+  doc.setFontSize(13.5);
+  doc.text(firm.name.toUpperCase(), 12, 9.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   const contactLine = [firm.phone, firm.email].filter(Boolean).join('  |  ');
-  doc.text(firm.address || '', 12, 15.5);
-  doc.text(
-    `GSTIN: ${firm.gstin || 'URP'}   |   DL: ${firm.drugLicence || 'N/A'}${contactLine ? `   |   ${contactLine}` : ''}`,
-    12,
-    20.5
-  );
+  doc.text(firm.address || '', 12, 15);
+  const regParts = [`GSTIN: ${firm.gstin || 'URP'}`];
+  if (pharmacy && firm.drugLicence) {
+    regParts.push(`DL: ${firm.drugLicence}`);
+  }
+  if (contactLine) {
+    regParts.push(contactLine);
+  }
+  doc.text(regParts.join('   |   '), 12, 20.5);
 
   // Right document badge & metadata
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(docTitle, pageWidth - 12, 10, { align: 'right' });
+  doc.setFontSize(10.5);
+  doc.text(docTitle, pageWidth - 12, 9.5, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   rightLines.forEach((line, idx) => {
-    doc.text(line, pageWidth - 12, 15.5 + idx * 4.5, { align: 'right' });
+    doc.text(line, pageWidth - 12, 15 + idx * 4.4, { align: 'right' });
   });
 
   doc.setTextColor(27, 27, 31);
-  return 32;
+  return 33;
 }
 
-export function generateInvoicePDFBlob(firm: FirmProfile, inv: SalesInvoiceRecord): Blob {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+export function generateInvoicePDFBlob(
+  firm: FirmProfile,
+  inv: SalesInvoiceRecord,
+  customColumns?: ColumnConfig[]
+): Blob {
+  const pharmacy = isPharmacyFirm(firm);
+  const visibleCustomCols = (customColumns || []).filter((c) => c.visible && c.isCustom);
+  const showBatchExp =
+    pharmacy || inv.items.some((item) => Boolean(item.batchNo?.trim() || item.expiry?.trim()));
+
+  const headers: string[] = [
+    '#',
+    pharmacy ? 'Medicine Name' : 'Product Name',
+    ...(showBatchExp ? ['Batch', 'Exp'] : []),
+    'HSN',
+    'Qty',
+    'MRP',
+    'Rate',
+    'Disc',
+    'GST%',
+    'GST Amt',
+    'Gross Amt',
+    ...visibleCustomCols.map((c) => c.label),
+  ];
+
+  const landscape = headers.length >= 13;
+  const doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   let y = addFirmHeader(doc, firm, 'TAX INVOICE', [
     `Invoice No: ${inv.invoiceNo}`,
@@ -66,82 +158,101 @@ export function generateInvoicePDFBlob(firm: FirmProfile, inv: SalesInvoiceRecor
   ]);
 
   // Buyer & Tax Mode block
+  const buyerContacts = [inv.customerPhone, inv.customerEmail].filter(Boolean).join('  |  ');
+  const showPrescriber = pharmacy && Boolean(inv.prescriber);
+  const boxHeight = buyerContacts && showPrescriber ? 24 : buyerContacts || showPrescriber ? 20 : 16;
+
   doc.setDrawColor(200, 206, 218);
   doc.setFillColor(246, 248, 252);
-  doc.roundedRect(12, y, pageWidth - 24, 18, 2, 2, 'FD');
+  doc.roundedRect(12, y, pageWidth - 24, boxHeight, 2, 2, 'FD');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text(`Billed To: ${inv.customerName}`, 15, y + 6);
+  doc.text(`Billed To: ${inv.customerName}`, 15, y + 5.8);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(
-    `GSTIN: ${inv.customerGstin || 'URP'}${inv.customerDl ? `   |   DL: ${inv.customerDl}` : ''}`,
-    15,
-    y + 11.5
-  );
-  if (inv.prescriber) {
-    doc.text(`Prescriber: ${inv.prescriber}`, 15, y + 16);
+  doc.setFontSize(8.3);
+  const buyerRegParts = [`GSTIN: ${inv.customerGstin || 'URP'}`];
+  if (pharmacy && inv.customerDl) {
+    buyerRegParts.push(`DL: ${inv.customerDl}`);
+  }
+  doc.text(buyerRegParts.join('   |   '), 15, y + 11);
+
+  let leftSubY = y + 15.8;
+  if (buyerContacts) {
+    doc.text(`Contact: ${buyerContacts}`, 15, leftSubY);
+    leftSubY += 4.5;
+  }
+  if (showPrescriber && inv.prescriber) {
+    doc.text(`Prescriber: ${inv.prescriber}`, 15, leftSubY);
   }
 
   doc.setFont('helvetica', 'bold');
-  doc.text(`Payment: ${inv.paymentMode}`, pageWidth - 15, y + 6, { align: 'right' });
+  doc.text(`Payment: ${inv.paymentMode}`, pageWidth - 15, y + 5.8, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.text(
     inv.supplyType === 'inter' ? 'Inter-State (IGST)' : 'Intra-State (CGST + SGST)',
     pageWidth - 15,
-    y + 11.5,
+    y + 11,
     { align: 'right' }
   );
   doc.text(
-    inv.taxMode === 'incl' ? 'Tax Mode: GST Inclusive' : 'Tax Mode: GST Exclusive',
+    inv.taxMode === 'incl' ? 'Tax Mode: Including GST' : 'Tax Mode: Excluding GST',
     pageWidth - 15,
-    y + 16,
+    y + 15.8,
     { align: 'right' }
   );
 
-  y += 23;
+  y += boxHeight + 5;
 
-  // Line Items Table
+  // Line Items Table with live GST Amt & Gross Amt
   const tableRows = inv.items.map((item, idx) => {
     const base = item.qty * item.rate;
-    const afterGen = base * (1 - item.genDiscPercent / 100);
-    const afterDisc = afterGen * (1 - item.splDiscPercent / 100);
-    const net =
-      inv.taxMode === 'incl' ? afterDisc : afterDisc * (1 + item.gstPercent / 100);
-    const totalDiscPct = item.genDiscPercent + item.splDiscPercent;
+    const afterGen = base * (1 - (item.genDiscPercent || 0) / 100);
+    const afterDisc = afterGen * (1 - (item.splDiscPercent || 0) / 100);
+    const taxable =
+      inv.taxMode === 'incl' ? afterDisc / (1 + (item.gstPercent || 0) / 100) : afterDisc;
+    const gstAmt =
+      inv.taxMode === 'incl' ? afterDisc - taxable : afterDisc * ((item.gstPercent || 0) / 100);
+    const grossAmt = inv.taxMode === 'incl' ? afterDisc : afterDisc + gstAmt;
+    const totalDiscPct = (item.genDiscPercent || 0) + (item.splDiscPercent || 0);
+
     return [
       String(idx + 1),
       item.medicineName,
-      item.batchNo || '-',
-      item.expiry || '-',
+      ...(showBatchExp ? [item.batchNo || '-', item.expiry || '-'] : []),
       item.hsn || '-',
       item.freeQty > 0 ? `${item.qty}+${item.freeQty}` : String(item.qty),
       item.mrp.toFixed(2),
       item.rate.toFixed(2),
       totalDiscPct > 0 ? `${totalDiscPct.toFixed(1)}%` : '-',
       `${item.gstPercent}%`,
-      net.toFixed(2),
+      gstAmt.toFixed(2),
+      grossAmt.toFixed(2),
+      ...visibleCustomCols.map((c) => item.customValues?.[c.id] || '-'),
     ];
   });
 
-  autoTable(doc, {
+  const qtyIdx = showBatchExp ? 5 : 3;
+  const colStyles: Record<number, { halign?: 'left' | 'center' | 'right'; cellWidth?: number; fontStyle?: 'normal' | 'bold' }> = {
+    0: { cellWidth: 7 },
+    [qtyIdx]: { halign: 'right' },
+    [qtyIdx + 1]: { halign: 'right' },
+    [qtyIdx + 2]: { halign: 'right' },
+    [qtyIdx + 3]: { halign: 'right' },
+    [qtyIdx + 4]: { halign: 'right' },
+    [qtyIdx + 5]: { halign: 'right' },
+    [qtyIdx + 6]: { halign: 'right', fontStyle: 'bold' },
+  };
+
+  runAutoTable(doc, {
     startY: y,
-    head: [['#', 'Item / Medicine', 'Batch', 'Exp', 'HSN', 'Qty', 'MRP', 'Rate', 'Disc', 'GST', 'Net Amt']],
+    head: [headers],
     body: tableRows,
     margin: { left: 12, right: 12 },
     theme: 'grid',
-    headStyles: { fillColor: [0, 21, 57], textColor: [255, 255, 255], fontSize: 8 },
-    bodyStyles: { fontSize: 8, textColor: [27, 27, 31] },
-    columnStyles: {
-      0: { cellWidth: 7 },
-      5: { halign: 'right' },
-      6: { halign: 'right' },
-      7: { halign: 'right' },
-      8: { halign: 'right' },
-      9: { halign: 'right' },
-      10: { halign: 'right', fontStyle: 'bold' },
-    },
+    headStyles: { fillColor: [0, 21, 57], textColor: [255, 255, 255], fontSize: 7.5 },
+    bodyStyles: { fontSize: 7.5, textColor: [27, 27, 31] },
+    columnStyles: colStyles,
   });
 
   const finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 30) + 6;
@@ -196,7 +307,242 @@ export function generateInvoicePDFBlob(firm: FirmProfile, inv: SalesInvoiceRecor
   return doc.output('blob');
 }
 
+export function generatePurchasePDFBlob(
+  firm: FirmProfile,
+  purchase: PurchaseEntryRecord
+): Blob {
+  const pharmacy = isPharmacyFirm(firm);
+  const taxMode = purchase.taxMode || 'excl';
+  const showBatchExp =
+    pharmacy || purchase.items.some((it) => Boolean(it.batchNo?.trim() || it.expiry?.trim()));
+  const showSchedule = pharmacy && purchase.items.some((it) => Boolean(it.schedule));
+
+  const headers: string[] = [
+    '#',
+    pharmacy ? 'Medicine Name' : 'Product Name',
+    'Pack',
+    ...(showBatchExp ? ['Batch', 'Exp'] : []),
+    ...(showSchedule ? ['Sch'] : []),
+    'HSN',
+    'Pur Rate',
+    'Qty',
+    'Free',
+    'GST%',
+    'GST Amt',
+    'Total Value',
+  ];
+
+  const landscape = headers.length >= 11;
+  const doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  let y = addFirmHeader(doc, firm, 'PURCHASE ENTRY / BILL', [
+    `Purchase No: ${purchase.purchaseNo}`,
+    `Supplier Inv: ${purchase.supplierInvNo || '-'}`,
+    `Date: ${purchase.date}  |  ${purchase.fy || firm.fy}`,
+  ]);
+
+  // Supplier info box
+  doc.setDrawColor(200, 206, 218);
+  doc.setFillColor(246, 248, 252);
+  doc.roundedRect(12, y, pageWidth - 24, 17, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(`Supplier: ${purchase.supplierName}`, 15, y + 6);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.3);
+  const supRegParts = [`GSTIN: ${purchase.supplierGstin || 'URP'}`];
+  if (pharmacy && purchase.supplierDl) {
+    supRegParts.push(`DL: ${purchase.supplierDl}`);
+  }
+  doc.text(supRegParts.join('   |   '), 15, y + 11.8);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text(
+    `Tax Mode: ${taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}`,
+    pageWidth - 15,
+    y + 6,
+    { align: 'right' }
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    `Total Lines: ${purchase.items.length}`,
+    pageWidth - 15,
+    y + 11.8,
+    { align: 'right' }
+  );
+
+  y += 22;
+
+  let computedTaxable = 0;
+  let computedGst = 0;
+
+  const bodyRows = purchase.items.map((item, idx) => {
+    const lineBase = item.qty * item.purRate;
+    const taxable =
+      taxMode === 'incl' ? lineBase / (1 + (item.gstPercent || 0) / 100) : lineBase;
+    const gstAmt =
+      taxMode === 'incl' ? lineBase - taxable : lineBase * ((item.gstPercent || 0) / 100);
+    const totalVal = taxMode === 'incl' ? lineBase : lineBase + gstAmt;
+
+    computedTaxable += taxable;
+    computedGst += gstAmt;
+
+    return [
+      String(idx + 1),
+      item.medicineName,
+      item.pack || '-',
+      ...(showBatchExp ? [item.batchNo || '-', item.expiry || '-'] : []),
+      ...(showSchedule ? [item.schedule || '-'] : []),
+      item.hsn || '-',
+      item.purRate.toFixed(2),
+      String(item.qty),
+      String(item.freeQty || 0),
+      `${item.gstPercent}%`,
+      gstAmt.toFixed(2),
+      totalVal.toFixed(2),
+    ];
+  });
+
+  const rateIdx = 3 + (showBatchExp ? 2 : 0) + (showSchedule ? 1 : 0) + 1;
+  runAutoTable(doc, {
+    startY: y,
+    head: [headers],
+    body: bodyRows,
+    margin: { left: 12, right: 12 },
+    theme: 'grid',
+    headStyles: { fillColor: [0, 21, 57], textColor: [255, 255, 255], fontSize: 7.6 },
+    bodyStyles: { fontSize: 7.6, textColor: [27, 27, 31] },
+    columnStyles: {
+      0: { cellWidth: 7 },
+      [rateIdx]: { halign: 'right' },
+      [rateIdx + 1]: { halign: 'right' },
+      [rateIdx + 2]: { halign: 'right' },
+      [rateIdx + 3]: { halign: 'right' },
+      [rateIdx + 4]: { halign: 'right' },
+      [rateIdx + 5]: { halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  const finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 30) + 6;
+  const taxableVal = purchase.taxableValue ?? computedTaxable;
+  const gstInputVal = purchase.gstInput ?? computedGst;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('Amount in Words:', 12, finalY);
+  doc.setFont('helvetica', 'normal');
+  doc.text(numberToIndianWords(purchase.netTotal), 12, finalY + 5, { maxWidth: 115 });
+
+  const summaryX = pageWidth - 78;
+  const sumRows: Array<[string, string]> = [
+    ['Taxable Value', fmtRs(taxableVal)],
+    ['Input GST (ITC)', fmtRs(gstInputVal)],
+  ];
+  let sy = finalY;
+  doc.setFontSize(8.5);
+  sumRows.forEach(([k, v]) => {
+    doc.setFont('helvetica', 'normal');
+    doc.text(k, summaryX, sy);
+    doc.text(v, pageWidth - 12, sy, { align: 'right' });
+    sy += 5;
+  });
+
+  doc.setFillColor(0, 106, 105);
+  doc.rect(summaryX - 2, sy - 1, 68, 8, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text('NET PURCHASE', summaryX, sy + 4.5);
+  doc.text(fmtRs(purchase.netTotal), pageWidth - 14, sy + 4.5, { align: 'right' });
+
+  doc.setTextColor(27, 27, 31);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text(`For ${firm.name}`, pageWidth - 12, sy + 18, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.text('Authorized Signatory', pageWidth - 12, sy + 23, { align: 'right' });
+
+  return doc.output('blob');
+}
+
+export function generateLedgerPDFBlob(opts: {
+  firm: FirmProfile;
+  partyType: 'customer' | 'supplier';
+  partyName: string;
+  partyGstin?: string;
+  partyPhone?: string;
+  partyEmail?: string;
+  openingBalance: number;
+  currentBalance: number;
+  entries: LedgerEntry[];
+}): Blob {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const title = opts.partyType === 'customer' ? 'CUSTOMER LEDGER STATEMENT' : 'SUPPLIER LEDGER STATEMENT';
+
+  let y = addFirmHeader(doc, opts.firm, title, [
+    `Generated: ${new Date().toLocaleDateString('en-IN')}`,
+    `${opts.firm.fy}`,
+  ]);
+
+  const contact = [opts.partyPhone, opts.partyEmail].filter(Boolean).join('  |  ');
+  doc.setFillColor(246, 248, 252);
+  doc.setDrawColor(200, 206, 218);
+  doc.roundedRect(12, y, pageWidth - 24, contact ? 19 : 15, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(`Party Account: ${opts.partyName}`, 15, y + 5.8);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.3);
+  doc.text(`GSTIN: ${opts.partyGstin || 'URP'}`, 15, y + 11);
+  if (contact) {
+    doc.text(`Contact: ${contact}`, 15, y + 15.8);
+  }
+
+  const drCrLabel = opts.partyType === 'customer' ? 'Dr (Receivable)' : 'Cr (Payable)';
+  doc.setFont('helvetica', 'bold');
+  doc.text(`Closing Balance: ${fmtRs(opts.currentBalance)} ${drCrLabel}`, pageWidth - 15, y + 5.8, {
+    align: 'right',
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.text(`Opening Balance: ${fmtRs(opts.openingBalance)}`, pageWidth - 15, y + 11, {
+    align: 'right',
+  });
+
+  y += (contact ? 19 : 15) + 5;
+
+  runAutoTable(doc, {
+    startY: y,
+    head: [['Date', 'Ref No', 'Particulars', 'Type', 'Amount (Rs.)', 'Running Balance']],
+    body:
+      opts.entries.length > 0
+        ? opts.entries.map((e) => [
+            e.date,
+            e.refNo,
+            e.particulars,
+            e.drCr,
+            e.amount.toFixed(2),
+            e.balanceAfter.toFixed(2),
+          ])
+        : [['-', '-', 'No ledger transactions recorded yet', '-', '0.00', opts.openingBalance.toFixed(2)]],
+    margin: { left: 12, right: 12 },
+    theme: 'grid',
+    headStyles: { fillColor: [0, 21, 57], textColor: [255, 255, 255], fontSize: 8 },
+    bodyStyles: { fontSize: 8, textColor: [27, 27, 31] },
+    columnStyles: {
+      4: { halign: 'right' },
+      5: { halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  return doc.output('blob');
+}
+
 export function generateQuotationPDFBlob(firm: FirmProfile, quote: QuotationRecord): Blob {
+  const pharmacy = isPharmacyFirm(firm);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   let y = addFirmHeader(doc, firm, 'QUOTATION / ESTIMATE', [
@@ -209,9 +555,9 @@ export function generateQuotationPDFBlob(firm: FirmProfile, quote: QuotationReco
   doc.text(`Prepared For: ${quote.customerName}`, 12, y + 4);
   y += 10;
 
-  autoTable(doc, {
+  runAutoTable(doc, {
     startY: y,
-    head: [['#', 'Product / Medicine', 'Pack', 'Qty', 'Rate', 'Disc%', 'Est. Total']],
+    head: [['#', pharmacy ? 'Medicine Name' : 'Product Name', 'Pack', 'Qty', 'Rate', 'Disc%', 'Est. Total']],
     body: quote.items.map((it, i) => [
       String(i + 1),
       it.name,
@@ -239,6 +585,7 @@ export function generateQuotationPDFBlob(firm: FirmProfile, quote: QuotationReco
 }
 
 export function generateChallanPDFBlob(firm: FirmProfile, challan: DeliveryChallanRecord): Blob {
+  const pharmacy = isPharmacyFirm(firm);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   let y = addFirmHeader(doc, firm, 'DELIVERY CHALLAN', [
@@ -262,13 +609,23 @@ export function generateChallanPDFBlob(firm: FirmProfile, challan: DeliveryChall
   );
   y += 19;
 
-  autoTable(doc, {
+  const showBatch = pharmacy || challan.items.some((it) => Boolean(it.batchNo?.trim()));
+  runAutoTable(doc, {
     startY: y,
-    head: [['#', 'Item / Medicine', 'Batch No', 'Pack', 'Dispatch Qty', 'Status']],
+    head: [
+      [
+        '#',
+        pharmacy ? 'Medicine Name' : 'Product Name',
+        ...(showBatch ? ['Batch No'] : []),
+        'Pack',
+        'Dispatch Qty',
+        'Status',
+      ],
+    ],
     body: challan.items.map((it, i) => [
       String(i + 1),
       it.name,
-      it.batchNo || '-',
+      ...(showBatch ? [it.batchNo || '-'] : []),
       it.pack || '-',
       String(it.qty),
       challan.status === 'Delivered' ? 'Delivered' : it.status,
@@ -277,7 +634,7 @@ export function generateChallanPDFBlob(firm: FirmProfile, challan: DeliveryChall
     theme: 'grid',
     headStyles: { fillColor: [0, 21, 57], textColor: [255, 255, 255], fontSize: 8.5 },
     bodyStyles: { fontSize: 8.5 },
-    columnStyles: { 4: { halign: 'right', fontStyle: 'bold' } },
+    columnStyles: { [showBatch ? 4 : 3]: { halign: 'right', fontStyle: 'bold' } },
   });
 
   const finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 30) + 14;
@@ -351,7 +708,7 @@ export function generateReportPDFBlob(opts: {
     y += 17;
   }
 
-  autoTable(doc, {
+  runAutoTable(doc, {
     startY: y,
     head: [opts.headers],
     body: opts.rows.length > 0 ? opts.rows.map((r) => r.map((c) => String(c ?? ''))) : [['No records for selected period']],
@@ -362,11 +719,6 @@ export function generateReportPDFBlob(opts: {
   });
 
   return doc.output('blob');
-}
-
-export function downloadPDFBlob(filename: string, blob: Blob): void {
-  const safeName = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
-  triggerBlobDownload(safeName, blob);
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -382,28 +734,84 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+async function writeBlobToNativeFile(safeName: string, blob: Blob, preferDocuments: boolean): Promise<string> {
+  const base64Data = await blobToBase64(blob);
+  const dirs = preferDocuments
+    ? [Directory.Documents, Directory.Cache]
+    : [Directory.Cache, Directory.Documents];
+
+  for (const directory of dirs) {
+    try {
+      const written = await Filesystem.writeFile({
+        path: safeName,
+        data: base64Data,
+        directory,
+      });
+      if (written?.uri) return written.uri;
+    } catch {
+      // try next directory
+    }
+  }
+  throw new Error('Could not write file to device storage');
+}
+
+export async function downloadPDFBlob(filename: string, blob: Blob): Promise<void> {
+  const safeName = sanitizeFileName(filename, '.pdf');
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const uri = await writeBlobToNativeFile(safeName, blob, true);
+      try {
+        await Share.share({
+          title: safeName,
+          files: [uri],
+          dialogTitle: 'Save or Open PDF',
+        });
+      } catch {
+        await Share.share({
+          title: safeName,
+          url: uri,
+          dialogTitle: 'Save or Open PDF',
+        });
+      }
+      return;
+    } catch {
+      // Fallback to web blob download if native plugins unavailable
+    }
+  }
+
+  triggerBlobDownload(safeName, blob);
+}
+
 export async function shareFileNatively(
   filename: string,
   blob: Blob,
   title: string,
   text: string
 ): Promise<'shared' | 'downloaded'> {
+  const safeName = sanitizeFileName(filename, blob.type === 'application/pdf' ? '.pdf' : '');
+
   // 1. Native Android / iOS via Capacitor Filesystem + Share sheet (WhatsApp, Email, etc.)
   if (Capacitor.isNativePlatform()) {
     try {
-      const base64Data = await blobToBase64(blob);
-      const written = await Filesystem.writeFile({
-        path: filename,
-        data: base64Data,
-        directory: Directory.Cache,
-      });
-      await Share.share({
-        title,
-        text,
-        files: [written.uri],
-        dialogTitle: title,
-      });
-      return 'shared';
+      const uri = await writeBlobToNativeFile(safeName, blob, false);
+      try {
+        await Share.share({
+          title,
+          text,
+          files: [uri],
+          dialogTitle: title,
+        });
+        return 'shared';
+      } catch {
+        await Share.share({
+          title,
+          text,
+          url: uri,
+          dialogTitle: title,
+        });
+        return 'shared';
+      }
     } catch {
       // Fallback below if user cancelled or plugin failed
     }
@@ -411,7 +819,7 @@ export async function shareFileNatively(
 
   // 2. Modern Web Share API Level 2 with File attachment (Android Chrome / Mobile Safari)
   try {
-    const file = new File([blob], filename, { type: blob.type || 'application/pdf' });
+    const file = new File([blob], safeName, { type: blob.type || 'application/pdf' });
     const nav = navigator as Navigator & {
       canShare?: (data?: ShareData) => boolean;
     };
@@ -426,7 +834,7 @@ export async function shareFileNatively(
     }
   }
 
-  // 3. Clean universal fallback: download real PDF/Excel file directly so user can attach to WhatsApp/Email
-  triggerBlobDownload(filename, blob);
+  // 3. Universal fallback: download the actual PDF/Excel file directly so user can attach to WhatsApp/Email
+  triggerBlobDownload(safeName, blob);
   return 'downloaded';
 }

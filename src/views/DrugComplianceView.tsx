@@ -81,24 +81,32 @@ export const DrugComplianceView: React.FC = () => {
       rows: complianceRows(),
     });
 
-  const handleExportPdf = () => {
-    const fyTag = activeFy.replace(/\s+/g, '_');
-    const blob = buildCompliancePdfBlob();
-    downloadPDFBlob(`${activeFirm.initials}_Schedule_${tab}_Register_${fyTag}.pdf`, blob);
-    showToast(`Saved Schedule ${tab} PDF Register (${periodLabel})`);
+  const handleExportPdf = async () => {
+    try {
+      const fyTag = activeFy.replace(/\s+/g, '_');
+      const blob = buildCompliancePdfBlob();
+      await downloadPDFBlob(`${activeFirm.initials}_Schedule_${tab}_Register_${fyTag}.pdf`, blob);
+      showToast(`Saved Schedule ${tab} PDF Register (${periodLabel})`);
+    } catch {
+      showToast('Unable to generate Compliance PDF');
+    }
   };
 
   const handleSharePdf = async () => {
-    const fyTag = activeFy.replace(/\s+/g, '_');
-    const filename = `${activeFirm.initials}_Schedule_${tab}_Register_${fyTag}.pdf`;
-    const blob = buildCompliancePdfBlob();
-    const res = await shareFileNatively(
-      filename,
-      blob,
-      `Schedule ${tab} Register - ${activeFirm.name}`,
-      `${activeFirm.name} · Drug Compliance Register (${periodLabel})`
-    );
-    showToast(res === 'shared' ? 'Opened share sheet for Compliance PDF' : `Downloaded ${filename} for sharing`);
+    try {
+      const fyTag = activeFy.replace(/\s+/g, '_');
+      const filename = `${activeFirm.initials}_Schedule_${tab}_Register_${fyTag}.pdf`;
+      const blob = buildCompliancePdfBlob();
+      const res = await shareFileNatively(
+        filename,
+        blob,
+        `Schedule ${tab} Register - ${activeFirm.name}`,
+        `${activeFirm.name} · Drug Compliance Register (${periodLabel})`
+      );
+      showToast(res === 'shared' ? 'Opened share sheet for Compliance PDF' : `Downloaded ${filename} for sharing`);
+    } catch {
+      showToast('Unable to share Compliance PDF');
+    }
   };
 
   const handleExportExcel = () => {

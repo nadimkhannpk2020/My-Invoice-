@@ -2,11 +2,33 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
-import { FormMode, PurchaseLineItem } from '../types';
+import { DrugSchedule, FormMode, PurchaseLineItem, TaxMode } from '../types';
 import { formatINR } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
+const DRUG_SCHEDULE_OPTIONS: Array<{ value: DrugSchedule | ''; label: string }> = [
+  { value: '', label: 'None' },
+  { value: 'OTC', label: 'OTC' },
+  { value: 'H', label: 'Sch H' },
+  { value: 'H1', label: 'Sch H1' },
+  { value: 'X', label: 'Sch X' },
+];
+
+function computePurchaseLineTotals(item: PurchaseLineItem, taxMode: TaxMode) {
+  const raw = Math.max(0, item.qty) * Math.max(0, item.purRate);
+  const rate = Math.max(0, item.gstPercent);
+  if (taxMode === 'incl') {
+    const totalVal = raw;
+    const taxableVal = rate > 0 ? totalVal / (1 + rate / 100) : totalVal;
+    const gstAmt = totalVal - taxableVal;
+    return { taxableVal, gstAmt, totalVal };
+  }
+  const taxableVal = raw;
+  const gstAmt = taxableVal * (rate / 100);
+  const totalVal = taxableVal + gstAmt;
+  return { taxableVal, gstAmt, totalVal };
+}
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -57,6 +79,9 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 export const PurchaseEntryView: React.FC = () => {
   const {
     activeFirm,
+    isPharmacy,
+    itemLabel,
+    itemNameLabel,
     activeFy,
     availableFys,
     workspace,
@@ -70,11 +95,12 @@ export const PurchaseEntryView: React.FC = () => {
     showToast,
   } = useApp();
 
-  const [formMode, setFormMode] = useState<FormMode>('pharma');
+  const [formMode, setFormMode] = useState<FormMode>(isPharmacy ? 'pharma' : 'general');
+  const [taxMode, setTaxMode] = useState<TaxMode>('excl');
   const [supplierId, setSupplierId] = useState<string>(
     selectedSupplierId || workspace.suppliers[0]?.id || ''
   );
-  const [purchaseNo] = useState<string>(`PUR-${2092 + workspace.purchaseEntries.length}`);
+  const [purchaseNo, setPurchaseNo] = useState<string>(`PUR-${2092 + workspace.purchaseEntries.length}`);
   const [supplierInvNo, setSupplierInvNo] = useState<string>(
     workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`
   );
@@ -99,6 +125,16 @@ export const PurchaseEntryView: React.FC = () => {
     const seed = workspace.purchaseEntries[0];
     return seed ? structuredClone(seed.items) : [];
   });
+
+  // Sync firm-isolated state whenever user switches active firm
+  useEffect(() => {
+    setFormMode(isPharmacy ? 'pharma' : 'general');
+    setSupplierId(workspace.suppliers[0]?.id || '');
+    setPurchaseNo(`PUR-${2092 + workspace.purchaseEntries.length}`);
+    setSupplierInvNo(workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`);
+    const seed = workspace.purchaseEntries[0];
+    setItems(seed ? structuredClone(seed.items) : []);
+  }, [activeFirm.id]);
 
   const stopVoiceListening = () => {
     if (recognitionRef.current) {
@@ -223,16 +259,17 @@ export const PurchaseEntryView: React.FC = () => {
               m.name.toLowerCase().includes(li.medicineName.toLowerCase().split(' ')[0] || '')
             )?.id || `med-scan-${i}`,
           medicineName: li.medicineName,
-          mfg: li.manufacturer || 'Pharma',
-          pack: li.pack || '1x10',
-          batchNo: li.batchNo || 'NEW01',
-          expiry: li.expiry || '09/2028',
-          hsn: li.hsnCode || '30049099',
+          mfg: li.manufacturer || (isPharmacy ? 'Pharma' : 'Supplier'),
+          pack: li.pack || (isPharmacy ? '1x10' : '1 Pc'),
+          batchNo: li.batchNo || '',
+          expiry: li.expiry || '',
+          hsn: li.hsnCode || (isPharmacy ? '30049099' : ''),
           mrp: li.mrp || 0,
           purRate: li.purchaseRate || 0,
           qty: li.qty || 1,
           freeQty: li.freeQty || 0,
-          gstPercent: li.gstPercent || 12,
+          gstPercent: li.gstPercent || (isPharmacy ? 12 : 18),
+          schedule: '',
         }))
       );
       setScannedDraft(null);
@@ -248,22 +285,25 @@ export const PurchaseEntryView: React.FC = () => {
   const purCols = workspace.columnProfiles.purchase || [];
   const isColVisible = (colId: string) => {
     const col = purCols.find((c) => c.id === colId);
-    return col ? col.visible : true;
+    if (col) return col.visible;
+    if (colId === 'batchExpiry' || colId === 'drugSchedule') return isPharmacy;
+    return true;
   };
 
   const summary = useMemo(() => {
     let totalUnits = 0;
+    let taxableValue = 0;
     let totalGst = 0;
     let netTotal = 0;
     for (const it of items) {
       totalUnits += it.qty + it.freeQty;
-      const base = it.qty * it.purRate;
-      const gst = base * (it.gstPercent / 100);
-      totalGst += gst;
-      netTotal += base + gst;
+      const line = computePurchaseLineTotals(it, taxMode);
+      taxableValue += line.taxableVal;
+      totalGst += line.gstAmt;
+      netTotal += line.totalVal;
     }
-    return { totalUnits, totalGst, netTotal };
-  }, [items]);
+    return { totalUnits, taxableValue, totalGst, netTotal };
+  }, [items, taxMode]);
 
   const addPurchaseRow = (medId?: string) => {
     const med = medId ? workspace.medicines.find((m) => m.id === medId) : undefined;
@@ -276,19 +316,20 @@ export const PurchaseEntryView: React.FC = () => {
           medicineName: med.name,
           mfg: med.manufacturer,
           pack: med.pack,
-          batchNo: `B${Math.floor(1000 + Math.random() * 8999)}`,
-          expiry: '08/2028',
+          batchNo: '',
+          expiry: '',
           hsn: med.hsn,
           mrp: med.mrp,
           purRate: med.purRate,
           qty: 50,
           freeQty: 0,
           gstPercent: med.gstPercent,
+          schedule: isPharmacy ? med.schedule : '',
         },
       ]);
       return;
     }
-    // Add a clean manual/hybrid editable row (auto-suggests from Medicine Master OR allows manual entry)
+    // Add a clean manual/hybrid editable row (Batch & Expiry optional)
     setItems((prev) => [
       ...prev,
       {
@@ -296,15 +337,16 @@ export const PurchaseEntryView: React.FC = () => {
         medicineId: `med-manual-${Date.now()}`,
         medicineName: '',
         mfg: '',
-        pack: '1x10',
-        batchNo: `B${Math.floor(1000 + Math.random() * 8999)}`,
-        expiry: '12/2028',
-        hsn: '30049099',
+        pack: isPharmacy ? '1x10' : '1 Pc',
+        batchNo: '',
+        expiry: '',
+        hsn: isPharmacy ? '30049099' : '',
         mrp: 0,
         purRate: 0,
         qty: 1,
         freeQty: 0,
-        gstPercent: formMode === 'pharma' ? 5 : 12,
+        gstPercent: formMode === 'pharma' ? 5 : 18,
+        schedule: '',
       },
     ]);
   };
@@ -327,6 +369,7 @@ export const PurchaseEntryView: React.FC = () => {
             mrp: matched.mrp,
             purRate: matched.purRate,
             gstPercent: matched.gstPercent,
+            schedule: isPharmacy ? matched.schedule : x.schedule,
           };
         }
         return { ...x, medicineName: rawName };
@@ -378,9 +421,9 @@ export const PurchaseEntryView: React.FC = () => {
     const freeQty = parseInt(freeMatch?.[1] || freeMatch?.[2] || '0', 10) || 0;
     const parsedRate = rateMatch ? parseFloat(rateMatch[1]) : undefined;
     const parsedMrp = mrpMatch ? parseFloat(mrpMatch[1]) : undefined;
-    const batchNo = batchMatch ? batchMatch[1].toUpperCase() : `V${Math.floor(1000 + Math.random() * 8999)}`;
+    const batchNo = batchMatch ? batchMatch[1].toUpperCase() : '';
 
-    // Derive spoken item name if not matched in Medicine Master
+    // Derive spoken item name if not matched in master
     const cleanedName = combined
       .replace(/^(?:add|purchase|buy|enter)\s+/i, '')
       .replace(/batch\s*(?:no\.?|number)?\s*[:#-]?\s*[A-Z0-9-]+/gi, '')
@@ -401,16 +444,17 @@ export const PurchaseEntryView: React.FC = () => {
         id: `vli-${Date.now()}`,
         medicineId: matchedMed?.id || `med-voice-${Date.now()}`,
         medicineName: itemName,
-        mfg: matchedMed?.manufacturer || 'Pharma Mfg',
-        pack: matchedMed?.pack || '1x10',
+        mfg: matchedMed?.manufacturer || (isPharmacy ? 'Pharma Mfg' : 'General Mfg'),
+        pack: matchedMed?.pack || (isPharmacy ? '1x10' : '1 Pc'),
         batchNo,
-        expiry: '10/2028',
-        hsn: matchedMed?.hsn || '30049099',
+        expiry: '',
+        hsn: matchedMed?.hsn || (isPharmacy ? '30049099' : ''),
         mrp,
         purRate,
         qty,
         freeQty,
-        gstPercent: matchedMed?.gstPercent ?? 12,
+        gstPercent: matchedMed?.gstPercent ?? (isPharmacy ? 12 : 18),
+        schedule: isPharmacy ? matchedMed?.schedule || '' : '',
       },
     ]);
     setVoiceCommand('');
@@ -425,10 +469,11 @@ export const PurchaseEntryView: React.FC = () => {
     }
     const cleanedItems = items.map((it, idx) => ({
       ...it,
-      medicineName: it.medicineName.trim() || `Item ${idx + 1}`,
-      mfg: it.mfg.trim() || 'General Mfg',
-      pack: it.pack.trim() || '1x10',
-      batchNo: it.batchNo.trim() || `B${idx + 101}`,
+      medicineName: it.medicineName.trim() || `${itemLabel} ${idx + 1}`,
+      mfg: it.mfg.trim() || (isPharmacy ? 'Pharma Mfg' : 'General Mfg'),
+      pack: it.pack.trim() || (isPharmacy ? '1x10' : '1 Pc'),
+      batchNo: it.batchNo.trim(),
+      expiry: it.expiry.trim(),
     }));
     savePurchaseEntry({
       purchaseNo,
@@ -436,11 +481,13 @@ export const PurchaseEntryView: React.FC = () => {
       date: purchaseDate,
       fy: entryFy || getFinancialYearFromDate(purchaseDate),
       formMode,
+      taxMode,
       supplierId: supplier?.id || 'sup-general',
       supplierName: supplier?.name || 'General Supplier',
       supplierGstin: supplier?.gstin || '',
-      supplierDl: supplier?.drugLicence || '',
+      supplierDl: isPharmacy ? supplier?.drugLicence || '' : '',
       items: cleanedItems,
+      taxableValue: summary.taxableValue,
       gstInput: summary.totalGst,
       netTotal: summary.netTotal,
     });
@@ -515,8 +562,8 @@ export const PurchaseEntryView: React.FC = () => {
         </button>
       </section>
 
-      {/* Multipurpose 3-Form Architecture Selector */}
-      <section aria-label="Purchase Form Type" className="flex flex-col gap-1">
+      {/* Multipurpose 3-Form Architecture & GST Tax Mode Selector */}
+      <section aria-label="Purchase Form Type & GST Mode" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <div className="grid grid-cols-3 gap-1 p-1 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
           {[
             { id: 'pharma' as FormMode, label: 'Form 1: Pharmacy' },
@@ -540,6 +587,32 @@ export const PurchaseEntryView: React.FC = () => {
             );
           })}
         </div>
+
+        {/* GST Tax Mode Selector: Excluding GST vs Including GST */}
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+          {(
+            [
+              { id: 'excl' as TaxMode, label: 'Excluding GST' },
+              { id: 'incl' as TaxMode, label: 'Including GST' },
+            ] as const
+          ).map((mode) => {
+            const active = taxMode === mode.id;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setTaxMode(mode.id)}
+                className={`py-1.5 px-2 rounded-sm text-label-sm font-body font-semibold text-center transition-colors ${
+                  active
+                    ? 'bg-light-secondary text-light-on-secondary dark:bg-dark-secondary dark:text-dark-on-secondary'
+                    : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                }`}
+              >
+                {mode.label}
+              </button>
+            );
+          })}
+        </div>
       </section>
 
       {/* Supplier & Bill Metadata */}
@@ -557,7 +630,8 @@ export const PurchaseEntryView: React.FC = () => {
               {supplier?.name || 'Select Supplier'}
             </p>
             <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              GSTIN: {supplier?.gstin} · DL: {supplier?.drugLicence}
+              GSTIN: {supplier?.gstin || 'URP'}
+              {isPharmacy && supplier?.drugLicence ? ` · DL: ${supplier.drugLicence}` : ''}
             </p>
           </div>
           <span className="material-symbols-outlined text-light-on-surface-variant" aria-hidden="true">
@@ -624,10 +698,10 @@ export const PurchaseEntryView: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-body text-label-md">
-              {formMode === 'pharma' ? `Medicine Items (${items.length})` : `Product / Item List (${items.length})`}
+              {isPharmacy ? `Medicine Items (${items.length})` : `Product Items (${items.length})`}
             </h2>
             <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Pick from auto-suggestions or type any item &amp; edit Batch, HSN, MRP, Qty, Free &amp; GST%
+              Tax Mode: <strong>{taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}</strong> · Batch &amp; Expiry are optional
             </p>
           </div>
           <div className="flex items-center gap-1.5">
@@ -688,28 +762,35 @@ export const PurchaseEntryView: React.FC = () => {
             <thead className="bg-light-primary text-light-on-primary">
               <tr>
                 <th className="px-2.5 py-2 whitespace-nowrap min-w-[170px]">
-                  {formMode === 'pharma' ? 'Medicine Name (Auto/Manual)' : 'Product / Item Name'}
+                  {itemNameLabel}
                 </th>
+                {isColVisible('pack') && <th className="px-2.5 py-2 whitespace-nowrap">Pack</th>}
                 {isColVisible('batchExpiry') && (
                   <>
-                    <th className="px-2.5 py-2 whitespace-nowrap">Batch No</th>
-                    <th className="px-2.5 py-2 whitespace-nowrap">Expiry</th>
+                    <th className="px-2.5 py-2 whitespace-nowrap">Batch (Opt)</th>
+                    <th className="px-2.5 py-2 whitespace-nowrap">Expiry (Opt)</th>
                   </>
+                )}
+                {isColVisible('drugSchedule') && (
+                  <th className="px-2.5 py-2 whitespace-nowrap">Drug Sch (Opt)</th>
                 )}
                 {isColVisible('hsn') && <th className="px-2.5 py-2 whitespace-nowrap">HSN Code</th>}
                 {isColVisible('serialNo') && <th className="px-2.5 py-2 whitespace-nowrap">Serial No</th>}
                 {isColVisible('mrp') && <th className="px-2.5 py-2 whitespace-nowrap text-right">MRP</th>}
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">Pur Rate</th>
+                <th className="px-2.5 py-2 whitespace-nowrap text-right">
+                  {taxMode === 'incl' ? 'Pur Rate (Incl)' : 'Pur Rate'}
+                </th>
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">Qty</th>
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">Free</th>
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">GST%</th>
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">Amount</th>
+                <th className="px-2.5 py-2 whitespace-nowrap text-right">GST Amt</th>
+                <th className="px-2.5 py-2 whitespace-nowrap text-right">Total Value</th>
                 <th className="px-2 py-2"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
               {items.map((it) => {
-                const lineAmt = it.qty * it.purRate * (1 + it.gstPercent / 100);
+                const { gstAmt, totalVal } = computePurchaseLineTotals(it, taxMode);
                 const hasCustomGst = !GST_RATE_OPTIONS.includes(it.gstPercent);
                 return (
                   <tr key={it.id}>
@@ -719,7 +800,7 @@ export const PurchaseEntryView: React.FC = () => {
                         list="purchase-med-suggestions"
                         value={it.medicineName}
                         onChange={(e) => handleMedicineNameChange(it.id, e.target.value)}
-                        placeholder="Type or select medicine..."
+                        placeholder={`Type or select ${itemLabel.toLowerCase()}...`}
                         className="w-full px-2 py-1 rounded border border-light-outline-variant/80 bg-white/70 dark:bg-dark-surface font-medium text-body-sm"
                       />
                       <div className="flex items-center gap-1 mt-1">
@@ -731,9 +812,13 @@ export const PurchaseEntryView: React.FC = () => {
                               prev.map((x) => (x.id === it.id ? { ...x, mfg: e.target.value } : x))
                             )
                           }
-                          placeholder="Mfg"
-                          className="w-24 px-1.5 py-0.5 rounded border border-light-outline-variant/50 bg-transparent text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                          placeholder="Mfg / Brand"
+                          className="w-28 px-1.5 py-0.5 rounded border border-light-outline-variant/50 bg-transparent text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
                         />
+                      </div>
+                    </td>
+                    {isColVisible('pack') && (
+                      <td className="px-2 py-2 whitespace-nowrap">
                         <input
                           type="text"
                           value={it.pack}
@@ -742,11 +827,11 @@ export const PurchaseEntryView: React.FC = () => {
                               prev.map((x) => (x.id === it.id ? { ...x, pack: e.target.value } : x))
                             )
                           }
-                          placeholder="Pack"
-                          className="w-16 px-1.5 py-0.5 rounded border border-light-outline-variant/50 bg-transparent text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                          placeholder={isPharmacy ? '1x10' : '1 Pc'}
+                          className="w-16 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-body-sm"
                         />
-                      </div>
-                    </td>
+                      </td>
+                    )}
                     {isColVisible('batchExpiry') && (
                       <>
                         <td className="px-2 py-2 font-mono text-mono-sm">
@@ -758,7 +843,7 @@ export const PurchaseEntryView: React.FC = () => {
                                 prev.map((x) => (x.id === it.id ? { ...x, batchNo: e.target.value } : x))
                               )
                             }
-                            placeholder="Batch"
+                            placeholder="Optional"
                             className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent font-mono text-mono-sm"
                           />
                         </td>
@@ -771,11 +856,33 @@ export const PurchaseEntryView: React.FC = () => {
                                 prev.map((x) => (x.id === it.id ? { ...x, expiry: e.target.value } : x))
                               )
                             }
-                            placeholder="MM/YYYY"
+                            placeholder="Optional"
                             className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-body-sm"
                           />
                         </td>
                       </>
+                    )}
+                    {isColVisible('drugSchedule') && (
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        <select
+                          aria-label="Drug Schedule"
+                          value={it.schedule || ''}
+                          onChange={(e) =>
+                            setItems((prev) =>
+                              prev.map((x) =>
+                                x.id === it.id ? { ...x, schedule: e.target.value as DrugSchedule | '' } : x
+                              )
+                            )
+                          }
+                          className="w-20 px-1 py-1 rounded border border-light-outline-variant/80 bg-white dark:bg-dark-surface text-body-sm"
+                        >
+                          {DRUG_SCHEDULE_OPTIONS.map((opt) => (
+                            <option key={opt.label} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
                     )}
                     {isColVisible('hsn') && (
                       <td className="px-2 py-2 font-mono text-mono-sm">
@@ -882,8 +989,11 @@ export const PurchaseEntryView: React.FC = () => {
                         {hasCustomGst && <option value={it.gstPercent}>{it.gstPercent}%</option>}
                       </select>
                     </td>
+                    <td className="px-2.5 py-2 text-right font-medium text-light-secondary dark:text-dark-secondary whitespace-nowrap">
+                      {gstAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
                     <td className="px-2.5 py-2 text-right font-semibold whitespace-nowrap">
-                      {lineAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {totalVal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-2 py-2">
                       <button
@@ -902,7 +1012,7 @@ export const PurchaseEntryView: React.FC = () => {
               })}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={12} className="px-4 py-6 text-center text-light-on-surface-variant">
+                  <td colSpan={15} className="px-4 py-6 text-center text-light-on-surface-variant">
                     No purchase rows yet. Tap <strong>+ Add Row</strong> below to enter an item manually or pick from suggestions.
                   </td>
                 </tr>
@@ -920,17 +1030,24 @@ export const PurchaseEntryView: React.FC = () => {
           <span className="material-symbols-outlined text-title-lg text-light-secondary dark:text-dark-secondary" aria-hidden="true">
             add_circle
           </span>
-          <span>+ Add Medicine / Item Row</span>
+          <span>+ Add {itemLabel} Row</span>
         </button>
       </section>
 
       {/* Linked Database Sync Summary */}
       <section className="p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-1.5">
-        <span className="text-label-sm text-light-primary dark:text-dark-primary font-semibold">
-          Linked ERP Posting
-        </span>
+        <div className="flex items-center justify-between">
+          <span className="text-label-sm text-light-primary dark:text-dark-primary font-semibold">
+            Linked ERP Posting ({taxMode === 'incl' ? 'Including GST' : 'Excluding GST'})
+          </span>
+          <span className="text-label-sm text-light-on-surface-variant tabular-nums">
+            Taxable: {formatINR(summary.taxableValue)}
+          </span>
+        </div>
         <div className="flex flex-wrap gap-3 text-body-sm font-medium tabular-nums">
-          <span className="text-success dark:text-dark-secondary">Batch Stock +{summary.totalUnits}</span>
+          <span className="text-success dark:text-dark-secondary">
+            {isPharmacy ? 'Batch Stock' : 'Stock'} +{summary.totalUnits}
+          </span>
           <span aria-hidden="true">·</span>
           <span className="text-light-secondary dark:text-dark-secondary">
             GST Input +{formatINR(summary.totalGst)}

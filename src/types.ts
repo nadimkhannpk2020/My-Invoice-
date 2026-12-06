@@ -19,6 +19,7 @@ export type ScreenId =
   | 'more-reports';
 
 export type FormMode = 'pharma' | 'surgical' | 'general';
+export type FirmIndustryType = 'pharmacy' | 'general' | 'autoparts';
 export type SupplyType = 'intra' | 'inter';
 export type TaxMode = 'excl' | 'incl';
 export type PaymentMode = 'Credit' | 'UPI' | 'Cash' | 'NEFT';
@@ -42,10 +43,17 @@ export interface ColumnConfig {
 
 export interface FirmProfile {
   id: string;
-  slotNumber: 1 | 2 | 3;
+  slotNumber: 1 | 2 | 3 | 4 | 5;
+  firmType?: FirmIndustryType;
   initials: string;
   name: string;
-  businessType: 'Wholesale' | 'Retail' | 'General Trade';
+  businessType:
+    | 'Pharmacy / Medicine'
+    | 'Wholesale'
+    | 'Retail'
+    | 'General Supplier'
+    | 'Auto Parts Supplier'
+    | 'General Trade';
   owner: string;
   fy: string;
   gstin: string;
@@ -57,6 +65,12 @@ export interface FirmProfile {
   jurisdiction: string;
   phone?: string;
   email?: string;
+}
+
+export function isPharmacyFirm(firm?: FirmProfile | null): boolean {
+  if (!firm) return true;
+  if (firm.firmType) return firm.firmType === 'pharmacy';
+  return firm.slotNumber === 1;
 }
 
 export interface MedicineItem {
@@ -88,7 +102,7 @@ export interface BatchStockItem {
   medicineName: string;
   manufacturer: string;
   batchNo: string;
-  expiry: string; // MM/YYYY
+  expiry: string; // MM/YYYY (optional for non-pharmacy)
   openPur: number;
   soldFree: number;
   returnsAdj: number;
@@ -111,9 +125,11 @@ export interface Customer {
   id: string;
   name: string;
   area: string;
-  category: 'Retail Pharmacy' | 'Hospital' | 'Clinic';
+  category: string;
   gstin: string;
   drugLicence: string;
+  phone?: string;
+  email?: string;
   specialDisc: number;
   creditLimit: number;
   openingBalance: number;
@@ -128,6 +144,8 @@ export interface Supplier {
   category: string;
   gstin: string;
   drugLicence: string;
+  phone?: string;
+  email?: string;
   termsDays: number;
   paymentModes: string;
   openingBalance: number;
@@ -167,6 +185,8 @@ export interface SalesInvoiceRecord {
   customerName: string;
   customerGstin: string;
   customerDl: string;
+  customerPhone?: string;
+  customerEmail?: string;
   prescriber?: string;
   paymentMode: PaymentMode;
   items: InvoiceLineItem[];
@@ -196,6 +216,7 @@ export interface PurchaseLineItem {
   qty: number;
   freeQty: number;
   gstPercent: number;
+  schedule?: DrugSchedule | '';
   serialNo?: string;
 }
 
@@ -205,11 +226,13 @@ export interface PurchaseEntryRecord {
   supplierInvNo: string;
   date: string;
   formMode: FormMode;
+  taxMode?: TaxMode;
   supplierId: string;
   supplierName: string;
   supplierGstin: string;
   supplierDl: string;
   items: PurchaseLineItem[];
+  taxableValue?: number;
   gstInput: number;
   netTotal: number;
   fy?: string;

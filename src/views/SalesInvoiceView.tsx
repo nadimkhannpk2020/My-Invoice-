@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
@@ -8,9 +8,32 @@ import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 
+function computeSalesLineTotals(item: InvoiceLineItem, taxMode: TaxMode) {
+  const lineBase = Math.max(0, item.qty) * Math.max(0, item.rate);
+  const gDisc = lineBase * (Math.max(0, item.genDiscPercent) / 100);
+  const afterGen = lineBase - gDisc;
+  const sDisc = afterGen * (Math.max(0, item.splDiscPercent) / 100);
+  const afterDisc = afterGen - sDisc;
+  const gstRate = Math.max(0, item.gstPercent);
+
+  if (taxMode === 'incl') {
+    const taxable = gstRate > 0 ? afterDisc / (1 + gstRate / 100) : afterDisc;
+    const gstAmt = afterDisc - taxable;
+    const grossAmt = afterDisc;
+    return { lineBase, gDisc, sDisc, taxable, gstAmt, grossAmt };
+  }
+  const taxable = afterDisc;
+  const gstAmt = taxable * (gstRate / 100);
+  const grossAmt = taxable + gstAmt;
+  return { lineBase, gDisc, sDisc, taxable, gstAmt, grossAmt };
+}
+
 export const SalesInvoiceView: React.FC = () => {
   const {
     activeFirm,
+    isPharmacy,
+    itemLabel,
+    itemNameLabel,
     activeFy,
     availableFys,
     workspace,
@@ -20,12 +43,13 @@ export const SalesInvoiceView: React.FC = () => {
     createChallanFromInvoice,
     toggleQuickColumn,
     addCustomColumn,
+    addCustomer,
     showToast,
   } = useApp();
 
   const initialSeedInv = workspace.salesInvoices[0];
 
-  const [formMode, setFormMode] = useState<FormMode>('pharma');
+  const [formMode, setFormMode] = useState<FormMode>(isPharmacy ? 'pharma' : 'general');
   const [invoiceNo, setInvoiceNo] = useState<string>(
     `${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`
   );
@@ -38,7 +62,12 @@ export const SalesInvoiceView: React.FC = () => {
   const [customerId, setCustomerId] = useState<string>(
     selectedCustomerId || workspace.customers[0]?.id || ''
   );
-  const [prescriber, setPrescriber] = useState<string>('Dr. S. Nair');
+  const initialCustomer =
+    workspace.customers.find((c) => c.id === (selectedCustomerId || workspace.customers[0]?.id)) ||
+    workspace.customers[0];
+  const [customerPhone, setCustomerPhone] = useState<string>(initialCustomer?.phone || '');
+  const [customerEmail, setCustomerEmail] = useState<string>(initialCustomer?.email || '');
+  const [prescriber, setPrescriber] = useState<string>(isPharmacy ? 'Dr. S. Nair' : '');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('Credit');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showQuickColBar, setShowQuickColBar] = useState<boolean>(false);
@@ -56,12 +85,26 @@ export const SalesInvoiceView: React.FC = () => {
     initialSeedInv?.items ? structuredClone(initialSeedInv.items) : []
   );
 
+  // Sync firm-isolated state whenever user switches active firm
+  useEffect(() => {
+    const firstCust = workspace.customers[0];
+    setFormMode(isPharmacy ? 'pharma' : 'general');
+    setInvoiceNo(`${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`);
+    setCustomerId(firstCust?.id || '');
+    setCustomerPhone(firstCust?.phone || '');
+    setCustomerEmail(firstCust?.email || '');
+    setPrescriber(isPharmacy ? 'Dr. S. Nair' : '');
+    const seed = workspace.salesInvoices[0];
+    setItems(seed?.items ? structuredClone(seed.items) : []);
+  }, [activeFirm.id]);
+
   // New Party quick form state
-  const { addCustomer } = useApp();
   const [newCustName, setNewCustName] = useState('');
   const [newCustArea, setNewCustArea] = useState('');
   const [newCustGstin, setNewCustGstin] = useState('');
   const [newCustDl, setNewCustDl] = useState('');
+  const [newCustPhone, setNewCustPhone] = useState('');
+  const [newCustEmail, setNewCustEmail] = useState('');
   const [newCustDisc, setNewCustDisc] = useState(0);
 
   const selectedCustomer = useMemo(
@@ -72,7 +115,9 @@ export const SalesInvoiceView: React.FC = () => {
   const activeColumns = workspace.columnProfiles[formMode] || [];
   const isColVisible = (colId: string) => {
     const col = activeColumns.find((c) => c.id === colId);
-    return col ? col.visible : true;
+    if (col) return col.visible;
+    if (colId === 'batchExpiry') return isPharmacy;
+    return true;
   };
   const customColumns = activeColumns.filter((c) => c.isCustom && c.visible);
 
@@ -113,18 +158,18 @@ export const SalesInvoiceView: React.FC = () => {
         code: med.code,
         mfg: med.manufacturer,
         pack: med.pack,
-        batchNo: fefoBatch?.batchNo || 'NEW01',
-        expiry: fefoBatch?.expiry || '12/2027',
+        batchNo: isPharmacy ? fefoBatch?.batchNo || '' : '',
+        expiry: isPharmacy ? fefoBatch?.expiry || '' : '',
         hsn: med.hsn,
         oldMrp: med.oldMrp,
         mrp: med.mrp,
         qty: 10,
         freeQty: 0,
         rate: med.saleRate,
-        genDiscPercent: 5,
+        genDiscPercent: isPharmacy ? 5 : 0,
         splDiscPercent: selectedCustomer?.specialDisc ?? 0,
         gstPercent: med.gstPercent,
-        schedule: med.schedule,
+        schedule: isPharmacy ? med.schedule : 'OTC',
       };
       setItems((prev) => [...prev, newItem]);
       setSearchQuery('');
@@ -139,10 +184,10 @@ export const SalesInvoiceView: React.FC = () => {
       medicineName: cleanName,
       code: `ITM${items.length + 1}`,
       mfg: '',
-      pack: '1x10',
-      batchNo: `B${Math.floor(1000 + Math.random() * 8999)}`,
-      expiry: '12/2028',
-      hsn: '30049099',
+      pack: isPharmacy ? '1x10' : '1 Pc',
+      batchNo: '',
+      expiry: '',
+      hsn: isPharmacy ? '30049099' : '',
       oldMrp: 0,
       mrp: 0,
       qty: 1,
@@ -150,7 +195,7 @@ export const SalesInvoiceView: React.FC = () => {
       rate: 0,
       genDiscPercent: 0,
       splDiscPercent: selectedCustomer?.specialDisc ?? 0,
-      gstPercent: formMode === 'pharma' ? 5 : 12,
+      gstPercent: isPharmacy ? 5 : 18,
       schedule: 'OTC',
     };
     setItems((prev) => [...prev, newItem]);
@@ -171,14 +216,14 @@ export const SalesInvoiceView: React.FC = () => {
         code: matched.code,
         mfg: matched.manufacturer,
         pack: matched.pack,
-        batchNo: fefoBatch?.batchNo || 'NEW01',
-        expiry: fefoBatch?.expiry || '12/2027',
+        batchNo: isPharmacy ? fefoBatch?.batchNo || '' : '',
+        expiry: isPharmacy ? fefoBatch?.expiry || '' : '',
         hsn: matched.hsn,
         oldMrp: matched.oldMrp,
         mrp: matched.mrp,
         rate: matched.saleRate,
         gstPercent: matched.gstPercent,
-        schedule: matched.schedule,
+        schedule: isPharmacy ? matched.schedule : 'OTC',
       });
     } else {
       updateLineItem(rowId, { medicineName: rawName });
@@ -205,24 +250,12 @@ export const SalesInvoiceView: React.FC = () => {
     for (const item of items) {
       totalQty += item.qty;
       totalFree += item.freeQty;
-      const lineGross = item.qty * item.rate;
-      const gDisc = lineGross * (item.genDiscPercent / 100);
-      const afterGen = lineGross - gDisc;
-      const sDisc = afterGen * (item.splDiscPercent / 100);
-      const afterDisc = afterGen - sDisc;
-
-      grossAmount += lineGross;
-      genDiscountAmt += gDisc;
-      splDiscountAmt += sDisc;
-
-      if (taxMode === 'incl') {
-        const base = afterDisc / (1 + item.gstPercent / 100);
-        taxableValue += base;
-        totalGst += afterDisc - base;
-      } else {
-        taxableValue += afterDisc;
-        totalGst += afterDisc * (item.gstPercent / 100);
-      }
+      const calc = computeSalesLineTotals(item, taxMode);
+      grossAmount += calc.lineBase;
+      genDiscountAmt += calc.gDisc;
+      splDiscountAmt += calc.sDisc;
+      taxableValue += calc.taxable;
+      totalGst += calc.gstAmt;
     }
 
     const rawTotal = taxableValue + totalGst;
@@ -237,6 +270,7 @@ export const SalesInvoiceView: React.FC = () => {
       genDiscountAmt,
       splDiscountAmt,
       taxableValue,
+      totalGst,
       cgstAmt,
       sgstAmt,
       igstAmt,
@@ -257,12 +291,14 @@ export const SalesInvoiceView: React.FC = () => {
     customerId: selectedCustomer?.id || 'cust-walkin',
     customerName: selectedCustomer?.name || 'Cash Customer',
     customerGstin: selectedCustomer?.gstin || 'URP',
-    customerDl: selectedCustomer?.drugLicence || '',
-    prescriber,
+    customerDl: isPharmacy ? selectedCustomer?.drugLicence || '' : '',
+    customerPhone: customerPhone.trim() || undefined,
+    customerEmail: customerEmail.trim() || undefined,
+    prescriber: isPharmacy ? prescriber : '',
     paymentMode,
     items: items.map((it, idx) => ({
       ...it,
-      medicineName: it.medicineName.trim() || `Item ${idx + 1}`,
+      medicineName: it.medicineName.trim() || `${itemLabel} ${idx + 1}`,
     })),
     grossAmount: totals.grossAmount,
     genDiscountAmt: totals.genDiscountAmt,
@@ -319,7 +355,7 @@ export const SalesInvoiceView: React.FC = () => {
   return (
     <LayoutShell
       title="Sales Invoice"
-      subtitle={`${activeFirm.name} · ${invoiceFy} · DL: ${activeFirm.drugLicence || 'N/A'}`}
+      subtitle={`${activeFirm.name} · ${invoiceFy}${isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}`}
       backTo="dashboard"
       headerRight={
         <div className="flex items-center gap-1.5">
@@ -522,11 +558,9 @@ export const SalesInvoiceView: React.FC = () => {
         <section className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
           <div className="flex items-center justify-between">
             <span className="font-body text-label-md text-light-primary dark:text-dark-primary">
-              {formMode === 'pharma'
+              {isPharmacy
                 ? 'Buyer / Pharmacy Details'
-                : formMode === 'surgical'
-                  ? 'Buyer / Clinic Details'
-                  : 'Customer / Party Details'}
+                : 'Customer / Party Details'}
             </span>
             <button
               type="button"
@@ -550,7 +584,8 @@ export const SalesInvoiceView: React.FC = () => {
                 {selectedCustomer?.name || 'Select Customer'}
               </p>
               <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                GSTIN: {selectedCustomer?.gstin || 'URP'} · DL: {selectedCustomer?.drugLicence || 'N/A'}
+                GSTIN: {selectedCustomer?.gstin || 'URP'}
+                {isPharmacy && selectedCustomer?.drugLicence ? ` · DL: ${selectedCustomer.drugLicence}` : ''}
               </p>
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
                 {selectedCustomer?.area} · Bal: {formatINR(selectedCustomer?.currentBalance ?? 0, false)} Dr
@@ -561,7 +596,35 @@ export const SalesInvoiceView: React.FC = () => {
             </span>
           </button>
 
-          {formMode === 'pharma' && (
+          {/* Optional Customer Phone & Email */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Phone Number <span className="opacity-70">(Optional)</span>
+              </span>
+              <input
+                type="tel"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder="+91 98XXXXXXXX"
+                className="px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Email <span className="opacity-70">(Optional)</span>
+              </span>
+              <input
+                type="email"
+                value={customerEmail}
+                onChange={(e) => setCustomerEmail(e.target.value)}
+                placeholder="party@example.com"
+                className="px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm"
+              />
+            </label>
+          </div>
+
+          {isPharmacy && formMode === 'pharma' && (
             <label className="flex items-center justify-between gap-2 text-body-sm">
               <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
                 Prescriber (Sch H1/X):
@@ -588,9 +651,7 @@ export const SalesInvoiceView: React.FC = () => {
 
       <section className="relative flex flex-col gap-1">
         <label htmlFor="item-search-input" className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          {formMode === 'pharma'
-            ? 'Medicine Name (Auto-Suggest OR Type Manually)'
-            : 'Product / Item Name (Auto-Suggest OR Type Manually)'}
+          {itemNameLabel} (Auto-Suggest OR Type Manually)
         </label>
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
@@ -616,7 +677,7 @@ export const SalesInvoiceView: React.FC = () => {
                 }
               }}
               placeholder={
-                formMode === 'pharma'
+                isPharmacy
                   ? 'Search medicine or type any new item name...'
                   : 'Search product or type any new item manually...'
               }
@@ -765,7 +826,7 @@ export const SalesInvoiceView: React.FC = () => {
               <tr>
                 <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">#</th>
                 <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">
-                  {formMode === 'pharma' ? 'Medicine Name' : 'Product / Item Name'}
+                  {itemNameLabel}
                 </th>
                 {isColVisible('code') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Code</th>}
                 {isColVisible('mfg') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Mfg</th>}
@@ -790,15 +851,16 @@ export const SalesInvoiceView: React.FC = () => {
                     {cc.label}
                   </th>
                 ))}
+                <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">GST Amt</th>
                 <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">Gross Amt</th>
-                {isColVisible('hsn') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Sch</th>}
+                {isPharmacy && isColVisible('hsn') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Sch</th>}
                 <th scope="col" className="px-2 py-2 whitespace-nowrap text-label-sm"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant tabular-nums">
               {items.map((item, idx) => {
                 const avail = getAvailForBatch(item.medicineId, item.batchNo);
-                const gross = item.qty * item.rate;
+                const { gstAmt, grossAmt } = computeSalesLineTotals(item, taxMode);
                 return (
                   <tr key={item.id} className="hover:bg-light-surface-container-low/50 dark:hover:bg-dark-surface-container">
                     <td className="px-2.5 py-2">{idx + 1}</td>
@@ -982,10 +1044,13 @@ export const SalesInvoiceView: React.FC = () => {
                         />
                       </td>
                     ))}
-                    <td className="px-2.5 py-2 text-right font-semibold">
-                      {gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <td className="px-2.5 py-2 text-right font-medium text-light-secondary dark:text-dark-secondary whitespace-nowrap">
+                      {gstAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
-                    {isColVisible('hsn') && (
+                    <td className="px-2.5 py-2 text-right font-semibold whitespace-nowrap">
+                      {grossAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    {isPharmacy && isColVisible('hsn') && (
                       <td className="px-2 py-2">
                         <span
                           className={`px-1.5 py-0.5 rounded text-label-sm ${
@@ -1131,7 +1196,11 @@ export const SalesInvoiceView: React.FC = () => {
       </section>
 
       {/* Select Customer Modal */}
-      <Modal open={customerModalOpen} title="Select Buyer / Pharmacy" onClose={() => setCustomerModalOpen(false)}>
+      <Modal
+        open={customerModalOpen}
+        title={isPharmacy ? 'Select Buyer / Pharmacy' : 'Select Customer / Party'}
+        onClose={() => setCustomerModalOpen(false)}
+      >
         <div className="flex flex-col gap-2">
           {workspace.customers.map((c) => (
             <button
@@ -1139,6 +1208,8 @@ export const SalesInvoiceView: React.FC = () => {
               type="button"
               onClick={() => {
                 setCustomerId(c.id);
+                setCustomerPhone(c.phone || '');
+                setCustomerEmail(c.email || '');
                 setItems((prev) => prev.map((it) => ({ ...it, splDiscPercent: c.specialDisc })));
                 setCustomerModalOpen(false);
               }}
@@ -1153,7 +1224,10 @@ export const SalesInvoiceView: React.FC = () => {
                 <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   {c.area} · Spl Disc {c.specialDisc}%
                 </p>
-                <p className="font-mono text-mono-sm text-light-on-surface-variant">GSTIN: {c.gstin}</p>
+                <p className="font-mono text-mono-sm text-light-on-surface-variant">
+                  GSTIN: {c.gstin}
+                  {c.phone ? ` · ${c.phone}` : ''}
+                </p>
               </div>
               <span className="font-headline text-label-lg text-light-primary dark:text-dark-primary tabular-nums">
                 {formatINR(c.currentBalance, false)}
@@ -1164,7 +1238,11 @@ export const SalesInvoiceView: React.FC = () => {
       </Modal>
 
       {/* Add New Party Modal */}
-      <Modal open={newCustModalOpen} title="Add New Party / Pharmacy" onClose={() => setNewCustModalOpen(false)}>
+      <Modal
+        open={newCustModalOpen}
+        title={isPharmacy ? 'Add New Party / Pharmacy' : 'Add New Customer / Party'}
+        onClose={() => setNewCustModalOpen(false)}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -1172,22 +1250,31 @@ export const SalesInvoiceView: React.FC = () => {
             const created = addCustomer({
               name: newCustName.trim(),
               area: newCustArea.trim() || 'Mumbai',
-              category: 'Retail Pharmacy',
+              category: isPharmacy ? 'Retail Pharmacy' : 'Wholesale',
               gstin: newCustGstin.trim().toUpperCase() || 'URP',
-              drugLicence: newCustDl.trim().toUpperCase() || 'MH-MZ-20B',
+              drugLicence: isPharmacy ? newCustDl.trim().toUpperCase() : '',
+              phone: newCustPhone.trim() || undefined,
+              email: newCustEmail.trim() || undefined,
               specialDisc: newCustDisc,
               creditLimit: 100000,
               openingBalance: 0,
               status: 'Active',
             });
             setCustomerId(created.id);
+            setCustomerPhone(created.phone || '');
+            setCustomerEmail(created.email || '');
             setNewCustModalOpen(false);
             setNewCustName('');
+            setNewCustPhone('');
+            setNewCustEmail('');
+            setNewCustDl('');
           }}
           className="flex flex-col gap-3"
         >
           <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">Pharmacy / Party Name *</span>
+            <span className="text-label-sm text-light-on-surface-variant">
+              {isPharmacy ? 'Pharmacy / Party Name *' : 'Customer / Party Name *'}
+            </span>
             <input
               required
               type="text"
@@ -1205,6 +1292,28 @@ export const SalesInvoiceView: React.FC = () => {
               className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
             />
           </label>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Phone (Optional)</span>
+              <input
+                type="tel"
+                value={newCustPhone}
+                onChange={(e) => setNewCustPhone(e.target.value)}
+                placeholder="+91 98XXXXXXXX"
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Email (Optional)</span>
+              <input
+                type="email"
+                value={newCustEmail}
+                onChange={(e) => setNewCustEmail(e.target.value)}
+                placeholder="party@example.com"
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+          </div>
           <div className="grid grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1">
               <span className="text-label-sm text-light-on-surface-variant">GSTIN</span>
@@ -1226,15 +1335,17 @@ export const SalesInvoiceView: React.FC = () => {
               />
             </label>
           </div>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">Drug Licence</span>
-            <input
-              type="text"
-              value={newCustDl}
-              onChange={(e) => setNewCustDl(e.target.value)}
-              className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
-            />
-          </label>
+          {isPharmacy && (
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Drug Licence</span>
+              <input
+                type="text"
+                value={newCustDl}
+                onChange={(e) => setNewCustDl(e.target.value)}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+              />
+            </label>
+          )}
           <button type="submit" className="py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg mt-1">
             Create &amp; Select Party
           </button>

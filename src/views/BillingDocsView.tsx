@@ -18,6 +18,9 @@ import {
 export const BillingDocsView: React.FC = () => {
   const {
     activeFirm,
+    isPharmacy,
+    itemLabel,
+    itemNameLabel,
     activeFy,
     workspace,
     docHubTab,
@@ -400,9 +403,11 @@ export const BillingDocsView: React.FC = () => {
   // Generate Active Tab PDF Blob
   const buildCurrentTabPDF = (): { filename: string; blob: Blob; title: string } | null => {
     if (docHubTab === 'invoice' && activeInvoice) {
+      const colProfile =
+        workspace.columnProfiles[activeInvoice.formMode] || workspace.columnProfiles.pharma;
       return {
         filename: `${activeInvoice.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`,
-        blob: generateInvoicePDFBlob(activeFirm, activeInvoice),
+        blob: generateInvoicePDFBlob(activeFirm, activeInvoice, colProfile),
         title: `Tax Invoice ${activeInvoice.invoiceNo}`,
       };
     }
@@ -438,13 +443,13 @@ export const BillingDocsView: React.FC = () => {
           title: label,
           firm: activeFirm,
           periodLabel: activeFy === 'ALL' ? 'All Financial Years' : activeFy,
-          headers: ['Note No', 'Date', 'Party Name', 'Medicine', 'Batch', 'Qty', 'Reason', 'Amount'],
+          headers: ['Note No', 'Date', 'Party Name', itemLabel, 'Batch', 'Qty', 'Reason', 'Amount'],
           rows: list.map((n) => [
             n.noteNo,
             n.date,
             n.partyName,
             n.medicineName,
-            n.batchNo,
+            n.batchNo || '-',
             n.qty,
             n.reason,
             n.amount.toFixed(2),
@@ -456,29 +461,37 @@ export const BillingDocsView: React.FC = () => {
     return null;
   };
 
-  const handleDownloadPDF = () => {
-    const built = buildCurrentTabPDF();
-    if (!built) {
-      showToast('No document available to export as PDF');
-      return;
+  const handleDownloadPDF = async () => {
+    try {
+      const built = buildCurrentTabPDF();
+      if (!built) {
+        showToast('No document available to export as PDF');
+        return;
+      }
+      await downloadPDFBlob(built.filename, built.blob);
+      showToast(`Downloaded ${built.filename}`);
+    } catch {
+      showToast('Unable to generate PDF');
     }
-    downloadPDFBlob(built.filename, built.blob);
-    showToast(`Downloaded ${built.filename}`);
   };
 
   const handleShare = async () => {
-    const built = buildCurrentTabPDF();
-    if (!built) {
-      showToast('No document available to share');
-      return;
+    try {
+      const built = buildCurrentTabPDF();
+      if (!built) {
+        showToast('No document available to share');
+        return;
+      }
+      const result = await shareFileNatively(
+        built.filename,
+        built.blob,
+        built.title,
+        `${activeFirm.name} · ${built.title}`
+      );
+      showToast(result === 'shared' ? `Shared ${built.title}` : `Downloaded ${built.filename} to share`);
+    } catch {
+      showToast('Unable to share PDF');
     }
-    const result = await shareFileNatively(
-      built.filename,
-      built.blob,
-      built.title,
-      `${activeFirm.name} · ${built.title}`
-    );
-    showToast(result === 'shared' ? `Shared ${built.title}` : `Downloaded ${built.filename} to share`);
   };
 
   const openGenChallanModal = () => {
@@ -679,13 +692,18 @@ export const BillingDocsView: React.FC = () => {
                   <thead className="bg-light-primary text-light-on-primary">
                     <tr>
                       <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">#</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Medicine / Item</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Batch</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Exp</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">{itemNameLabel}</th>
+                      {isPharmacy && (
+                        <>
+                          <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Batch</th>
+                          <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Exp</th>
+                        </>
+                      )}
                       <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Qty</th>
                       <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Rate</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">GST</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Amount</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">GST%</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">GST Amt</th>
+                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Gross Amt</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
@@ -693,24 +711,36 @@ export const BillingDocsView: React.FC = () => {
                       const base = item.qty * item.rate;
                       const afterGen = base * (1 - item.genDiscPercent / 100);
                       const afterDisc = afterGen * (1 - item.splDiscPercent / 100);
-                      const net =
+                      const taxable =
                         activeInvoice.taxMode === 'incl'
-                          ? afterDisc
-                          : afterDisc * (1 + item.gstPercent / 100);
+                          ? afterDisc / (1 + item.gstPercent / 100)
+                          : afterDisc;
+                      const gstAmt =
+                        activeInvoice.taxMode === 'incl'
+                          ? afterDisc - taxable
+                          : afterDisc * (item.gstPercent / 100);
+                      const grossAmt = activeInvoice.taxMode === 'incl' ? afterDisc : afterDisc + gstAmt;
                       return (
                         <tr key={item.id}>
                           <td className="px-3 py-2.5">{idx + 1}</td>
                           <td className="px-3 py-2.5 whitespace-nowrap font-medium">{item.medicineName}</td>
-                          <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">{item.batchNo}</td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-[11px]">{item.expiry}</td>
+                          {isPharmacy && (
+                            <>
+                              <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">{item.batchNo || '-'}</td>
+                              <td className="px-3 py-2.5 whitespace-nowrap text-[11px]">{item.expiry || '-'}</td>
+                            </>
+                          )}
                           <td className="px-3 py-2.5 whitespace-nowrap text-right">
                             {item.qty}
                             {item.freeQty > 0 ? ` + ${item.freeQty}` : ''}
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap text-right">{formatINR(item.rate)}</td>
                           <td className="px-3 py-2.5 whitespace-nowrap text-right">{item.gstPercent}%</td>
+                          <td className="px-3 py-2.5 whitespace-nowrap text-right text-light-secondary dark:text-dark-secondary">
+                            {formatINR(gstAmt)}
+                          </td>
                           <td className="px-3 py-2.5 whitespace-nowrap text-right font-semibold">
-                            {formatINR(net)}
+                            {formatINR(grossAmt)}
                           </td>
                         </tr>
                       );
@@ -718,14 +748,14 @@ export const BillingDocsView: React.FC = () => {
                   </tbody>
                   <tfoot className="bg-light-surface-container-low dark:bg-dark-surface-container font-semibold">
                     <tr>
-                      <td colSpan={4} className="px-3 py-2.5 text-label-sm">
+                      <td colSpan={isPharmacy ? 4 : 2} className="px-3 py-2.5 text-label-sm">
                         Grand Total (Incl. {formatINR(activeInvoice.cgstAmt + activeInvoice.sgstAmt + activeInvoice.igstAmt)} GST)
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         {activeInvoice.items.reduce((s, i) => s + i.qty, 0)} +{' '}
                         {activeInvoice.items.reduce((s, i) => s + i.freeQty, 0)}
                       </td>
-                      <td colSpan={2}></td>
+                      <td colSpan={3}></td>
                       <td className="px-3 py-2.5 text-right text-light-primary dark:text-dark-primary font-bold">
                         {formatINR(activeInvoice.grandTotal)}
                       </td>

@@ -6,11 +6,14 @@ import { BatchStockItem } from '../types';
 import { formatLakhs, isExpired, isNearExpiry } from '../utils/formatters';
 
 export const BatchStockView: React.FC = () => {
-  const { workspace, stockFilter, setStockFilter, adjustBatchStock } = useApp();
+  const { workspace, isPharmacy, stockFilter, setStockFilter, adjustBatchStock } = useApp();
   const [search, setSearch] = useState('');
   const [adjustingBatch, setAdjustingBatch] = useState<BatchStockItem | null>(null);
   const [adjDelta, setAdjDelta] = useState<number>(0);
   const [adjReason, setAdjReason] = useState<string>('Physical Audit');
+
+  const stockCols = workspace.columnProfiles.stock || [];
+  const showBatchExpiry = isPharmacy || Boolean(stockCols.find((c) => c.id === 'batchExpiry')?.visible);
 
   const totalValuePtr = useMemo(
     () => workspace.batches.reduce((acc, b) => acc + b.avail * b.ptr, 0),
@@ -35,8 +38,8 @@ export const BatchStockView: React.FC = () => {
   const filteredBatches = useMemo(() => {
     const q = search.trim().toLowerCase();
     return workspace.batches.filter((b) => {
-      if (stockFilter === 'near-expiry' && !isNearExpiry(b.expiry)) return false;
-      if (stockFilter === 'expired' && !isExpired(b.expiry)) return false;
+      if (showBatchExpiry && stockFilter === 'near-expiry' && !isNearExpiry(b.expiry)) return false;
+      if (showBatchExpiry && stockFilter === 'expired' && !isExpired(b.expiry)) return false;
       if (stockFilter === 'low-stock') {
         const med = workspace.medicines.find((m) => m.id === b.medicineId);
         if (b.avail >= (med?.reorderLevel ?? 60)) return false;
@@ -48,12 +51,16 @@ export const BatchStockView: React.FC = () => {
         b.manufacturer.toLowerCase().includes(q)
       );
     });
-  }, [workspace.batches, workspace.medicines, stockFilter, search]);
+  }, [workspace.batches, workspace.medicines, stockFilter, search, showBatchExpiry]);
 
   return (
     <LayoutShell
-      title="Batch-Wise Stock"
-      subtitle={`FEFO Active · ${workspace.batches.length} Batches`}
+      title={isPharmacy ? 'Batch-Wise Stock' : 'Product Stock / Inventory'}
+      subtitle={
+        isPharmacy
+          ? `FEFO Active · ${workspace.batches.length} Batches`
+          : `${workspace.batches.length} Active Stock SKUs`
+      }
       backTo="dashboard"
       showBottomNav
       headerRight={
@@ -71,19 +78,29 @@ export const BatchStockView: React.FC = () => {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search medicine, batch, manufacturer..."
+          placeholder={
+            isPharmacy
+              ? 'Search medicine, batch, manufacturer...'
+              : 'Search product name, brand, stock...'
+          }
           className="w-full pl-9 pr-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-body-md"
         />
       </div>
 
       {/* Filter Chips */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {[
-          { id: 'all' as const, label: `All (${counts.all})`, activeCls: 'bg-light-primary text-light-on-primary', idleCls: 'bg-light-surface-container text-light-on-surface-variant' },
-          { id: 'near-expiry' as const, label: `Near Expiry (${counts.nearExpiry})`, activeCls: 'bg-warning text-on-warning', idleCls: 'bg-warning-container text-on-warning-container' },
-          { id: 'low-stock' as const, label: `Low Stock (${counts.lowStock})`, activeCls: 'bg-light-error text-light-on-error', idleCls: 'bg-light-error-container text-light-on-error-container' },
-          { id: 'expired' as const, label: `Expired (${counts.expired})`, activeCls: 'bg-light-inverse-surface text-light-inverse-on-surface', idleCls: 'bg-light-surface-container text-light-on-surface-variant' },
-        ].map((f) => {
+        {(showBatchExpiry
+          ? [
+              { id: 'all' as const, label: `All (${counts.all})`, activeCls: 'bg-light-primary text-light-on-primary', idleCls: 'bg-light-surface-container text-light-on-surface-variant' },
+              { id: 'near-expiry' as const, label: `Near Expiry (${counts.nearExpiry})`, activeCls: 'bg-warning text-on-warning', idleCls: 'bg-warning-container text-on-warning-container' },
+              { id: 'low-stock' as const, label: `Low Stock (${counts.lowStock})`, activeCls: 'bg-light-error text-light-on-error', idleCls: 'bg-light-error-container text-light-on-error-container' },
+              { id: 'expired' as const, label: `Expired (${counts.expired})`, activeCls: 'bg-light-inverse-surface text-light-inverse-on-surface', idleCls: 'bg-light-surface-container text-light-on-surface-variant' },
+            ]
+          : [
+              { id: 'all' as const, label: `All Products (${counts.all})`, activeCls: 'bg-light-primary text-light-on-primary', idleCls: 'bg-light-surface-container text-light-on-surface-variant' },
+              { id: 'low-stock' as const, label: `Low Stock (${counts.lowStock})`, activeCls: 'bg-light-error text-light-on-error', idleCls: 'bg-light-error-container text-light-on-error-container' },
+            ]
+        ).map((f) => {
           const active = stockFilter === f.id;
           return (
             <button
@@ -119,21 +136,38 @@ export const BatchStockView: React.FC = () => {
                     {b.medicineName}
                   </h2>
                   <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {b.manufacturer} · Batch{' '}
-                    <span className="font-mono text-light-primary dark:text-dark-primary">{b.batchNo}</span>
+                    {b.manufacturer}
+                    {showBatchExpiry && b.batchNo && (
+                      <>
+                        {' · Batch '}
+                        <span className="font-mono text-light-primary dark:text-dark-primary">{b.batchNo}</span>
+                      </>
+                    )}
                   </p>
                 </div>
-                <span
-                  className={`px-2 py-0.5 rounded text-label-sm shrink-0 ${
-                    expired
-                      ? 'bg-light-error-container text-light-on-error-container'
-                      : nearExp
+                {showBatchExpiry && b.expiry ? (
+                  <span
+                    className={`px-2 py-0.5 rounded text-label-sm shrink-0 ${
+                      expired
+                        ? 'bg-light-error-container text-light-on-error-container'
+                        : nearExp
+                          ? 'bg-warning-container text-on-warning-container'
+                          : 'bg-success-container text-on-success-container'
+                    }`}
+                  >
+                    Exp {b.expiry}
+                  </span>
+                ) : (
+                  <span
+                    className={`px-2 py-0.5 rounded text-label-sm shrink-0 ${
+                      isLow
                         ? 'bg-warning-container text-on-warning-container'
                         : 'bg-success-container text-on-success-container'
-                  }`}
-                >
-                  Exp {b.expiry}
-                </span>
+                    }`}
+                  >
+                    {isLow ? 'Low Stock' : 'In Stock'}
+                  </span>
+                )}
               </div>
 
               <div className="grid grid-cols-4 gap-1 p-2.5 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-center tabular-nums">

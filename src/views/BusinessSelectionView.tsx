@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { BrandLogo } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
-import { FirmProfile } from '../types';
+import { FirmIndustryType, FirmProfile, isPharmacyFirm } from '../types';
 
 export const BusinessSelectionView: React.FC = () => {
   const {
@@ -20,18 +20,27 @@ export const BusinessSelectionView: React.FC = () => {
 
   const [editingFirm, setEditingFirm] = useState<FirmProfile | null>(null);
 
-  const openAddFirm3 = () => {
+  const openAddNextFirm = () => {
+    const nextSlot = Math.min(5, firms.length + 1) as 1 | 2 | 3 | 4 | 5;
+    const defaultType: FirmIndustryType =
+      nextSlot === 1 ? 'pharmacy' : nextSlot === 4 ? 'autoparts' : 'general';
     setEditingFirm({
       id: `firm-${Date.now()}`,
-      slotNumber: 3,
-      initials: 'GT',
+      slotNumber: nextSlot,
+      firmType: defaultType,
+      initials: defaultType === 'autoparts' ? 'AP' : 'GS',
       name: '',
-      businessType: 'General Trade',
+      businessType:
+        defaultType === 'pharmacy'
+          ? 'Pharmacy / Medicine'
+          : defaultType === 'autoparts'
+            ? 'Auto Parts Supplier'
+            : 'General Supplier',
       owner: '',
-      fy: 'FY 2026–27',
+      fy: 'FY 2026-27',
       gstin: '',
       drugLicence: '',
-      invoicePrefix: 'GTR/26-27/',
+      invoicePrefix: `FRM${nextSlot}/26-27/`,
       bankName: 'SBI Bank',
       bankAccount: 'SBI · ••1024',
       address: '',
@@ -101,17 +110,18 @@ export const BusinessSelectionView: React.FC = () => {
               {t('Select Business Profile', 'व्यापार प्रोफ़ाइल चुनें')}
             </h2>
             <span className="text-label-sm text-light-secondary dark:text-dark-secondary font-medium">
-              {firms.length} of 3 Firms Configured
+              {firms.length} of 5 Firms Configured
             </span>
           </div>
           <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty max-w-2xl">
-            Manage up to three independent firms. Each firm keeps its own invoices, GSTIN, Drug Licence, stock, and ledgers completely separated.
+            Manage up to five completely isolated businesses: Firm 1 (Pharmacy / Medicine), Firms 2, 3 &amp; 5 (General Suppliers), and Firm 4 (Auto Parts Supplier). Each firm keeps its own stock, items, parties, invoices, and reports strictly separated.
           </p>
         </section>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
           {firms.map((firm) => {
             const isActive = firm.id === activeFirmId;
+            const firmIsPharma = isPharmacyFirm(firm);
             return (
               <article
                 key={firm.id}
@@ -135,7 +145,7 @@ export const BusinessSelectionView: React.FC = () => {
                       </div>
                       <div className="min-w-0">
                         <span className="font-body text-label-sm text-light-secondary dark:text-dark-secondary">
-                          Business {firm.slotNumber} · {firm.businessType}
+                          Firm {firm.slotNumber} · {firm.businessType}
                         </span>
                         <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface leading-snug truncate">
                           {firm.name}
@@ -161,14 +171,25 @@ export const BusinessSelectionView: React.FC = () => {
                         {firm.gstin || 'Unregistered'}
                       </span>
                     </div>
-                    <div>
-                      <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        Drug Licence
-                      </span>
-                      <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all">
-                        {firm.drugLicence || 'N/A'}
-                      </span>
-                    </div>
+                    {firmIsPharma ? (
+                      <div>
+                        <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          Drug Licence
+                        </span>
+                        <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all">
+                          {firm.drugLicence || 'N/A'}
+                        </span>
+                      </div>
+                    ) : (
+                      <div>
+                        <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          Schema Mode
+                        </span>
+                        <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                          Product Name (Non-Pharma)
+                        </span>
+                      </div>
+                    )}
                     <div>
                       <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                         Invoice Prefix
@@ -237,10 +258,10 @@ export const BusinessSelectionView: React.FC = () => {
             );
           })}
 
-          {firms.length < 3 && (
+          {firms.length < 5 && (
             <button
               type="button"
-              onClick={openAddFirm3}
+              onClick={openAddNextFirm}
               className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border-2 border-dashed border-light-outline dark:border-dark-outline flex items-center justify-between gap-3 hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high transition-colors text-left"
             >
               <div className="flex items-center gap-3">
@@ -251,10 +272,10 @@ export const BusinessSelectionView: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="font-body text-title-md text-light-primary dark:text-dark-primary">
-                    Add Business 3
+                    Add Firm {firms.length + 1}
                   </h3>
                   <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Pharma Wholesale, Retail, or General Trade
+                    General Supplier or Auto Parts Supplier
                   </p>
                 </div>
               </div>
@@ -299,9 +320,27 @@ export const BusinessSelectionView: React.FC = () => {
                 <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Type</span>
                 <select
                   value={editingFirm.businessType}
-                  onChange={(e) => setEditingFirm({ ...editingFirm, businessType: e.target.value as FirmProfile['businessType'] })}
+                  onChange={(e) => {
+                    const nextBiz = e.target.value as FirmProfile['businessType'];
+                    const nextFirmType: FirmIndustryType =
+                      nextBiz === 'Pharmacy / Medicine'
+                        ? 'pharmacy'
+                        : nextBiz === 'Auto Parts Supplier'
+                          ? 'autoparts'
+                          : editingFirm.slotNumber === 1 && (nextBiz === 'Wholesale' || nextBiz === 'Retail')
+                            ? 'pharmacy'
+                            : 'general';
+                    setEditingFirm({
+                      ...editingFirm,
+                      businessType: nextBiz,
+                      firmType: nextFirmType,
+                    });
+                  }}
                   className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
                 >
+                  <option value="Pharmacy / Medicine">Pharmacy / Medicine</option>
+                  <option value="General Supplier">General Supplier</option>
+                  <option value="Auto Parts Supplier">Auto Parts Supplier</option>
                   <option value="Wholesale">Wholesale</option>
                   <option value="Retail">Retail</option>
                   <option value="General Trade">General Trade</option>
@@ -317,7 +356,7 @@ export const BusinessSelectionView: React.FC = () => {
                 />
               </label>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className={`grid ${isPharmacyFirm(editingFirm) ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}>
               <label className="flex flex-col gap-1">
                 <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">GSTIN</span>
                 <input
@@ -327,15 +366,17 @@ export const BusinessSelectionView: React.FC = () => {
                   className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Drug Licence No</span>
-                <input
-                  type="text"
-                  value={editingFirm.drugLicence}
-                  onChange={(e) => setEditingFirm({ ...editingFirm, drugLicence: e.target.value.toUpperCase() })}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
-                />
-              </label>
+              {isPharmacyFirm(editingFirm) && (
+                <label className="flex flex-col gap-1">
+                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Drug Licence No</span>
+                  <input
+                    type="text"
+                    value={editingFirm.drugLicence}
+                    onChange={(e) => setEditingFirm({ ...editingFirm, drugLicence: e.target.value.toUpperCase() })}
+                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                  />
+                </label>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <label className="flex flex-col gap-1">

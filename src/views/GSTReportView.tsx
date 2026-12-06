@@ -212,17 +212,21 @@ export const GSTReportView: React.FC = () => {
     let totalPurchaseNet = 0;
 
     for (const pur of filteredPurchases) {
+      const mode = pur.taxMode || 'excl';
       let purBase = 0;
       for (const item of pur.items) {
-        const base = item.qty * item.purRate;
-        const gst = base * (item.gstPercent / 100);
-        purBase += base;
+        const lineBase = item.qty * item.purRate;
+        const taxable =
+          mode === 'incl' ? lineBase / (1 + item.gstPercent / 100) : lineBase;
+        const gst =
+          mode === 'incl' ? lineBase - taxable : lineBase * (item.gstPercent / 100);
+        purBase += taxable;
 
         const bucket = ensureRate(item.gstPercent);
-        bucket.inputTaxable += base;
+        bucket.inputTaxable += taxable;
         bucket.inputGst += gst;
       }
-      purchaseTaxable += purBase;
+      purchaseTaxable += pur.taxableValue ?? purBase;
       inputCredit += pur.gstInput;
       totalPurchaseNet += pur.netTotal;
     }
@@ -351,7 +355,13 @@ export const GSTReportView: React.FC = () => {
         'Net Total',
       ],
       rows: filteredPurchases.map((pur) => {
-        const base = pur.items.reduce((s, it) => s + it.qty * it.purRate, 0);
+        const mode = pur.taxMode || 'excl';
+        const base =
+          pur.taxableValue ??
+          pur.items.reduce((s, it) => {
+            const lb = it.qty * it.purRate;
+            return s + (mode === 'incl' ? lb / (1 + it.gstPercent / 100) : lb);
+          }, 0);
         return [
           pur.purchaseNo,
           pur.supplierInvNo,
@@ -410,24 +420,32 @@ export const GSTReportView: React.FC = () => {
     };
   };
 
-  const handleExportCurrentPDF = () => {
-    const { selected, blob } = buildCurrentGstPdfBlob();
-    const fyTag = activeFy.replace(/\s+/g, '_');
-    downloadPDFBlob(`${activeFirm.initials}_GST_${selected.name.replace(/\s+/g, '_')}_${fyTag}.pdf`, blob);
-    showToast(`Saved ${selected.name} PDF (${periodLabel})`);
+  const handleExportCurrentPDF = async () => {
+    try {
+      const { selected, blob } = buildCurrentGstPdfBlob();
+      const fyTag = activeFy.replace(/\s+/g, '_');
+      await downloadPDFBlob(`${activeFirm.initials}_GST_${selected.name.replace(/\s+/g, '_')}_${fyTag}.pdf`, blob);
+      showToast(`Saved ${selected.name} PDF (${periodLabel})`);
+    } catch {
+      showToast('Unable to generate GST PDF');
+    }
   };
 
   const handleShareCurrentPDF = async () => {
-    const { selected, blob } = buildCurrentGstPdfBlob();
-    const fyTag = activeFy.replace(/\s+/g, '_');
-    const filename = `${activeFirm.initials}_GST_${selected.name.replace(/\s+/g, '_')}_${fyTag}.pdf`;
-    const result = await shareFileNatively(
-      filename,
-      blob,
-      `GST Report - ${selected.name} (${periodLabel})`,
-      `${activeFirm.name} · ${selected.name} (${periodLabel}) · Output GST: ${formatINR(gstData.totalOutputGst)}, ITC: ${formatINR(gstData.inputCredit)}`
-    );
-    showToast(result === 'shared' ? 'Opened share sheet for GST PDF' : `Downloaded ${filename} for sharing`);
+    try {
+      const { selected, blob } = buildCurrentGstPdfBlob();
+      const fyTag = activeFy.replace(/\s+/g, '_');
+      const filename = `${activeFirm.initials}_GST_${selected.name.replace(/\s+/g, '_')}_${fyTag}.pdf`;
+      const result = await shareFileNatively(
+        filename,
+        blob,
+        `GST Report - ${selected.name} (${periodLabel})`,
+        `${activeFirm.name} · ${selected.name} (${periodLabel}) · Output GST: ${formatINR(gstData.totalOutputGst)}, ITC: ${formatINR(gstData.inputCredit)}`
+      );
+      showToast(result === 'shared' ? 'Opened share sheet for GST PDF' : `Downloaded ${filename} for sharing`);
+    } catch {
+      showToast('Unable to share GST PDF');
+    }
   };
 
   const handleExportCurrentCSV = () => {
@@ -902,7 +920,13 @@ export const GSTReportView: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
               {filteredPurchases.map((pur) => {
-                const base = pur.items.reduce((s, it) => s + it.qty * it.purRate, 0);
+                const mode = pur.taxMode || 'excl';
+                const base =
+                  pur.taxableValue ??
+                  pur.items.reduce((s, it) => {
+                    const lb = it.qty * it.purRate;
+                    return s + (mode === 'incl' ? lb / (1 + it.gstPercent / 100) : lb);
+                  }, 0);
                 return (
                   <tr key={pur.id}>
                     <td className="px-3 py-2.5 whitespace-nowrap">

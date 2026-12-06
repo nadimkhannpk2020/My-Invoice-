@@ -90,9 +90,13 @@ export function downloadCSV(filename: string, headers: string[], rows: Array<Arr
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
+  link.rel = 'noopener';
+  link.style.display = 'none';
   link.setAttribute('download', filename);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 15000);
 }

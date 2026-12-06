@@ -4,29 +4,31 @@ import { LayoutShell } from '../components/LayoutShell';
 import { DrugSchedule } from '../types';
 
 export const AddMedicineView: React.FC = () => {
-  const { workspace, editingMedicineId, saveMedicine, navigate, showToast } = useApp();
+  const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, navigate, showToast } = useApp();
 
   const existing = useMemo(
     () => workspace.medicines.find((m) => m.id === editingMedicineId) || null,
     [workspace.medicines, editingMedicineId]
   );
 
-  const [name, setName] = useState(existing?.name ?? 'Telma 40mg Tablet');
-  const [genericSalt, setGenericSalt] = useState(existing?.genericSalt ?? 'Telmisartan IP 40mg');
-  const [code, setCode] = useState(existing?.code ?? `MED${149 + workspace.medicines.length}`);
-  const [pack, setPack] = useState(existing?.pack ?? '1x15 Tab');
-  const [manufacturer, setManufacturer] = useState(existing?.manufacturer ?? 'Glenmark Pharma');
-  const [category, setCategory] = useState(existing?.category ?? 'Tablet / Cardiac');
-  const [hsn, setHsn] = useState(existing?.hsn ?? '30049099');
-  const [gstPercent, setGstPercent] = useState<number>(existing?.gstPercent ?? 12);
-  const [mrp, setMrp] = useState<number>(existing?.mrp ?? 224.0);
-  const [purRate, setPurRate] = useState<number>(existing?.purRate ?? 152.0);
-  const [saleRate, setSaleRate] = useState<number>(existing?.saleRate ?? 168.0);
-  const [schedule, setSchedule] = useState<DrugSchedule>(existing?.schedule ?? 'H');
-  const [barcode, setBarcode] = useState(existing?.barcode ?? '8901234567890');
-  const [minStock, setMinStock] = useState<number>(existing?.minStock ?? 40);
-  const [reorderLevel, setReorderLevel] = useState<number>(existing?.reorderLevel ?? 75);
-  const [rxRequired, setRxRequired] = useState<boolean>(existing?.rxRequired ?? true);
+  const [name, setName] = useState(existing?.name ?? (isPharmacy ? 'Telma 40mg Tablet' : ''));
+  const [genericSalt, setGenericSalt] = useState(existing?.genericSalt ?? (isPharmacy ? 'Telmisartan IP 40mg' : ''));
+  const [code, setCode] = useState(
+    existing?.code ?? `${isPharmacy ? 'MED' : 'PRD'}${149 + workspace.medicines.length}`
+  );
+  const [pack, setPack] = useState(existing?.pack ?? (isPharmacy ? '1x15 Tab' : '1 Pc'));
+  const [manufacturer, setManufacturer] = useState(existing?.manufacturer ?? '');
+  const [category, setCategory] = useState(existing?.category ?? (isPharmacy ? 'Tablet / Cardiac' : 'General Supply'));
+  const [hsn, setHsn] = useState(existing?.hsn ?? (isPharmacy ? '30049099' : ''));
+  const [gstPercent, setGstPercent] = useState<number>(existing?.gstPercent ?? (isPharmacy ? 12 : 18));
+  const [mrp, setMrp] = useState<number>(existing?.mrp ?? (isPharmacy ? 224.0 : 0));
+  const [purRate, setPurRate] = useState<number>(existing?.purRate ?? (isPharmacy ? 152.0 : 0));
+  const [saleRate, setSaleRate] = useState<number>(existing?.saleRate ?? (isPharmacy ? 168.0 : 0));
+  const [schedule, setSchedule] = useState<DrugSchedule>(existing?.schedule ?? (isPharmacy ? 'H' : 'OTC'));
+  const [barcode, setBarcode] = useState(existing?.barcode ?? '');
+  const [minStock, setMinStock] = useState<number>(existing?.minStock ?? 20);
+  const [reorderLevel, setReorderLevel] = useState<number>(existing?.reorderLevel ?? 50);
+  const [rxRequired, setRxRequired] = useState<boolean>(existing?.rxRequired ?? isPharmacy);
   const [active, setActive] = useState<boolean>(existing?.active ?? true);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -37,7 +39,7 @@ export const AddMedicineView: React.FC = () => {
         name: name.trim(),
         genericSalt: genericSalt.trim(),
         code: code.trim(),
-        pack: pack.trim(),
+        pack: pack.trim() || (isPharmacy ? '1x10' : '1 Pc'),
         manufacturer: manufacturer.trim(),
         category,
         hsn: hsn.trim(),
@@ -46,13 +48,13 @@ export const AddMedicineView: React.FC = () => {
         mrp,
         purRate,
         saleRate,
-        schedule,
+        schedule: isPharmacy ? schedule : 'OTC',
         barcode: barcode.trim(),
         minStock,
         reorderLevel,
-        rxRequired,
+        rxRequired: isPharmacy ? rxRequired : false,
         active,
-        formType: 'pharma',
+        formType: isPharmacy ? 'pharma' : 'general',
       },
       existing?.id
     );
@@ -61,8 +63,8 @@ export const AddMedicineView: React.FC = () => {
 
   return (
     <LayoutShell
-      title={existing ? 'Edit Medicine SKU' : 'Add New Medicine'}
-      subtitle="Medicine Master · SKU Setup"
+      title={existing ? `Edit ${itemLabel} SKU` : `Add New ${itemLabel}`}
+      subtitle={`${itemLabel} Master · SKU Setup`}
       backTo="medicine-master"
       headerRight={
         <button
@@ -86,7 +88,7 @@ export const AddMedicineView: React.FC = () => {
           form="add-medicine-form"
           className="w-full py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg"
         >
-          {existing ? 'Update Medicine' : 'Save Medicine'}
+          {existing ? `Update ${itemLabel}` : `Save ${itemLabel}`}
         </button>
       }
     >
@@ -94,20 +96,25 @@ export const AddMedicineView: React.FC = () => {
         {/* Core Identification */}
         <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
           <h2 className="font-body text-label-md text-light-primary dark:text-dark-primary">
-            Identification &amp; Composition
+            {isPharmacy ? 'Identification & Composition' : 'Product Identification'}
           </h2>
           <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">Medicine / Brand Name *</span>
+            <span className="text-label-sm text-light-on-surface-variant">
+              {isPharmacy ? 'Medicine / Brand Name *' : 'Product Name *'}
+            </span>
             <input
               required
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
+              placeholder={isPharmacy ? 'e.g. Azithral 500mg' : 'e.g. Bosch Brake Pad Set'}
               className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">Generic / Salt Name</span>
+            <span className="text-label-sm text-light-on-surface-variant">
+              {isPharmacy ? 'Generic / Salt Name' : 'Specs / Part No / Description'}
+            </span>
             <input
               type="text"
               value={genericSalt}
@@ -126,7 +133,7 @@ export const AddMedicineView: React.FC = () => {
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">Pack Size</span>
+              <span className="text-label-sm text-light-on-surface-variant">Pack / Unit</span>
               <input
                 type="text"
                 value={pack}
@@ -137,7 +144,9 @@ export const AddMedicineView: React.FC = () => {
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">Manufacturer</span>
+              <span className="text-label-sm text-light-on-surface-variant">
+                {isPharmacy ? 'Manufacturer' : 'Brand / Manufacturer'}
+              </span>
               <input
                 type="text"
                 value={manufacturer}
@@ -152,13 +161,26 @@ export const AddMedicineView: React.FC = () => {
                 onChange={(e) => setCategory(e.target.value)}
                 className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
               >
-                <option value="Tablet / Cardiac">Tablet / Cardiac</option>
-                <option value="Antibiotic">Antibiotic</option>
-                <option value="Syrup">Syrup</option>
-                <option value="Injection">Injection</option>
-                <option value="Analgesic / Antipyretic">Analgesic / Antipyretic</option>
-                <option value="Gastro / PPI">Gastro / PPI</option>
-                <option value="Surgical Consumable">Surgical Consumable</option>
+                {isPharmacy ? (
+                  <>
+                    <option value="Tablet / Cardiac">Tablet / Cardiac</option>
+                    <option value="Antibiotic">Antibiotic</option>
+                    <option value="Syrup">Syrup</option>
+                    <option value="Injection">Injection</option>
+                    <option value="Analgesic / Antipyretic">Analgesic / Antipyretic</option>
+                    <option value="Gastro / PPI">Gastro / PPI</option>
+                    <option value="Surgical Consumable">Surgical Consumable</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="General Supply">General Supply</option>
+                    <option value="Auto Spare Part">Auto Spare Part</option>
+                    <option value="Brakes & Engine">Brakes &amp; Engine</option>
+                    <option value="Lubricants & Filters">Lubricants &amp; Filters</option>
+                    <option value="Hardware & Electrical">Hardware &amp; Electrical</option>
+                    <option value="Packaging & Consumables">Packaging &amp; Consumables</option>
+                  </>
+                )}
               </select>
             </label>
           </div>
@@ -231,22 +253,24 @@ export const AddMedicineView: React.FC = () => {
           {/* Drug Schedule & Stock Rules */}
           <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
             <h2 className="font-body text-label-md text-light-primary dark:text-dark-primary">
-              Drug Schedule &amp; Stock Control
+              {isPharmacy ? 'Drug Schedule & Stock Control' : 'Stock Control & Barcode'}
             </h2>
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">Drug Schedule</span>
-                <select
-                  value={schedule}
-                  onChange={(e) => setSchedule(e.target.value as DrugSchedule)}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
-                >
-                  <option value="H">Schedule H</option>
-                  <option value="H1">Schedule H1</option>
-                  <option value="X">Schedule X</option>
-                  <option value="OTC">OTC / General</option>
-                </select>
-              </label>
+            <div className={`grid gap-2.5 ${isPharmacy ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {isPharmacy && (
+                <label className="flex flex-col gap-1">
+                  <span className="text-label-sm text-light-on-surface-variant">Drug Schedule</span>
+                  <select
+                    value={schedule}
+                    onChange={(e) => setSchedule(e.target.value as DrugSchedule)}
+                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
+                  >
+                    <option value="H">Schedule H</option>
+                    <option value="H1">Schedule H1</option>
+                    <option value="X">Schedule X</option>
+                    <option value="OTC">OTC / General</option>
+                  </select>
+                </label>
+              )}
               <label className="flex flex-col gap-1">
                 <span className="text-label-sm text-light-on-surface-variant">Barcode</span>
                 <input
@@ -277,15 +301,17 @@ export const AddMedicineView: React.FC = () => {
                 />
               </label>
             </div>
-            <label className="flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant cursor-pointer">
-              <span className="text-body-md font-medium">Prescription Required</span>
-              <input
-                type="checkbox"
-                checked={rxRequired}
-                onChange={(e) => setRxRequired(e.target.checked)}
-                className="w-5 h-5 rounded text-light-secondary"
-              />
-            </label>
+            {isPharmacy && (
+              <label className="flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant cursor-pointer">
+                <span className="text-body-md font-medium">Prescription Required</span>
+                <input
+                  type="checkbox"
+                  checked={rxRequired}
+                  onChange={(e) => setRxRequired(e.target.checked)}
+                  className="w-5 h-5 rounded text-light-secondary"
+                />
+              </label>
+            )}
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-body-md font-medium">Active SKU</span>
               <input

@@ -1,25 +1,50 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { ColumnConfig, ColumnTarget } from '../types';
 
-const TARGETS: Array<{ id: ColumnTarget; label: string }> = [
-  { id: 'pharma', label: 'Form 1: Pharmacy' },
-  { id: 'surgical', label: 'Form 2: Surgical / Supply' },
-  { id: 'general', label: 'Form 3: General Sales' },
-  { id: 'purchase', label: 'Purchase Entry' },
-  { id: 'stock', label: 'Stock Register' },
-];
-
 export const ColumnManagerView: React.FC = () => {
-  const { workspace, saveColumnProfile, addCustomColumn, navigate } = useApp();
-  const [target, setTarget] = useState<ColumnTarget>('pharma');
+  const {
+    activeFirm,
+    isPharmacy,
+    workspace,
+    saveColumnProfile,
+    addCustomColumn,
+    removeCustomColumn,
+    navigate,
+  } = useApp();
+
+  const targets: Array<{ id: ColumnTarget; label: string }> = isPharmacy
+    ? [
+        { id: 'pharma', label: 'Form 1: Pharmacy Invoice' },
+        { id: 'surgical', label: 'Form 2: Surgical / Supply' },
+        { id: 'general', label: 'Form 3: General Invoice' },
+        { id: 'purchase', label: 'Purchase Entry' },
+        { id: 'stock', label: 'Stock Register' },
+      ]
+    : [
+        { id: 'general', label: 'Sales Invoice' },
+        { id: 'purchase', label: 'Purchase Entry' },
+        { id: 'stock', label: 'Stock Register' },
+        { id: 'pharma', label: 'Alternate Invoice Layout' },
+        { id: 'surgical', label: 'Supply / Quote Layout' },
+      ];
+
+  const defaultTarget: ColumnTarget = isPharmacy ? 'pharma' : 'general';
+  const [target, setTarget] = useState<ColumnTarget>(defaultTarget);
   const [localCols, setLocalCols] = useState<ColumnConfig[]>(() =>
-    structuredClone(workspace.columnProfiles.pharma)
+    structuredClone(workspace.columnProfiles[defaultTarget] || [])
   );
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [customLabel, setCustomLabel] = useState('');
+  const [inlineCustomName, setInlineCustomName] = useState('');
+
+  useEffect(() => {
+    const nextDefault: ColumnTarget = isPharmacy ? 'pharma' : 'general';
+    setTarget(nextDefault);
+    setLocalCols(structuredClone(workspace.columnProfiles[nextDefault] || []));
+  }, [activeFirm.id, isPharmacy]);
 
   const handleSelectTarget = (nextTarget: ColumnTarget) => {
     setTarget(nextTarget);
@@ -27,9 +52,25 @@ export const ColumnManagerView: React.FC = () => {
   };
 
   const toggleCol = (id: string) => {
-    setLocalCols((prev) =>
-      prev.map((c) => (c.id === id && !c.mandatory ? { ...c, visible: !c.visible } : c))
-    );
+    setLocalCols((prev) => {
+      const next = prev.map((c) =>
+        c.id === id && !c.mandatory ? { ...c, visible: !c.visible } : c
+      );
+      saveColumnProfile(target, next);
+      return next;
+    });
+  };
+
+  const handleDeleteCustomCol = (id: string) => {
+    removeCustomColumn(target, id);
+    setLocalCols((prev) => prev.filter((c) => c.id !== id || !c.isCustom));
+  };
+
+  const handleCreateCustomColumn = (rawName: string) => {
+    const trimmed = rawName.trim();
+    if (!trimmed) return;
+    const created = addCustomColumn(target, trimmed);
+    setLocalCols((prev) => [...prev, created]);
   };
 
   const moveCol = (index: number, dir: -1 | 1) => {
@@ -39,6 +80,7 @@ export const ColumnManagerView: React.FC = () => {
     const [removed] = copy.splice(index, 1);
     copy.splice(nextIdx, 0, removed);
     setLocalCols(copy);
+    saveColumnProfile(target, copy);
   };
 
   const handleSave = () => {
@@ -49,7 +91,7 @@ export const ColumnManagerView: React.FC = () => {
   return (
     <LayoutShell
       title="Column Manager"
-      subtitle="Profile: Wholesale Standard"
+      subtitle={`${activeFirm.name} · ${isPharmacy ? 'Pharmacy Profile' : `${activeFirm.businessType} Profile`}`}
       backTo="sales-invoice"
       headerRight={
         <button
@@ -69,13 +111,13 @@ export const ColumnManagerView: React.FC = () => {
           onClick={handleSave}
           className="w-full py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg"
         >
-          Save Column Profile
+          Done &amp; Return to Form
         </button>
       }
     >
       {/* Target Form / Register Selector */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {TARGETS.map((tItem) => {
+        {targets.map((tItem) => {
           const active = target === tItem.id;
           return (
             <button
@@ -94,13 +136,58 @@ export const ColumnManagerView: React.FC = () => {
         })}
       </div>
 
+      {/* Inline Manual Custom Column Creator */}
+      <section className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-headline text-title-md text-light-primary dark:text-dark-primary flex items-center gap-1.5">
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              add_box
+            </span>
+            Create Custom Column Manually
+          </h2>
+          <span className="text-[11px] text-light-on-surface-variant">
+            Appears immediately on Invoice
+          </span>
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!inlineCustomName.trim()) return;
+            handleCreateCustomColumn(inlineCustomName);
+            setInlineCustomName('');
+          }}
+          className="flex flex-col sm:flex-row gap-2"
+        >
+          <input
+            type="text"
+            value={inlineCustomName}
+            onChange={(e) => setInlineCustomName(e.target.value)}
+            placeholder={
+              isPharmacy
+                ? 'Enter custom column name (e.g. Rack No, Cold Chain, Doctor Ref)'
+                : 'Enter custom column name (e.g. Part No, Vehicle Model, Warranty, Color)'
+            }
+            className="flex-1 px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-md"
+          />
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              add_circle
+            </span>
+            <span>Add &amp; Enable Column</span>
+          </button>
+        </form>
+      </section>
+
       {/* Printing Rule Banner */}
       <div className="p-3 rounded-md bg-light-secondary-container/60 dark:bg-dark-secondary-container/40 text-light-on-secondary-container dark:text-dark-on-secondary-container flex items-start gap-2.5">
         <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
           print_lock
         </span>
         <p className="font-body text-body-sm">
-          <strong>Smart Print Rule:</strong> Disabled or completely blank optional columns are automatically hidden on printed invoices with zero blank gaps.
+          <strong>Live Sync &amp; Smart Print Rule:</strong> Ticking any standard or custom column activates it immediately in your Invoice sheet and PDF output. Disabled columns stay cleanly hidden.
         </p>
       </div>
 
@@ -139,15 +226,22 @@ export const ColumnManagerView: React.FC = () => {
                 </button>
               </div>
               <div className="min-w-0">
-                <p
-                  className={`font-body text-title-md truncate ${
-                    col.visible
-                      ? 'text-light-on-surface dark:text-dark-on-surface'
-                      : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                  }`}
-                >
-                  {col.label}
-                </p>
+                <div className="flex items-center gap-1.5">
+                  <p
+                    className={`font-body text-title-md truncate ${
+                      col.visible
+                        ? 'text-light-on-surface dark:text-dark-on-surface'
+                        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                    }`}
+                  >
+                    {col.label}
+                  </p>
+                  {col.isCustom && (
+                    <span className="px-1.5 py-0.5 rounded bg-light-secondary-container text-light-on-secondary-container text-[10px] font-semibold">
+                      Custom
+                    </span>
+                  )}
+                </div>
                 <span
                   className={`text-label-sm ${
                     col.mandatory
@@ -160,18 +254,33 @@ export const ColumnManagerView: React.FC = () => {
               </div>
             </div>
 
-            {col.mandatory ? (
-              <span className="material-symbols-outlined text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
-                lock
-              </span>
-            ) : (
-              <input
-                type="checkbox"
-                checked={col.visible}
-                onChange={() => toggleCol(col.id)}
-                className="w-5 h-5 rounded text-light-secondary focus:ring-light-secondary shrink-0"
-              />
-            )}
+            <div className="flex items-center gap-2.5 shrink-0">
+              {col.isCustom && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteCustomCol(col.id)}
+                  aria-label={`Delete custom column ${col.label}`}
+                  className="text-light-error hover:opacity-80 p-1"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    delete
+                  </span>
+                </button>
+              )}
+              {col.mandatory ? (
+                <span className="material-symbols-outlined text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
+                  lock
+                </span>
+              ) : (
+                <input
+                  type="checkbox"
+                  checked={col.visible}
+                  onChange={() => toggleCol(col.id)}
+                  aria-label={`Enable column ${col.label}`}
+                  className="w-5 h-5 rounded text-light-secondary focus:ring-light-secondary shrink-0 cursor-pointer"
+                />
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -181,12 +290,7 @@ export const ColumnManagerView: React.FC = () => {
           onSubmit={(e) => {
             e.preventDefault();
             if (!customLabel.trim()) return;
-            addCustomColumn(target, customLabel.trim());
-            const newId = `custom_${customLabel.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now().toString().slice(-3)}`;
-            setLocalCols((prev) => [
-              ...prev,
-              { id: newId, label: customLabel.trim(), subtitle: 'Custom Field · Editable', visible: true, isCustom: true },
-            ]);
+            handleCreateCustomColumn(customLabel);
             setCustomLabel('');
             setCustomModalOpen(false);
           }}
@@ -199,12 +303,12 @@ export const ColumnManagerView: React.FC = () => {
               type="text"
               value={customLabel}
               onChange={(e) => setCustomLabel(e.target.value)}
-              placeholder="e.g. Rack No, Cold Chain, Doctor Ref"
+              placeholder="e.g. Part No, Rack No, Vehicle Model, Warranty"
               className="px-3 py-2 rounded-md border border-light-outline-variant bg-white dark:bg-dark-surface text-body-md"
             />
           </label>
           <button type="submit" className="py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg">
-            Add Column to {TARGETS.find((tItem) => tItem.id === target)?.label}
+            Add &amp; Enable Column in {targets.find((tItem) => tItem.id === target)?.label}
           </button>
         </form>
       </Modal>

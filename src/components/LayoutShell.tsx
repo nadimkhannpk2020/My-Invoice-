@@ -38,49 +38,68 @@ interface LayoutShellProps {
   children: React.ReactNode;
 }
 
-const SIDEBAR_GROUPS: Array<{
+function getSidebarGroups(isPharmacy: boolean): Array<{
   heading: string;
   items: Array<{ id: ScreenId; label: string; hiLabel: string; icon: string }>;
-}> = [
-  {
-    heading: 'Overview',
-    items: [
-      { id: 'dashboard', label: 'Dashboard', hiLabel: 'डैशबोर्ड', icon: 'home' },
-      { id: 'business-selection', label: '3-Firm Switcher', hiLabel: 'फर्म बदलें', icon: 'storefront' },
-    ],
-  },
-  {
-    heading: 'Billing & Docs',
-    items: [
-      { id: 'sales-invoice', label: 'Sales Invoice', hiLabel: 'बिक्री बिल', icon: 'receipt_long' },
-      { id: 'purchase-entry', label: 'Purchase Entry', hiLabel: 'खरीद एंट्री', icon: 'add_shopping_cart' },
-      { id: 'ai-scanner', label: 'AI Doc Scanner', hiLabel: 'AI स्कैनर', icon: 'document_scanner' },
-      { id: 'billing-docs', label: 'Billing & Dispatch Docs', hiLabel: 'बिलिंग दस्तावेज़', icon: 'assignment_return' },
-      { id: 'invoice-print-preview', label: 'Print Preview & Themes', hiLabel: 'प्रिंट थीम्स', icon: 'print' },
-      { id: 'column-manager', label: 'Column Manager', hiLabel: 'कॉलम मैनेजर', icon: 'view_column' },
-    ],
-  },
-  {
-    heading: 'Inventory & Masters',
-    items: [
-      { id: 'batch-stock', label: 'Batch-Wise Stock', hiLabel: 'बैच स्टॉक', icon: 'inventory_2' },
-      { id: 'medicine-master', label: 'Medicine Master', hiLabel: 'दवा मास्टर', icon: 'medication' },
-      { id: 'add-medicine', label: 'Add Medicine', hiLabel: 'नई दवा जोड़ें', icon: 'add_box' },
-    ],
-  },
-  {
-    heading: 'Ledgers, GST & Reports',
-    items: [
-      { id: 'customer-master', label: 'Customer Master', hiLabel: 'ग्राहक मास्टर', icon: 'groups' },
-      { id: 'customer-ledger', label: 'Customer Ledger', hiLabel: 'ग्राहक खाता', icon: 'menu_book' },
-      { id: 'supplier-master', label: 'Supplier Master', hiLabel: 'सप्लायर मास्टर', icon: 'local_shipping' },
-      { id: 'supplier-ledger', label: 'Supplier Ledger', hiLabel: 'सप्लायर खाता', icon: 'account_balance_wallet' },
-      { id: 'drug-compliance', label: 'Drug Compliance', hiLabel: 'ड्रग अनुपालन', icon: 'verified_user' },
-      { id: 'gst-report', label: 'GST Report', hiLabel: 'जीएसटी रिपोर्ट', icon: 'account_balance' },
-      { id: 'more-reports', label: 'Business Reports', hiLabel: 'व्यापार रिपोर्ट्स', icon: 'bar_chart' },
-    ],
-  },
-];
+}> {
+  return [
+    {
+      heading: 'Overview',
+      items: [
+        { id: 'dashboard', label: 'Dashboard', hiLabel: 'डैशबोर्ड', icon: 'home' },
+        { id: 'business-selection', label: '5-Firm Switcher', hiLabel: '5-फर्म बदलें', icon: 'storefront' },
+      ],
+    },
+    {
+      heading: 'Billing & Docs',
+      items: [
+        { id: 'sales-invoice', label: 'Sales Invoice', hiLabel: 'बिक्री बिल', icon: 'receipt_long' },
+        { id: 'purchase-entry', label: 'Purchase Entry', hiLabel: 'खरीद एंट्री', icon: 'add_shopping_cart' },
+        { id: 'ai-scanner', label: 'AI Doc Scanner', hiLabel: 'AI स्कैनर', icon: 'document_scanner' },
+        { id: 'billing-docs', label: 'Billing & Dispatch Docs', hiLabel: 'बिलिंग दस्तावेज़', icon: 'assignment_return' },
+        { id: 'invoice-print-preview', label: 'Print Preview & Themes', hiLabel: 'प्रिंट थीम्स', icon: 'print' },
+        { id: 'column-manager', label: 'Column Manager', hiLabel: 'कॉलम मैनेजर', icon: 'view_column' },
+      ],
+    },
+    {
+      heading: 'Inventory & Masters',
+      items: [
+        {
+          id: 'batch-stock',
+          label: isPharmacy ? 'Batch-Wise Stock' : 'Product Stock',
+          hiLabel: isPharmacy ? 'बैच स्टॉक' : 'प्रोडक्ट स्टॉक',
+          icon: 'inventory_2',
+        },
+        {
+          id: 'medicine-master',
+          label: isPharmacy ? 'Medicine Master' : 'Product Master',
+          hiLabel: isPharmacy ? 'दवा मास्टर' : 'प्रोडक्ट मास्टर',
+          icon: isPharmacy ? 'medication' : 'category',
+        },
+        {
+          id: 'add-medicine',
+          label: isPharmacy ? 'Add Medicine' : 'Add Product',
+          hiLabel: isPharmacy ? 'नई दवा जोड़ें' : 'नया प्रोडक्ट जोड़ें',
+          icon: 'add_box',
+        },
+      ],
+    },
+    {
+      heading: 'Ledgers, GST & Reports',
+      items: [
+        { id: 'customer-master', label: 'Customer Master', hiLabel: 'ग्राहक मास्टर', icon: 'groups' },
+        { id: 'customer-ledger', label: 'Customer Ledger', hiLabel: 'ग्राहक खाता', icon: 'menu_book' },
+        { id: 'supplier-master', label: 'Supplier Master', hiLabel: 'सप्लायर मास्टर', icon: 'local_shipping' },
+        { id: 'supplier-ledger', label: 'Supplier Ledger', hiLabel: 'सप्लायर खाता', icon: 'account_balance_wallet' },
+        ...(isPharmacy
+          ? [{ id: 'drug-compliance' as ScreenId, label: 'Drug Compliance', hiLabel: 'ड्रग अनुपालन', icon: 'verified_user' }]
+          : []),
+        { id: 'gst-report', label: 'GST Report', hiLabel: 'जीएसटी रिपोर्ट', icon: 'account_balance' },
+        { id: 'more-reports', label: 'Business Reports', hiLabel: 'व्यापार रिपोर्ट्स', icon: 'bar_chart' },
+      ],
+    },
+  ];
+}
 
 export const LayoutShell: React.FC<LayoutShellProps> = ({
   title,
@@ -99,6 +118,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     screen,
     navigate,
     activeFirm,
+    isPharmacy,
     activeFy,
     availableFys,
     setActiveFy,
@@ -110,6 +130,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     t,
     toastMessage,
   } = useApp();
+
+  const sidebarGroups = React.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
 
   const [addingCustomFy, setAddingCustomFy] = React.useState(false);
   const [customFyInput, setCustomFyInput] = React.useState('');
@@ -231,7 +253,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
 
         {/* Navigation Links */}
         <nav aria-label="Workspace Navigation" className="flex-1 overflow-y-auto px-3 py-3 flex flex-col gap-4">
-          {SIDEBAR_GROUPS.map((group) => (
+          {sidebarGroups.map((group) => (
             <div key={group.heading} className="flex flex-col gap-1">
               <p className="px-2.5 text-[11px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 {group.heading}

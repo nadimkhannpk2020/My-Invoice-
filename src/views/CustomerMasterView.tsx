@@ -5,10 +5,10 @@ import { useApp } from '../context/AppContext';
 import { Customer } from '../types';
 import { formatINR, formatLakhs } from '../utils/formatters';
 
-type CustomerFilter = 'all' | 'Retail Pharmacy' | 'Hospital' | 'Overdue';
+type CustomerFilter = 'all' | 'Retail Pharmacy' | 'Hospital' | 'Wholesale' | 'Overdue';
 
 export const CustomerMasterView: React.FC = () => {
-  const { workspace, navigate, addCustomer, t } = useApp();
+  const { workspace, isPharmacy, navigate, addCustomer, t } = useApp();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<CustomerFilter>('all');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -19,15 +19,19 @@ export const CustomerMasterView: React.FC = () => {
     category: Customer['category'];
     gstin: string;
     drugLicence: string;
+    phone: string;
+    email: string;
     specialDisc: string;
     creditLimit: string;
     openingBalance: string;
   }>({
     name: '',
     area: '',
-    category: 'Retail Pharmacy',
+    category: isPharmacy ? 'Retail Pharmacy' : 'Wholesale',
     gstin: '',
     drugLicence: '',
+    phone: '',
+    email: '',
     specialDisc: '0',
     creditLimit: '100000',
     openingBalance: '0',
@@ -72,8 +76,10 @@ export const CustomerMasterView: React.FC = () => {
       name: form.name.trim(),
       area: form.area.trim() || 'Mumbai',
       category: form.category,
-      gstin: form.gstin.trim().toUpperCase() || '27XXXXX0000X1Z5',
-      drugLicence: form.drugLicence.trim().toUpperCase() || 'MH-MZ-20-0001',
+      gstin: form.gstin.trim().toUpperCase() || 'URP',
+      drugLicence: isPharmacy ? form.drugLicence.trim().toUpperCase() : '',
+      phone: form.phone.trim() || undefined,
+      email: form.email.trim() || undefined,
       specialDisc: Math.max(0, Math.min(50, parseFloat(form.specialDisc) || 0)),
       creditLimit: limit,
       openingBalance: opening,
@@ -82,9 +88,11 @@ export const CustomerMasterView: React.FC = () => {
     setForm({
       name: '',
       area: '',
-      category: 'Retail Pharmacy',
+      category: isPharmacy ? 'Retail Pharmacy' : 'Wholesale',
       gstin: '',
       drugLicence: '',
+      phone: '',
+      email: '',
       specialDisc: '0',
       creditLimit: '100000',
       openingBalance: '0',
@@ -124,7 +132,11 @@ export const CustomerMasterView: React.FC = () => {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={t('Search pharmacy, clinic, GSTIN, DL...', 'फार्मेसी, क्लिनिक, GSTIN, DL खोजें...')}
+          placeholder={
+            isPharmacy
+              ? t('Search pharmacy, clinic, GSTIN, DL...', 'फार्मेसी, क्लिनिक, GSTIN, DL खोजें...')
+              : t('Search customer, city, GSTIN, phone...', 'ग्राहक, शहर, GSTIN खोजें...')
+          }
           className="w-full pl-9 pr-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-body-md focus:outline-none focus:ring-2 focus:ring-light-primary/30"
         />
       </div>
@@ -132,12 +144,18 @@ export const CustomerMasterView: React.FC = () => {
       {/* Filter Tabs */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {(
-          [
-            { id: 'all', label: `All (${workspace.customers.length})`, tone: 'primary' },
-            { id: 'Retail Pharmacy', label: 'Retailers', tone: 'neutral' },
-            { id: 'Hospital', label: 'Hospitals', tone: 'neutral' },
-            { id: 'Overdue', label: `Overdue (${overdueCount})`, tone: 'error' },
-          ] as Array<{ id: CustomerFilter; label: string; tone: 'primary' | 'neutral' | 'error' }>
+          (isPharmacy
+            ? [
+                { id: 'all', label: `All (${workspace.customers.length})`, tone: 'primary' },
+                { id: 'Retail Pharmacy', label: 'Retailers', tone: 'neutral' },
+                { id: 'Hospital', label: 'Hospitals', tone: 'neutral' },
+                { id: 'Overdue', label: `Overdue (${overdueCount})`, tone: 'error' },
+              ]
+            : [
+                { id: 'all', label: `All (${workspace.customers.length})`, tone: 'primary' },
+                { id: 'Wholesale', label: 'Wholesale / B2B', tone: 'neutral' },
+                { id: 'Overdue', label: `Overdue (${overdueCount})`, tone: 'error' },
+              ]) as Array<{ id: CustomerFilter; label: string; tone: 'primary' | 'neutral' | 'error' }>
         ).map((tab) => {
           const active = filter === tab.id;
           let classes =
@@ -205,7 +223,9 @@ export const CustomerMasterView: React.FC = () => {
                 </div>
 
                 <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                  GSTIN: {cust.gstin} · DL: {cust.drugLicence}
+                  GSTIN: {cust.gstin}
+                  {isPharmacy && cust.drugLicence ? ` · DL: ${cust.drugLicence}` : ''}
+                  {cust.phone ? ` · ${cust.phone}` : ''}
                 </p>
 
                 <div className="flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant tabular-nums w-full">
@@ -237,14 +257,14 @@ export const CustomerMasterView: React.FC = () => {
         <form onSubmit={handleCreateCustomer} className="flex flex-col gap-3">
           <label className="flex flex-col gap-1">
             <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Pharmacy / Hospital Name *
+              {isPharmacy ? 'Pharmacy / Hospital Name *' : 'Customer / Party Name *'}
             </span>
             <input
               type="text"
               required
               value={form.name}
               onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-              placeholder="e.g. Wellness Forever Chemist"
+              placeholder={isPharmacy ? 'e.g. Wellness Forever Chemist' : 'e.g. Metro Hardware Traders'}
               className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
             />
           </label>
@@ -271,14 +291,53 @@ export const CustomerMasterView: React.FC = () => {
                 onChange={(e) => setForm((f) => ({ ...f, category: e.target.value as Customer['category'] }))}
                 className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
               >
-                <option value="Retail Pharmacy">Retail Pharmacy</option>
-                <option value="Hospital">Hospital</option>
-                <option value="Clinic">Clinic</option>
+                {isPharmacy ? (
+                  <>
+                    <option value="Retail Pharmacy">Retail Pharmacy</option>
+                    <option value="Hospital">Hospital</option>
+                    <option value="Clinic">Clinic</option>
+                    <option value="Wholesale">Wholesale</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="Wholesale">Wholesale</option>
+                    <option value="Retail">Retail</option>
+                    <option value="Workshop">Workshop / Garage</option>
+                    <option value="Distributor">Distributor</option>
+                  </>
+                )}
               </select>
             </label>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Phone Number (Optional)
+              </span>
+              <input
+                type="tel"
+                value={form.phone}
+                onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                placeholder="+91 98XXXXXXXX"
+                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Email (Optional)
+              </span>
+              <input
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                placeholder="party@example.com"
+                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+          </div>
+
+          <div className={`grid gap-2.5 ${isPharmacy ? 'grid-cols-2' : 'grid-cols-1'}`}>
             <label className="flex flex-col gap-1">
               <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 GSTIN
@@ -291,18 +350,20 @@ export const CustomerMasterView: React.FC = () => {
                 className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm uppercase"
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Drug Licence No
-              </span>
-              <input
-                type="text"
-                value={form.drugLicence}
-                onChange={(e) => setForm((f) => ({ ...f, drugLicence: e.target.value }))}
-                placeholder="MH-MZ2-21-9041"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm uppercase"
-              />
-            </label>
+            {isPharmacy && (
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Drug Licence No
+                </span>
+                <input
+                  type="text"
+                  value={form.drugLicence}
+                  onChange={(e) => setForm((f) => ({ ...f, drugLicence: e.target.value }))}
+                  placeholder="MH-MZ2-21-9041"
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm uppercase"
+                />
+              </label>
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-2">
