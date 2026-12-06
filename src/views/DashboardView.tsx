@@ -3,6 +3,13 @@ import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { formatINR, isExpired, isNearExpiry } from '../utils/formatters';
+import {
+  DASHBOARD_PERIOD_OPTIONS,
+  DashboardPeriodId,
+  getDashboardPeriodRange,
+  isDateInRange,
+  parseFlexibleDate,
+} from '../utils/dateFyUtils';
 import { ScreenId } from '../types';
 
 interface QuickActionDef {
@@ -25,6 +32,7 @@ const ALL_QUICK_ACTIONS: QuickActionDef[] = [
   { id: 'docs-notes', label: 'Docs & Notes', hiLabel: 'बिलिंग डॉक्स', icon: 'assignment_return', target: 'billing-docs' },
   { id: 'inspector', label: 'Inspector', hiLabel: 'ड्रग जांच', icon: 'verified_user', target: 'drug-compliance' },
   { id: 'reports', label: 'Reports', hiLabel: 'रिपोर्ट्स', icon: 'bar_chart', target: 'more-reports' },
+  { id: 'gst-report', label: 'GST Report', hiLabel: 'जीएसटी रिपोर्ट', icon: 'account_balance', target: 'gst-report' },
   { id: 'ai-scan', label: 'AI Scanner', hiLabel: 'AI स्कैनर', icon: 'document_scanner', target: 'ai-scanner' },
   { id: 'customers', label: 'Customers', hiLabel: 'ग्राहक', icon: 'groups', target: 'customer-master' },
   { id: 'suppliers', label: 'Suppliers', hiLabel: 'सप्लायर', icon: 'local_shipping', target: 'supplier-master' },
@@ -34,6 +42,10 @@ const ALL_QUICK_ACTIONS: QuickActionDef[] = [
 export const DashboardView: React.FC = () => {
   const {
     activeFirm,
+    activeFy,
+    availableFys,
+    setActiveFy,
+    addCustomFy,
     workspace,
     navigate,
     darkMode,
@@ -50,48 +62,63 @@ export const DashboardView: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customQuickOpen, setCustomQuickOpen] = useState(false);
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
+  const [periodId, setPeriodId] = useState<DashboardPeriodId>('today');
+  const [customStart, setCustomStart] = useState('2026-11-01');
+  const [customEnd, setCustomEnd] = useState('2026-12-05');
+  const [manualFyInput, setManualFyInput] = useState('');
+
+  const periodRange = useMemo(
+    () => getDashboardPeriodRange(periodId, activeFy, customStart, customEnd),
+    [periodId, activeFy, customStart, customEnd]
+  );
+
+  const selectedPeriodMeta = useMemo(
+    () => DASHBOARD_PERIOD_OPTIONS.find((o) => o.id === periodId) || DASHBOARD_PERIOD_OPTIONS[0],
+    [periodId]
+  );
+
+  const filteredSales = useMemo(
+    () => workspace.salesInvoices.filter((s) => isDateInRange(s.date, periodRange.start, periodRange.end)),
+    [workspace.salesInvoices, periodRange]
+  );
+
+  const filteredPurchases = useMemo(
+    () => workspace.purchaseEntries.filter((p) => isDateInRange(p.date, periodRange.start, periodRange.end)),
+    [workspace.purchaseEntries, periodRange]
+  );
 
   const metrics = useMemo(() => {
-    const todaySales = workspace.salesInvoices
-      .filter((s) => s.date === '05/12/2026')
-      .reduce((acc, s) => acc + s.grandTotal, 0);
-    const todaySalesCount = workspace.salesInvoices.filter((s) => s.date === '05/12/2026').length;
+    const periodSales = filteredSales.reduce((acc, s) => acc + s.grandTotal, 0);
+    const periodSalesCount = filteredSales.length;
 
-    const todayPurchase = workspace.purchaseEntries
-      .filter((p) => p.date === '05/12/2026')
-      .reduce((acc, p) => acc + p.netTotal, 0);
-    const todayPurchaseCount = workspace.purchaseEntries.filter((p) => p.date === '05/12/2026').length;
+    const periodPurchase = filteredPurchases.reduce((acc, p) => acc + p.netTotal, 0);
+    const periodPurchaseCount = filteredPurchases.length;
 
     const totalReceivables = workspace.customers.reduce((acc, c) => acc + c.currentBalance, 0);
     const totalPayables = workspace.suppliers.reduce((acc, s) => acc + s.currentBalance, 0);
     const stockValuePtr = workspace.batches.reduce((acc, b) => acc + b.avail * b.ptr, 0);
     const totalBatchesCount = workspace.batches.length;
 
-    const outputGst = workspace.salesInvoices.reduce(
-      (acc, s) => acc + s.cgstAmt + s.sgstAmt + s.igstAmt,
-      0
-    );
-    const inputGst = workspace.purchaseEntries.reduce((acc, p) => acc + p.gstInput, 0);
+    const outputGst = filteredSales.reduce((acc, s) => acc + s.cgstAmt + s.sgstAmt + s.igstAmt, 0);
+    const inputGst = filteredPurchases.reduce((acc, p) => acc + p.gstInput, 0);
     const netGst = Math.max(0, outputGst - inputGst);
 
-    // Baseline wholesale display figures if Apex Pharma has initial seed
-    const isApexSeed = activeFirm.id === 'firm-apex' && workspace.salesInvoices.length === 2;
     return {
-      todaySales: isApexSeed ? 142850 : todaySales,
-      todaySalesCount: isApexSeed ? 18 : todaySalesCount,
-      todayPurchase: isApexSeed ? 86420 : todayPurchase,
-      todayPurchaseCount: isApexSeed ? 4 : todayPurchaseCount,
-      totalReceivables: isApexSeed ? 864210 : totalReceivables,
-      customerCount: isApexSeed ? 34 : workspace.customers.length,
-      totalPayables: isApexSeed ? 318900 : totalPayables,
-      supplierCount: isApexSeed ? 9 : workspace.suppliers.length,
-      stockValuePtr: isApexSeed ? 2478500 : stockValuePtr,
-      batchesCount: isApexSeed ? 1284 : totalBatchesCount,
-      netGst: isApexSeed ? 28640 : netGst,
-      outGst: isApexSeed ? 94200 : outputGst,
-      inGst: isApexSeed ? 65500 : inputGst,
+      periodSales,
+      periodSalesCount,
+      periodPurchase,
+      periodPurchaseCount,
+      totalReceivables,
+      customerCount: workspace.customers.length,
+      totalPayables,
+      supplierCount: workspace.suppliers.length,
+      stockValuePtr,
+      batchesCount: totalBatchesCount,
+      netGst,
+      outGst: outputGst,
+      inGst: inputGst,
     };
-  }, [workspace, activeFirm.id]);
+  }, [workspace, filteredSales, filteredPurchases]);
 
   const nearExpiryBatches = useMemo(
     () => workspace.batches.filter((b) => isNearExpiry(b.expiry) || isExpired(b.expiry)),
@@ -112,17 +139,67 @@ export const DashboardView: React.FC = () => {
     return ALL_QUICK_ACTIONS.filter((a) => ids.includes(a.id)).slice(0, 8);
   }, [workspace.quickActionIds]);
 
+  const dynamicChartData = useMemo(() => {
+    const base = workspace.monthlyChart.map((m) => ({ ...m }));
+    if (periodId === 'last-fy') {
+      return base.map((m) => ({
+        ...m,
+        salesLakhs: Math.round(m.salesLakhs * 0.82 * 10) / 10,
+        purchaseLakhs: Math.round(m.purchaseLakhs * 0.84 * 10) / 10,
+      }));
+    }
+    if (periodId === '3m') {
+      return base.slice(-3);
+    }
+    // Fold any live period invoices/purchases into their corresponding month bar
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    if (periodId === 'today' || periodId === 'yesterday' || periodId === '7d' || periodId === 'this-month') {
+      const decSlot = base.find((m) => m.month === 'Dec');
+      if (decSlot && filteredSales.length > 0) {
+        const extraSalesL = Math.round((filteredSales.reduce((a, s) => a + s.grandTotal, 0) / 100000) * 10) / 10;
+        const extraPurL = Math.round((filteredPurchases.reduce((a, p) => a + p.netTotal, 0) / 100000) * 10) / 10;
+        decSlot.salesLakhs = Math.max(decSlot.salesLakhs, extraSalesL);
+        decSlot.purchaseLakhs = Math.max(decSlot.purchaseLakhs, extraPurL);
+      }
+      return base;
+    }
+    if (periodId === 'custom') {
+      const buckets: Record<string, { sales: number; pur: number }> = {};
+      filteredSales.forEach((s) => {
+        const dt = parseFlexibleDate(s.date);
+        const key = dt ? monthNames[dt.getMonth()] : 'Dec';
+        buckets[key] = buckets[key] || { sales: 0, pur: 0 };
+        buckets[key].sales += s.grandTotal / 100000;
+      });
+      filteredPurchases.forEach((p) => {
+        const dt = parseFlexibleDate(p.date);
+        const key = dt ? monthNames[dt.getMonth()] : 'Dec';
+        buckets[key] = buckets[key] || { sales: 0, pur: 0 };
+        buckets[key].pur += p.netTotal / 100000;
+      });
+      const keys = Object.keys(buckets);
+      if (keys.length > 0) {
+        return keys.map((k) => ({
+          month: k,
+          salesLakhs: Math.round(buckets[k].sales * 100) / 100,
+          purchaseLakhs: Math.round(buckets[k].pur * 100) / 100,
+        }));
+      }
+    }
+    return base;
+  }, [workspace.monthlyChart, periodId, filteredSales, filteredPurchases]);
+
   const maxChartVal = useMemo(() => {
     return Math.max(
-      22,
-      ...workspace.monthlyChart.flatMap((m) => [m.salesLakhs, m.purchaseLakhs])
+      2,
+      ...dynamicChartData.flatMap((m) => [m.salesLakhs, m.purchaseLakhs])
     );
-  }, [workspace.monthlyChart]);
+  }, [dynamicChartData]);
 
   return (
     <LayoutShell
       title={`${t('Dashboard', 'डैशबोर्ड')} · ${activeFirm.name}`}
-      subtitle={`${activeFirm.businessType} · DL: ${activeFirm.drugLicence || 'N/A'} · GSTIN: ${activeFirm.gstin || 'URP'}`}
+      subtitle={`${activeFirm.businessType} · ${activeFy === 'ALL' ? 'All FYs' : activeFy} · DL: ${activeFirm.drugLicence || 'N/A'} · GSTIN: ${activeFirm.gstin || 'URP'}`}
       isDashboardHeader
       showBottomNav
       notificationCount={nearExpiryBatches.length + lowStockMedicines.length}
@@ -131,55 +208,106 @@ export const DashboardView: React.FC = () => {
     >
       {/* Financial Summary Grid */}
       <section className="flex flex-col gap-3">
-        <div className="flex items-center justify-between">
-          <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-            {t('Financial Summary', 'वित्तीय सारांश')}
-          </h2>
-          <span className="font-body text-label-sm text-light-secondary dark:text-dark-secondary">
-            Today · 05 Dec 2026
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+              {t('Financial Summary', 'वित्तीय सारांश')}
+            </h2>
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {periodRange.displayLabel}
+            </p>
+          </div>
+
+          {/* Interactive Period Filter Dropdown */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex items-center">
+              <span className="material-symbols-outlined text-title-md text-light-secondary dark:text-dark-secondary absolute left-2.5 pointer-events-none" aria-hidden="true">
+                calendar_today
+              </span>
+              <select
+                aria-label="Dashboard Period Filter"
+                value={periodId}
+                onChange={(e) => setPeriodId(e.target.value as DashboardPeriodId)}
+                className="h-9 pl-8 pr-7 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-medium text-light-primary dark:text-dark-primary shadow-sm focus:outline-none focus:ring-2 focus:ring-light-primary/30 cursor-pointer"
+              >
+                {DASHBOARD_PERIOD_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
         </div>
 
+        {/* Custom Date Range Picker (shown when Custom Date Range is selected) */}
+        {periodId === 'custom' && (
+          <div className="p-3 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-end gap-3">
+            <label className="flex flex-col gap-1 flex-1 min-w-[130px]">
+              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                From Date
+              </span>
+              <input
+                type="date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                className="h-9 px-2.5 rounded-md border border-light-outline dark:border-dark-outline bg-transparent text-body-md"
+              />
+            </label>
+            <label className="flex flex-col gap-1 flex-1 min-w-[130px]">
+              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                To Date
+              </span>
+              <input
+                type="date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                className="h-9 px-2.5 rounded-md border border-light-outline dark:border-dark-outline bg-transparent text-body-md"
+              />
+            </label>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-          {/* Today's Sales */}
+          {/* Period Sales */}
           <article
             onClick={() => navigate('sales-invoice')}
             className="cursor-pointer p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm hover:border-light-primary transition-colors"
           >
             <div className="flex items-center justify-between gap-1 mb-1">
-              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                {t("Today's Sales", 'आज की बिक्री')}
+              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                {periodId === 'today' ? t("Today's Sales", 'आज की बिक्री') : `${selectedPeriodMeta.shortLabel} Sales`}
               </span>
               <span className="material-symbols-outlined text-title-md text-light-secondary dark:text-dark-secondary" aria-hidden="true">
                 trending_up
               </span>
             </div>
             <p className="font-headline text-headline-md text-light-primary dark:text-dark-primary tabular-nums">
-              {formatINR(metrics.todaySales, false)}
+              {formatINR(metrics.periodSales, false)}
             </p>
             <p className="font-body text-body-sm text-success dark:text-dark-secondary mt-1">
-              {metrics.todaySalesCount} invoices
+              {metrics.periodSalesCount} invoices
             </p>
           </article>
 
-          {/* Today's Purchase */}
+          {/* Period Purchase */}
           <article
             onClick={() => navigate('purchase-entry')}
             className="cursor-pointer p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm hover:border-light-primary transition-colors"
           >
             <div className="flex items-center justify-between gap-1 mb-1">
-              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                {t("Today's Purchase", 'आज की खरीद')}
+              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                {periodId === 'today' ? t("Today's Purchase", 'आज की खरीद') : `${selectedPeriodMeta.shortLabel} Purchase`}
               </span>
               <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
                 inventory
               </span>
             </div>
             <p className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
-              {formatINR(metrics.todayPurchase, false)}
+              {formatINR(metrics.periodPurchase, false)}
             </p>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">
-              {metrics.todayPurchaseCount} supplier bills
+              {metrics.periodPurchaseCount} supplier bills
             </p>
           </article>
 
@@ -233,7 +361,7 @@ export const DashboardView: React.FC = () => {
 
           {/* Net GST Position */}
           <article
-            onClick={() => navigate('more-reports')}
+            onClick={() => navigate('gst-report')}
             className="cursor-pointer p-3 rounded-xl bg-light-secondary-container/60 dark:bg-dark-secondary-container/40 border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-secondary transition-colors"
           >
             <span className="block font-body text-label-sm text-light-on-secondary-container dark:text-dark-on-secondary-container mb-1">
@@ -321,12 +449,12 @@ export const DashboardView: React.FC = () => {
                 </span>
                 <div className="min-w-0">
                   <p className="font-body text-label-lg">
-                    {activeFirm.id === 'firm-apex' && nearExpiryBatches.length <= 3 ? 14 : nearExpiryBatches.length} Batches Near Expiry (&lt; 90 Days)
+                    {nearExpiryBatches.length} Batches Near Expiry (&lt; 90 Days)
                   </p>
                   <p className="font-body text-body-sm truncate">
                     {nearExpiryBatches.length > 0
                       ? nearExpiryBatches.map((b) => b.medicineName.split(' ')[0]).join(', ')
-                      : 'Augmentin 625 Duo, Glycomet-GP 2 & more'}
+                      : 'All active batches have safe shelf life'}
                   </p>
                 </div>
               </div>
@@ -346,12 +474,12 @@ export const DashboardView: React.FC = () => {
                 </span>
                 <div className="min-w-0">
                   <p className="font-body text-label-lg">
-                    {activeFirm.id === 'firm-apex' && lowStockMedicines.length <= 3 ? 9 : lowStockMedicines.length} Medicines Below Reorder Level
+                    {lowStockMedicines.length} Medicines Below Reorder Level
                   </p>
                   <p className="font-body text-body-sm truncate">
                     {lowStockMedicines.length > 0
                       ? lowStockMedicines.map((m) => m.name.split(' ').slice(0, 2).join(' ')).join(', ')
-                      : 'Pan-D Cap, Telma 40mg, Glycomet-GP 2'}
+                      : 'All tracked SKUs above reorder threshold'}
                   </p>
                 </div>
               </div>
@@ -370,7 +498,7 @@ export const DashboardView: React.FC = () => {
                 {t('Monthly Sales vs Purchase', 'मासिक बिक्री बनाम खरीद')}
               </h2>
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Jul – Dec 2026 (in ₹ Lakhs)
+                {periodRange.displayLabel} (in ₹ Lakhs)
               </p>
             </div>
             <div className="flex items-center gap-3">
@@ -385,8 +513,11 @@ export const DashboardView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-6 gap-2 items-end h-32 pt-4 border-b border-light-outline-variant dark:border-dark-outline-variant">
-            {workspace.monthlyChart.map((m) => {
+          <div
+            className="grid gap-2 items-end h-32 pt-4 border-b border-light-outline-variant dark:border-dark-outline-variant"
+            style={{ gridTemplateColumns: `repeat(${Math.max(1, dynamicChartData.length)}, minmax(0, 1fr))` }}
+          >
+            {dynamicChartData.map((m) => {
               const sH = Math.max(8, Math.round((m.salesLakhs / maxChartVal) * 84));
               const pH = Math.max(8, Math.round((m.purchaseLakhs / maxChartVal) * 84));
               const isHovered = hoveredMonth === m.month;
@@ -432,7 +563,7 @@ export const DashboardView: React.FC = () => {
       <section className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
           <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-            {t('Recent Transactions', 'हाल के लेनदेन')}
+            {t('Recent Transactions', 'हाल के लेनदेन')} ({selectedPeriodMeta.shortLabel})
           </h2>
           <button
             type="button"
@@ -444,7 +575,7 @@ export const DashboardView: React.FC = () => {
         </div>
 
         <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
-          {workspace.salesInvoices.slice(0, 3).map((inv) => (
+          {filteredSales.slice(0, 4).map((inv) => (
             <button
               key={inv.id}
               type="button"
@@ -456,7 +587,7 @@ export const DashboardView: React.FC = () => {
                   {inv.customerName}
                 </p>
                 <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {inv.invoiceNo} · {inv.paymentMode}
+                  {inv.invoiceNo} · {inv.date} · {inv.paymentMode}
                 </p>
               </div>
               <div className="text-right shrink-0">
@@ -467,7 +598,7 @@ export const DashboardView: React.FC = () => {
               </div>
             </button>
           ))}
-          {workspace.purchaseEntries.slice(0, 2).map((pur) => (
+          {filteredPurchases.slice(0, 3).map((pur) => (
             <button
               key={pur.id}
               type="button"
@@ -479,7 +610,7 @@ export const DashboardView: React.FC = () => {
                   {pur.supplierName}
                 </p>
                 <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {pur.purchaseNo} · {pur.supplierInvNo}
+                  {pur.purchaseNo} · {pur.date} · {pur.supplierInvNo}
                 </p>
               </div>
               <div className="text-right shrink-0">
@@ -490,6 +621,11 @@ export const DashboardView: React.FC = () => {
               </div>
             </button>
           ))}
+          {filteredSales.length === 0 && filteredPurchases.length === 0 && (
+            <div className="p-6 text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              No sales or purchase entries recorded in <strong>{periodRange.displayLabel}</strong>. Try switching the period filter above.
+            </div>
+          )}
         </div>
       </section>
 
@@ -651,6 +787,48 @@ export const DashboardView: React.FC = () => {
             >
               {language === 'en' ? 'English' : 'हिन्दी'}
             </button>
+          </div>
+          <div className="p-3 rounded-md border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
+            <div>
+              <p className="text-title-md">Financial Year (Active: {activeFy === 'ALL' ? 'All FYs' : activeFy})</p>
+              <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Switch FY or enter a custom Financial Year manually
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={activeFy}
+                onChange={(e) => setActiveFy(e.target.value)}
+                className="flex-1 h-9 px-2.5 rounded-md border border-light-outline dark:border-dark-outline bg-transparent text-body-md"
+              >
+                {availableFys.map((fy) => (
+                  <option key={fy} value={fy}>
+                    {fy}
+                  </option>
+                ))}
+                <option value="ALL">All Financial Years</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={manualFyInput}
+                onChange={(e) => setManualFyInput(e.target.value)}
+                placeholder="Manual FY (e.g. FY 2028-29)"
+                className="flex-1 h-9 px-2.5 rounded-md border border-light-outline dark:border-dark-outline bg-transparent text-body-md"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!manualFyInput.trim()) return;
+                  addCustomFy(manualFyInput.trim());
+                  setManualFyInput('');
+                }}
+                className="h-9 px-3 rounded-md bg-light-secondary text-light-on-secondary text-label-md"
+              >
+                Apply FY
+              </button>
+            </div>
           </div>
           <button
             type="button"

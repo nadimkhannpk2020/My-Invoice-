@@ -36,6 +36,8 @@ export const BusinessSelectionView: React.FC = () => {
       bankAccount: 'SBI · ••1024',
       address: '',
       jurisdiction: 'Subject to Local Jurisdiction',
+      phone: '',
+      email: '',
     });
   };
 
@@ -46,7 +48,12 @@ export const BusinessSelectionView: React.FC = () => {
     const initials =
       editingFirm.initials.trim() ||
       (words.length >= 2 ? words[0][0] + words[1][0] : words[0].slice(0, 2)).toUpperCase();
-    saveFirmProfile({ ...editingFirm, initials });
+    saveFirmProfile({
+      ...editingFirm,
+      initials,
+      phone: editingFirm.phone?.trim() || '',
+      email: editingFirm.email?.trim() || '',
+    });
     setEditingFirm(null);
   };
 
@@ -58,7 +65,7 @@ export const BusinessSelectionView: React.FC = () => {
           <BrandLogo className="w-9 h-9 rounded-md border border-light-outline-variant dark:border-dark-outline-variant" />
           <div>
             <h1 className="font-headline text-title-lg text-light-primary dark:text-dark-primary leading-tight">
-              MY INVOICE
+              My Invoice
             </h1>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
               {t('Smart Billing & Business Management', 'स्मार्ट बिलिंग और व्यापार प्रबंधन')}
@@ -178,6 +185,22 @@ export const BusinessSelectionView: React.FC = () => {
                         {firm.bankAccount}
                       </span>
                     </div>
+                    {(firm.phone || firm.email) && (
+                      <div className="col-span-2 pt-1.5 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 flex flex-wrap gap-x-4 gap-y-1 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {firm.phone && (
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                            <span className="material-symbols-outlined text-body-md" aria-hidden="true">call</span>
+                            {firm.phone}
+                          </span>
+                        )}
+                        {firm.email && (
+                          <span className="inline-flex items-center gap-1 text-[11px] truncate">
+                            <span className="material-symbols-outlined text-body-md" aria-hidden="true">mail</span>
+                            {firm.email}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -343,6 +366,32 @@ export const BusinessSelectionView: React.FC = () => {
                 className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
               />
             </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Phone Number <span className="opacity-70">(Optional)</span>
+                </span>
+                <input
+                  type="tel"
+                  value={editingFirm.phone || ''}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, phone: e.target.value })}
+                  placeholder="e.g. +91 98201 44510"
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Email <span className="opacity-70">(Optional)</span>
+                </span>
+                <input
+                  type="email"
+                  value={editingFirm.email || ''}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, email: e.target.value })}
+                  placeholder="e.g. billing@yourfirm.com"
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                />
+              </label>
+            </div>
             <div className="flex gap-2 pt-2">
               <button
                 type="button"

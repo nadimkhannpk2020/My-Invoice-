@@ -4,14 +4,20 @@ import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { FormMode, InvoiceLineItem, PaymentMode, SupplyType, TaxMode } from '../types';
 import { formatINR, numberToIndianWords } from '../utils/formatters';
+import { getFinancialYearFromDate } from '../utils/dateFyUtils';
+
+const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 
 export const SalesInvoiceView: React.FC = () => {
   const {
     activeFirm,
+    activeFy,
+    availableFys,
     workspace,
     navigate,
     selectedCustomerId,
     saveSalesInvoice,
+    createChallanFromInvoice,
     toggleQuickColumn,
     addCustomColumn,
     showToast,
@@ -24,6 +30,9 @@ export const SalesInvoiceView: React.FC = () => {
     `${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`
   );
   const [invoiceDate, setInvoiceDate] = useState<string>('05/12/2026');
+  const [invoiceFy, setInvoiceFy] = useState<string>(
+    activeFy === 'ALL' ? getFinancialYearFromDate('05/12/2026') : activeFy
+  );
   const [supplyType, setSupplyType] = useState<SupplyType>('intra');
   const [taxMode, setTaxMode] = useState<TaxMode>('excl');
   const [customerId, setCustomerId] = useState<string>(
@@ -37,6 +46,11 @@ export const SalesInvoiceView: React.FC = () => {
   const [newCustModalOpen, setNewCustModalOpen] = useState<boolean>(false);
   const [customFieldName, setCustomFieldName] = useState<string>('');
   const [showAddCustomCol, setShowAddCustomCol] = useState<boolean>(false);
+  const [challanModalOpen, setChallanModalOpen] = useState<boolean>(false);
+  const [challanVehicle, setChallanVehicle] = useState<string>('MH-04-DK-4412');
+  const [challanReceiver, setChallanReceiver] = useState<string>('');
+  const [challanDate, setChallanDate] = useState<string>('05/12/2026');
+  const [challanNoInput, setChallanNoInput] = useState<string>('');
 
   const [items, setItems] = useState<InvoiceLineItem[]>(
     initialSeedInv?.items ? structuredClone(initialSeedInv.items) : []
@@ -85,39 +99,90 @@ export const SalesInvoiceView: React.FC = () => {
     return anyBatch?.avail ?? 0;
   };
 
-  const addMedicineRow = (medId?: string) => {
-    const med =
-      workspace.medicines.find((m) => m.id === medId) ||
-      workspace.medicines.find((m) => (formMode === 'surgical' ? m.formType === 'surgical' : true)) ||
-      workspace.medicines[0];
-    if (!med) return;
+  const addMedicineRow = (medId?: string, manualName?: string) => {
+    const med = medId ? workspace.medicines.find((m) => m.id === medId) : undefined;
+    if (med) {
+      const fefoBatch = workspace.batches
+        .filter((b) => b.medicineId === med.id && b.avail > 0)
+        .sort((a, b) => (a.fefoRank ?? 99) - (b.fefoRank ?? 99))[0];
 
-    const fefoBatch = workspace.batches
-      .filter((b) => b.medicineId === med.id && b.avail > 0)
-      .sort((a, b) => (a.fefoRank ?? 99) - (b.fefoRank ?? 99))[0];
+      const newItem: InvoiceLineItem = {
+        id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        medicineId: med.id,
+        medicineName: med.name,
+        code: med.code,
+        mfg: med.manufacturer,
+        pack: med.pack,
+        batchNo: fefoBatch?.batchNo || 'NEW01',
+        expiry: fefoBatch?.expiry || '12/2027',
+        hsn: med.hsn,
+        oldMrp: med.oldMrp,
+        mrp: med.mrp,
+        qty: 10,
+        freeQty: 0,
+        rate: med.saleRate,
+        genDiscPercent: 5,
+        splDiscPercent: selectedCustomer?.specialDisc ?? 0,
+        gstPercent: med.gstPercent,
+        schedule: med.schedule,
+      };
+      setItems((prev) => [...prev, newItem]);
+      setSearchQuery('');
+      return;
+    }
 
+    // Hybrid manual entry row (works for any custom medicine/product even in empty firm)
+    const cleanName = (manualName ?? searchQuery).trim();
     const newItem: InvoiceLineItem = {
       id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      medicineId: med.id,
-      medicineName: med.name,
-      code: med.code,
-      mfg: med.manufacturer,
-      pack: med.pack,
-      batchNo: fefoBatch?.batchNo || 'NEW01',
-      expiry: fefoBatch?.expiry || '12/2027',
-      hsn: med.hsn,
-      oldMrp: med.oldMrp,
-      mrp: med.mrp,
-      qty: 10,
+      medicineId: `manual-${Date.now()}`,
+      medicineName: cleanName,
+      code: `ITM${items.length + 1}`,
+      mfg: '',
+      pack: '1x10',
+      batchNo: `B${Math.floor(1000 + Math.random() * 8999)}`,
+      expiry: '12/2028',
+      hsn: '30049099',
+      oldMrp: 0,
+      mrp: 0,
+      qty: 1,
       freeQty: 0,
-      rate: med.saleRate,
-      genDiscPercent: 5,
+      rate: 0,
+      genDiscPercent: 0,
       splDiscPercent: selectedCustomer?.specialDisc ?? 0,
-      gstPercent: med.gstPercent,
-      schedule: med.schedule,
+      gstPercent: formMode === 'pharma' ? 5 : 12,
+      schedule: 'OTC',
     };
     setItems((prev) => [...prev, newItem]);
     setSearchQuery('');
+  };
+
+  const handleRowNameChange = (rowId: string, rawName: string) => {
+    const matched = workspace.medicines.find(
+      (m) => m.name.toLowerCase() === rawName.trim().toLowerCase()
+    );
+    if (matched) {
+      const fefoBatch = workspace.batches
+        .filter((b) => b.medicineId === matched.id && b.avail > 0)
+        .sort((a, b) => (a.fefoRank ?? 99) - (b.fefoRank ?? 99))[0];
+      updateLineItem(rowId, {
+        medicineId: matched.id,
+        medicineName: matched.name,
+        code: matched.code,
+        mfg: matched.manufacturer,
+        pack: matched.pack,
+        batchNo: fefoBatch?.batchNo || 'NEW01',
+        expiry: fefoBatch?.expiry || '12/2027',
+        hsn: matched.hsn,
+        oldMrp: matched.oldMrp,
+        mrp: matched.mrp,
+        rate: matched.saleRate,
+        gstPercent: matched.gstPercent,
+        schedule: matched.schedule,
+      });
+    } else {
+      updateLineItem(rowId, { medicineName: rawName });
+    }
   };
 
   const updateLineItem = (id: string, patch: Partial<InvoiceLineItem>) => {
@@ -182,37 +247,66 @@ export const SalesInvoiceView: React.FC = () => {
     };
   }, [items, supplyType, taxMode]);
 
+  const buildInvoicePayload = () => ({
+    invoiceNo,
+    date: invoiceDate,
+    fy: invoiceFy || getFinancialYearFromDate(invoiceDate),
+    formMode,
+    supplyType,
+    taxMode,
+    customerId: selectedCustomer?.id || 'cust-walkin',
+    customerName: selectedCustomer?.name || 'Cash Customer',
+    customerGstin: selectedCustomer?.gstin || 'URP',
+    customerDl: selectedCustomer?.drugLicence || '',
+    prescriber,
+    paymentMode,
+    items: items.map((it, idx) => ({
+      ...it,
+      medicineName: it.medicineName.trim() || `Item ${idx + 1}`,
+    })),
+    grossAmount: totals.grossAmount,
+    genDiscountAmt: totals.genDiscountAmt,
+    splDiscountAmt: totals.splDiscountAmt,
+    taxableValue: totals.taxableValue,
+    cgstAmt: totals.cgstAmt,
+    sgstAmt: totals.sgstAmt,
+    igstAmt: totals.igstAmt,
+    roundOff: totals.roundOff,
+    grandTotal: totals.grandTotal,
+  });
+
   const handleSave = (openPreview: boolean) => {
     if (items.length === 0) {
       showToast('Add at least one item before saving');
       return;
     }
-    const saved = saveSalesInvoice({
-      invoiceNo,
-      date: invoiceDate,
-      formMode,
-      supplyType,
-      taxMode,
-      customerId: selectedCustomer?.id || 'cust-walkin',
-      customerName: selectedCustomer?.name || 'Cash Customer',
-      customerGstin: selectedCustomer?.gstin || 'URP',
-      customerDl: selectedCustomer?.drugLicence || '',
-      prescriber,
-      paymentMode,
-      items,
-      grossAmount: totals.grossAmount,
-      genDiscountAmt: totals.genDiscountAmt,
-      splDiscountAmt: totals.splDiscountAmt,
-      taxableValue: totals.taxableValue,
-      cgstAmt: totals.cgstAmt,
-      sgstAmt: totals.sgstAmt,
-      igstAmt: totals.igstAmt,
-      roundOff: totals.roundOff,
-      grandTotal: totals.grandTotal,
-    });
+    const saved = saveSalesInvoice(buildInvoicePayload());
     if (openPreview) {
       navigate('invoice-print-preview', { invoiceId: saved.id });
     }
+  };
+
+  const openChallanGenerator = () => {
+    if (items.length === 0) {
+      showToast('Add at least one item to generate a Delivery Challan');
+      return;
+    }
+    setChallanReceiver(selectedCustomer?.name || 'Cash Customer');
+    setChallanDate(invoiceDate);
+    setChallanNoInput(`DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, '0')}`);
+    setChallanModalOpen(true);
+  };
+
+  const handleConfirmGenerateChallan = (e: React.FormEvent) => {
+    e.preventDefault();
+    const savedInv = saveSalesInvoice(buildInvoicePayload());
+    createChallanFromInvoice(savedInv, {
+      challanNo: challanNoInput,
+      date: challanDate,
+      vehicleNo: challanVehicle,
+      receiverName: challanReceiver,
+    });
+    setChallanModalOpen(false);
   };
 
   const formHintText =
@@ -225,22 +319,44 @@ export const SalesInvoiceView: React.FC = () => {
   return (
     <LayoutShell
       title="Sales Invoice"
-      subtitle={`${activeFirm.name} · DL: ${activeFirm.drugLicence || 'N/A'}`}
+      subtitle={`${activeFirm.name} · ${invoiceFy} · DL: ${activeFirm.drugLicence || 'N/A'}`}
       backTo="dashboard"
       headerRight={
-        <button
-          type="button"
-          onClick={() => navigate('column-manager')}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            view_column
-          </span>
-          <span>Cols</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={openChallanGenerator}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              local_shipping
+            </span>
+            <span className="hidden sm:inline">Generate Challan</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('column-manager')}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              view_column
+            </span>
+            <span>Cols</span>
+          </button>
+        </div>
       }
       stickyFooter={
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openChallanGenerator}
+            className="px-3 py-2.5 rounded-md border border-light-secondary text-light-secondary dark:text-dark-secondary font-body text-label-md inline-flex items-center justify-center gap-1 shrink-0"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              local_shipping
+            </span>
+            <span className="hidden sm:inline">Challan</span>
+          </button>
           <button
             type="button"
             onClick={() => handleSave(true)}
@@ -249,7 +365,7 @@ export const SalesInvoiceView: React.FC = () => {
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               print
             </span>
-            <span>Print Preview</span>
+            <span>Print / PDF</span>
           </button>
           <button
             type="button"
@@ -312,28 +428,47 @@ export const SalesInvoiceView: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {/* Invoice Metadata Card */}
         <section className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             <label className="flex flex-col gap-1">
               <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Invoice No (Auto)
+                Invoice No
               </span>
               <input
                 type="text"
                 value={invoiceNo}
                 onChange={(e) => setInvoiceNo(e.target.value)}
-                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
+                className="px-2 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
               />
             </label>
             <label className="flex flex-col gap-1">
               <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Invoice Date
+                Date
               </span>
               <input
                 type="text"
                 value={invoiceDate}
-                onChange={(e) => setInvoiceDate(e.target.value)}
-                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-body text-body-md"
+                onChange={(e) => {
+                  setInvoiceDate(e.target.value);
+                  setInvoiceFy(getFinancialYearFromDate(e.target.value));
+                }}
+                className="px-2 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-body text-body-sm"
               />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                FY
+              </span>
+              <select
+                value={invoiceFy}
+                onChange={(e) => setInvoiceFy(e.target.value)}
+                className="px-2 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-body text-body-sm"
+              >
+                {availableFys.map((fy) => (
+                  <option key={fy} value={fy}>
+                    {fy}
+                  </option>
+                ))}
+              </select>
             </label>
           </div>
 
@@ -442,12 +577,20 @@ export const SalesInvoiceView: React.FC = () => {
         </section>
       </div>
 
-      {/* Dynamic Item Search & Quick Add */}
+      {/* Dynamic Item Search & Hybrid Manual Add */}
+      <datalist id="sales-med-suggestions">
+        {workspace.medicines.map((m) => (
+          <option key={m.id} value={m.name}>
+            {m.manufacturer} · {m.pack} · ₹{m.saleRate}
+          </option>
+        ))}
+      </datalist>
+
       <section className="relative flex flex-col gap-1">
         <label htmlFor="item-search-input" className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
           {formMode === 'pharma'
-            ? 'Medicine Name (Autocomplete)'
-            : 'Product / Item Name (Autocomplete)'}
+            ? 'Medicine Name (Auto-Suggest OR Type Manually)'
+            : 'Product / Item Name (Auto-Suggest OR Type Manually)'}
         </label>
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
@@ -462,27 +605,37 @@ export const SalesInvoiceView: React.FC = () => {
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchQuery.trim()) {
+                  e.preventDefault();
+                  if (matchingMedicines.length > 0) {
+                    addMedicineRow(matchingMedicines[0].id);
+                  } else {
+                    addMedicineRow(undefined, searchQuery.trim());
+                  }
+                }
+              }}
               placeholder={
                 formMode === 'pharma'
-                  ? 'Search medicine (e.g. Dolo, Aug, Pan)...'
-                  : 'Search product, surgical, or supply item...'
+                  ? 'Search medicine or type any new item name...'
+                  : 'Search product or type any new item manually...'
               }
               className="w-full pl-9 pr-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-body-md"
             />
           </div>
           <button
             type="button"
-            onClick={() => addMedicineRow()}
-            className="inline-flex items-center gap-1 px-3 py-2 rounded-md bg-light-secondary text-light-on-secondary font-body text-label-md shrink-0"
+            onClick={() => addMedicineRow(undefined, searchQuery.trim())}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-md bg-light-secondary text-light-on-secondary font-body text-label-md shrink-0 font-semibold"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               add
             </span>
-            <span>Row</span>
+            <span>+ Add Row</span>
           </button>
         </div>
 
-        {matchingMedicines.length > 0 && (
+        {(matchingMedicines.length > 0 || searchQuery.trim().length > 0) && (
           <div className="mt-1 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low shadow-md divide-y divide-light-outline-variant dark:divide-dark-outline-variant z-20">
             {matchingMedicines.map((m) => (
               <button
@@ -502,6 +655,18 @@ export const SalesInvoiceView: React.FC = () => {
                 </span>
               </button>
             ))}
+            {searchQuery.trim().length > 0 && (
+              <button
+                type="button"
+                onClick={() => addMedicineRow(undefined, searchQuery.trim())}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left bg-light-secondary-container/30 hover:bg-light-secondary-container/60 text-light-primary dark:text-dark-primary"
+              >
+                <span className="text-body-sm font-semibold">
+                  + Add &quot;{searchQuery.trim()}&quot; as Manual Line Item
+                </span>
+                <span className="text-label-sm text-light-secondary dark:text-dark-secondary">Manual Entry</span>
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -637,24 +802,52 @@ export const SalesInvoiceView: React.FC = () => {
                 return (
                   <tr key={item.id} className="hover:bg-light-surface-container-low/50 dark:hover:bg-dark-surface-container">
                     <td className="px-2.5 py-2">{idx + 1}</td>
-                    <td className="px-2.5 py-2 whitespace-nowrap font-medium">
-                      {item.medicineName}
-                      <span className="block text-label-sm text-success dark:text-dark-secondary font-normal">
+                    <td className="px-2 py-2 min-w-[165px]">
+                      <input
+                        type="text"
+                        list="sales-med-suggestions"
+                        value={item.medicineName}
+                        onChange={(e) => handleRowNameChange(item.id, e.target.value)}
+                        placeholder="Type or pick item..."
+                        className="w-full px-1.5 py-0.5 rounded border border-light-outline-variant/70 bg-white/70 dark:bg-dark-surface font-medium text-body-sm"
+                      />
+                      <span className="block text-[11px] text-success dark:text-dark-secondary font-normal mt-0.5">
                         Avail: {avail}
                       </span>
                     </td>
                     {isColVisible('code') && (
-                      <td className="px-2.5 py-2 font-mono text-mono-sm">{item.code}</td>
+                      <td className="px-2 py-2 font-mono text-mono-sm">
+                        <input
+                          type="text"
+                          value={item.code}
+                          onChange={(e) => updateLineItem(item.id, { code: e.target.value })}
+                          className="w-16 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent font-mono text-mono-sm"
+                        />
+                      </td>
                     )}
                     {isColVisible('mfg') && (
-                      <td className="px-2.5 py-2 whitespace-nowrap">{item.mfg}</td>
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        <input
+                          type="text"
+                          value={item.mfg}
+                          onChange={(e) => updateLineItem(item.id, { mfg: e.target.value })}
+                          className="w-20 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-body-sm"
+                        />
+                      </td>
                     )}
                     {isColVisible('pack') && (
-                      <td className="px-2.5 py-2 whitespace-nowrap">{item.pack}</td>
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        <input
+                          type="text"
+                          value={item.pack}
+                          onChange={(e) => updateLineItem(item.id, { pack: e.target.value })}
+                          className="w-16 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-body-sm"
+                        />
+                      </td>
                     )}
                     {isColVisible('batchExpiry') && (
                       <>
-                        <td className="px-2.5 py-2 font-mono text-mono-sm">
+                        <td className="px-2 py-2 font-mono text-mono-sm">
                           <input
                             type="text"
                             value={item.batchNo}
@@ -662,7 +855,7 @@ export const SalesInvoiceView: React.FC = () => {
                             className="w-20 px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-transparent font-mono text-mono-sm"
                           />
                         </td>
-                        <td className="px-2.5 py-2 whitespace-nowrap">
+                        <td className="px-2 py-2 whitespace-nowrap">
                           <input
                             type="text"
                             value={item.expiry}
@@ -673,15 +866,38 @@ export const SalesInvoiceView: React.FC = () => {
                       </>
                     )}
                     {isColVisible('hsn') && (
-                      <td className="px-2.5 py-2 font-mono text-mono-sm">{item.hsn}</td>
+                      <td className="px-2 py-2 font-mono text-mono-sm">
+                        <input
+                          type="text"
+                          value={item.hsn}
+                          onChange={(e) => updateLineItem(item.id, { hsn: e.target.value })}
+                          className="w-22 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent font-mono text-mono-sm"
+                        />
+                      </td>
                     )}
                     {isColVisible('oldMrp') && (
-                      <td className="px-2.5 py-2 text-right">{item.oldMrp.toFixed(2)}</td>
+                      <td className="px-2 py-2 text-right">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={item.oldMrp}
+                          onChange={(e) => updateLineItem(item.id, { oldMrp: Math.max(0, Number(e.target.value)) })}
+                          className="w-16 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right"
+                        />
+                      </td>
                     )}
                     {isColVisible('mrp') && (
-                      <td className="px-2.5 py-2 text-right">{item.mrp.toFixed(2)}</td>
+                      <td className="px-2 py-2 text-right">
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={item.mrp}
+                          onChange={(e) => updateLineItem(item.id, { mrp: Math.max(0, Number(e.target.value)) })}
+                          className="w-16 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right"
+                        />
+                      </td>
                     )}
-                    <td className="px-2.5 py-2 text-right font-semibold">
+                    <td className="px-2 py-2 text-right font-semibold">
                       <input
                         type="number"
                         min={1}
@@ -691,7 +907,7 @@ export const SalesInvoiceView: React.FC = () => {
                       />
                     </td>
                     {isColVisible('freeQty') && (
-                      <td className="px-2.5 py-2 text-right text-light-secondary dark:text-dark-secondary">
+                      <td className="px-2 py-2 text-right text-light-secondary dark:text-dark-secondary">
                         <input
                           type="number"
                           min={0}
@@ -701,7 +917,7 @@ export const SalesInvoiceView: React.FC = () => {
                         />
                       </td>
                     )}
-                    <td className="px-2.5 py-2 text-right">
+                    <td className="px-2 py-2 text-right">
                       <input
                         type="number"
                         step="0.01"
@@ -711,7 +927,7 @@ export const SalesInvoiceView: React.FC = () => {
                       />
                     </td>
                     {isColVisible('genDisc') && (
-                      <td className="px-2.5 py-2 text-right">
+                      <td className="px-2 py-2 text-right">
                         <input
                           type="number"
                           step="0.5"
@@ -722,7 +938,7 @@ export const SalesInvoiceView: React.FC = () => {
                       </td>
                     )}
                     {isColVisible('splDisc') && (
-                      <td className="px-2.5 py-2 text-right">
+                      <td className="px-2 py-2 text-right">
                         <input
                           type="number"
                           step="0.5"
@@ -733,10 +949,26 @@ export const SalesInvoiceView: React.FC = () => {
                       </td>
                     )}
                     {isColVisible('gst') && (
-                      <td className="px-2.5 py-2 text-right">{item.gstPercent}%</td>
+                      <td className="px-2 py-2 text-right">
+                        <select
+                          aria-label="GST Rate"
+                          value={item.gstPercent}
+                          onChange={(e) => updateLineItem(item.id, { gstPercent: Number(e.target.value) })}
+                          className="w-15 px-1 py-0.5 rounded border border-light-outline-variant/70 bg-white dark:bg-dark-surface text-right text-body-sm"
+                        >
+                          {GST_RATE_OPTIONS.map((rate) => (
+                            <option key={rate} value={rate}>
+                              {rate}%
+                            </option>
+                          ))}
+                          {!GST_RATE_OPTIONS.includes(item.gstPercent) && (
+                            <option value={item.gstPercent}>{item.gstPercent}%</option>
+                          )}
+                        </select>
+                      </td>
                     )}
                     {customColumns.map((cc) => (
-                      <td key={cc.id} className="px-2.5 py-2">
+                      <td key={cc.id} className="px-2 py-2">
                         <input
                           type="text"
                           value={item.customValues?.[cc.id] || ''}
@@ -754,7 +986,7 @@ export const SalesInvoiceView: React.FC = () => {
                       {gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     {isColVisible('hsn') && (
-                      <td className="px-2.5 py-2">
+                      <td className="px-2 py-2">
                         <span
                           className={`px-1.5 py-0.5 rounded text-label-sm ${
                             item.schedule === 'H1'
@@ -787,14 +1019,25 @@ export const SalesInvoiceView: React.FC = () => {
               })}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={14} className="px-4 py-6 text-center text-light-on-surface-variant">
-                    Search a medicine above or click &quot;+ Row&quot; to start billing.
+                  <td colSpan={16} className="px-4 py-6 text-center text-light-on-surface-variant">
+                    Search a medicine above or click <strong>+ Add Row</strong> to enter an item manually.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+
+        <button
+          type="button"
+          onClick={() => addMedicineRow()}
+          className="w-full py-2 px-4 rounded-lg border border-dashed border-light-secondary text-light-primary dark:text-dark-primary text-label-md font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-light-secondary-container/30 transition-colors"
+        >
+          <span className="material-symbols-outlined text-title-md text-light-secondary" aria-hidden="true">
+            add_circle
+          </span>
+          <span>+ Add Manual Line Item</span>
+        </button>
       </section>
 
       {/* Live Discount & GST Calculation Summary */}
@@ -994,6 +1237,68 @@ export const SalesInvoiceView: React.FC = () => {
           </label>
           <button type="submit" className="py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg mt-1">
             Create &amp; Select Party
+          </button>
+        </form>
+      </Modal>
+
+      {/* Generate Delivery Challan Directly from Tax Invoice Modal */}
+      <Modal
+        open={challanModalOpen}
+        title="Generate Delivery Challan from Invoice"
+        onClose={() => setChallanModalOpen(false)}
+      >
+        <form onSubmit={handleConfirmGenerateChallan} className="flex flex-col gap-3">
+          <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Saves invoice <strong className="font-mono">{invoiceNo}</strong> and copies all <strong>{items.length}</strong> line item(s) directly into a Delivery Challan without duplicate entry.
+          </p>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Challan No</span>
+              <input
+                required
+                type="text"
+                value={challanNoInput}
+                onChange={(e) => setChallanNoInput(e.target.value)}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Dispatch Date</span>
+              <input
+                required
+                type="text"
+                value={challanDate}
+                onChange={(e) => setChallanDate(e.target.value)}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Vehicle / Transport Number *</span>
+            <input
+              required
+              type="text"
+              value={challanVehicle}
+              onChange={(e) => setChallanVehicle(e.target.value)}
+              placeholder="e.g. MH-04-DK-4412"
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Receiver / Consignee Name *</span>
+            <input
+              required
+              type="text"
+              value={challanReceiver}
+              onChange={(e) => setChallanReceiver(e.target.value)}
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+            />
+          </label>
+          <button
+            type="submit"
+            className="py-2.5 rounded-md bg-light-secondary text-light-on-secondary text-label-lg font-semibold mt-1"
+          >
+            Save Invoice &amp; Create Delivery Challan
           </button>
         </form>
       </Modal>

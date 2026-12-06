@@ -2,7 +2,7 @@ import React from 'react';
 import { useApp } from '../context/AppContext';
 import { ScreenId } from '../types';
 
-export const LOGO_SRC = '/src/assets/images/my_invoice_logo_1796547879685.jpg';
+export const LOGO_SRC = '/src/assets/images/my_invoice_icon.png';
 
 export const BrandLogo: React.FC<{ className?: string }> = ({ className = 'w-8 h-8 rounded-sm' }) => {
   const [failed, setFailed] = React.useState(false);
@@ -16,7 +16,7 @@ export const BrandLogo: React.FC<{ className?: string }> = ({ className = 'w-8 h
   return (
     <img
       src={LOGO_SRC}
-      alt="MY INVOICE"
+      alt="My Invoice"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`${className} object-cover shrink-0 bg-white`}
@@ -69,14 +69,15 @@ const SIDEBAR_GROUPS: Array<{
     ],
   },
   {
-    heading: 'Ledgers & Compliance',
+    heading: 'Ledgers, GST & Reports',
     items: [
       { id: 'customer-master', label: 'Customer Master', hiLabel: 'ग्राहक मास्टर', icon: 'groups' },
       { id: 'customer-ledger', label: 'Customer Ledger', hiLabel: 'ग्राहक खाता', icon: 'menu_book' },
       { id: 'supplier-master', label: 'Supplier Master', hiLabel: 'सप्लायर मास्टर', icon: 'local_shipping' },
       { id: 'supplier-ledger', label: 'Supplier Ledger', hiLabel: 'सप्लायर खाता', icon: 'account_balance_wallet' },
       { id: 'drug-compliance', label: 'Drug Compliance', hiLabel: 'ड्रग अनुपालन', icon: 'verified_user' },
-      { id: 'more-reports', label: 'GST & Reports Hub', hiLabel: 'जीएसटी और रिपोर्ट', icon: 'bar_chart' },
+      { id: 'gst-report', label: 'GST Report', hiLabel: 'जीएसटी रिपोर्ट', icon: 'account_balance' },
+      { id: 'more-reports', label: 'Business Reports', hiLabel: 'व्यापार रिपोर्ट्स', icon: 'bar_chart' },
     ],
   },
 ];
@@ -98,6 +99,10 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     screen,
     navigate,
     activeFirm,
+    activeFy,
+    availableFys,
+    setActiveFy,
+    addCustomFy,
     darkMode,
     toggleDarkMode,
     language,
@@ -105,6 +110,16 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     t,
     toastMessage,
   } = useApp();
+
+  const [addingCustomFy, setAddingCustomFy] = React.useState(false);
+  const [customFyInput, setCustomFyInput] = React.useState('');
+
+  const handleSaveCustomFy = () => {
+    if (!customFyInput.trim()) return;
+    addCustomFy(customFyInput.trim());
+    setCustomFyInput('');
+    setAddingCustomFy(false);
+  };
 
   const bottomActiveTab = (): 'home' | 'sales' | 'purchase' | 'inventory' | 'more' => {
     if (screen === 'dashboard') return 'home';
@@ -121,13 +136,13 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
       {/* Desktop Sidebar (visible on md+) */}
       <aside className="no-print hidden md:flex md:w-64 lg:w-72 shrink-0 flex-col bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant sticky top-0 h-screen">
         {/* Brand & Active Firm */}
-        <div className="p-4 bg-light-primary text-light-on-primary flex flex-col gap-3">
+        <div className="p-4 bg-light-primary text-light-on-primary flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <BrandLogo className="w-9 h-9 rounded-md border border-white/20" />
               <div className="min-w-0">
-                <p className="font-headline text-title-md leading-tight tracking-tight truncate">MY INVOICE</p>
-                <p className="text-[11px] text-light-on-primary-container truncate">Pharma &amp; Trade ERP</p>
+                <p className="font-headline text-title-md leading-tight tracking-tight truncate">My Invoice</p>
+                <p className="text-[11px] text-light-on-primary-container truncate">Smart Billing &amp; Trade ERP</p>
               </div>
             </div>
             <button
@@ -146,7 +161,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           >
             <div className="min-w-0">
               <span className="block text-[10px] text-light-on-primary-container leading-none">
-                {t('Active Firm', 'सक्रिय फर्म')} · {activeFirm.fy}
+                {t('Active Firm', 'सक्रिय फर्म')} · {activeFy === 'ALL' ? 'All FYs' : activeFy}
               </span>
               <span className="block text-label-lg text-white truncate mt-0.5">{activeFirm.name}</span>
             </div>
@@ -154,6 +169,64 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
               unfold_more
             </span>
           </button>
+
+          {/* Financial Year Selector */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Financial Year"
+                value={activeFy}
+                onChange={(e) => {
+                  if (e.target.value === '__CUSTOM__') {
+                    setAddingCustomFy(true);
+                  } else {
+                    setActiveFy(e.target.value);
+                    setAddingCustomFy(false);
+                  }
+                }}
+                className="flex-1 min-w-0 h-8 px-2 rounded-md bg-white/10 border border-white/20 text-white text-label-sm font-medium focus:outline-none focus:ring-1 focus:ring-white/40"
+              >
+                {availableFys.map((fy) => (
+                  <option key={fy} value={fy} className="text-slate-900">
+                    {fy}
+                  </option>
+                ))}
+                <option value="ALL" className="text-slate-900">
+                  All Financial Years
+                </option>
+                <option value="__CUSTOM__" className="text-slate-900">
+                  + Enter Custom FY...
+                </option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setAddingCustomFy((v) => !v)}
+                title="Add / Enter Financial Year manually"
+                className="h-8 px-2 rounded-md bg-white/10 hover:bg-white/20 border border-white/20 text-white text-label-sm shrink-0"
+              >
+                + FY
+              </button>
+            </div>
+            {addingCustomFy && (
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={customFyInput}
+                  onChange={(e) => setCustomFyInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSaveCustomFy()}
+                  placeholder="e.g. 2028-29"
+                  className="flex-1 min-w-0 h-7 px-2 rounded bg-white text-slate-900 text-label-sm placeholder:text-slate-400"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveCustomFy}
+                  className="h-7 px-2 rounded bg-light-secondary text-white text-label-sm font-medium"
+                >
+                  Set
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Navigation Links */}
@@ -224,7 +297,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 >
                   <div className="min-w-0">
                     <span className="block font-body text-label-sm text-light-on-primary-container leading-none">
-                      {t('Active Firm', 'सक्रिय फर्म')} · FY 26–27
+                      {t('Active Firm', 'सक्रिय फर्म')} · {activeFy === 'ALL' ? 'All FYs' : activeFy}
                     </span>
                     <span className="block font-body text-title-md text-light-on-primary truncate">
                       {activeFirm.name}
@@ -242,6 +315,21 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                <select
+                  aria-label="Select Financial Year"
+                  value={activeFy}
+                  onChange={(e) => setActiveFy(e.target.value)}
+                  className="md:hidden h-8 max-w-[96px] px-1.5 rounded-md bg-light-primary-container text-light-on-primary text-[11px] font-medium border border-white/20"
+                >
+                  {availableFys.map((fy) => (
+                    <option key={fy} value={fy} className="text-slate-900">
+                      {fy}
+                    </option>
+                  ))}
+                  <option value="ALL" className="text-slate-900">
+                    All FYs
+                  </option>
+                </select>
                 <button
                   type="button"
                   onClick={toggleLanguage}

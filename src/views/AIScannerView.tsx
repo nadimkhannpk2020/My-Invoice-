@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { ScannedPurchaseDraft } from '../types';
@@ -83,12 +83,91 @@ function createSampleInvoiceImageBase64(): string {
 export const AIScannerView: React.FC = () => {
   const { navigate, setScannedDraft, showToast } = useApp();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
 
   const [scanMode, setScanMode] = useState<ScanMode>('Purchase Invoice');
   const [draft, setDraft] = useState<ScannedPurchaseDraft>(structuredClone(INITIAL_DRAFT));
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
+
+  const [cameraActive, setCameraActive] = useState<boolean>(false);
+  const [cameraStarting, setCameraStarting] = useState<boolean>(false);
+  const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
+
+  const stopLiveCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+    setCameraStarting(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
+    };
+  }, []);
+
+  const startLiveCamera = async (facing: 'environment' | 'user' = cameraFacing) => {
+    setScanError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      // Fallback directly to native mobile camera capture input
+      nativeCameraInputRef.current?.click();
+      return;
+    }
+
+    stopLiveCamera();
+    setCameraStarting(true);
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 960 } },
+          audio: false,
+        });
+      } catch {
+        // Retry with generic video constraint if specific facingMode is unavailable (e.g. desktop webcam)
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      streamRef.current = stream;
+      setCameraActive(true);
+      setPreviewDataUrl(null);
+      requestAnimationFrame(() => {
+        if (videoRef.current && streamRef.current) {
+          videoRef.current.srcObject = streamRef.current;
+          videoRef.current.play().catch(() => {
+            // Autoplay handled by muted + playsInline
+          });
+        }
+      });
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'Camera permission denied';
+      setScanError(
+        `Live camera unavailable (${errMsg}). You can still capture with your device camera or upload an image below.`
+      );
+      setCameraActive(false);
+    } finally {
+      setCameraStarting(false);
+    }
+  };
+
+  const handleFlipCamera = () => {
+    const nextFacing = cameraFacing === 'environment' ? 'user' : 'environment';
+    setCameraFacing(nextFacing);
+    if (cameraActive) {
+      startLiveCamera(nextFacing);
+    }
+  };
 
   const runGeminiScan = async (base64: string, mimeType: string, mode: ScanMode) => {
     setScanning(true);
@@ -114,7 +193,7 @@ export const AIScannerView: React.FC = () => {
         confidence: typeof data.confidence === 'number' ? data.confidence : 95,
         lineItems: Array.isArray(data.lineItems) && data.lineItems.length > 0 ? data.lineItems : INITIAL_DRAFT.lineItems,
       });
-      showToast('Gemini OCR extraction completed — please review before saving');
+      showToast('OCR extraction completed — please review before saving');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to scan document.';
       setScanError(msg);
@@ -123,9 +202,33 @@ export const AIScannerView: React.FC = () => {
     }
   };
 
+  const handleCaptureFrame = () => {
+    const video = videoRef.current;
+    if (!video || !cameraActive) return;
+
+    const width = video.videoWidth || 1280;
+    const height = video.videoHeight || 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.drawImage(video, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const base64 = dataUrl.split(',')[1];
+
+    stopLiveCamera();
+    setPreviewDataUrl(dataUrl);
+    if (base64) {
+      runGeminiScan(base64, 'image/jpeg', scanMode);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    stopLiveCamera();
     const reader = new FileReader();
     reader.onload = () => {
       const result = String(reader.result || '');
@@ -136,9 +239,11 @@ export const AIScannerView: React.FC = () => {
       }
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   const handleTestSampleBill = () => {
+    stopLiveCamera();
     const base64 = createSampleInvoiceImageBase64();
     if (!base64) return;
     setPreviewDataUrl(`data:image/png;base64,${base64}`);
@@ -148,10 +253,11 @@ export const AIScannerView: React.FC = () => {
   const handleRetake = () => {
     setPreviewDataUrl(null);
     setScanError(null);
-    fileInputRef.current?.click();
+    startLiveCamera(cameraFacing);
   };
 
   const handleVerifyAndLoad = () => {
+    stopLiveCamera();
     setScannedDraft(draft);
     navigate('purchase-entry');
   };
@@ -159,19 +265,31 @@ export const AIScannerView: React.FC = () => {
   return (
     <LayoutShell
       title="AI Document Scanner"
-      subtitle="Extract & Verify Before Saving"
+      subtitle="Live Camera & Bill OCR — Verify Before Saving"
       backTo="purchase-entry"
       headerRight={
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            photo_library
-          </span>
-          <span>Gallery</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => (cameraActive ? stopLiveCamera() : startLiveCamera(cameraFacing))}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              {cameraActive ? 'videocam_off' : 'photo_camera'}
+            </span>
+            <span>{cameraActive ? 'Close Cam' : 'Live Cam'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              photo_library
+            </span>
+            <span>Gallery</span>
+          </button>
+        </div>
       }
       stickyFooter={
         <div className="flex gap-2.5">
@@ -192,10 +310,20 @@ export const AIScannerView: React.FC = () => {
         </div>
       }
     >
+      {/* Standard file/gallery picker */}
       <input
         ref={fileInputRef}
         type="file"
         accept="image/*,application/pdf"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+      {/* Native device camera capture fallback (reliable inside Android WebView / Capacitor) */}
+      <input
+        ref={nativeCameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
         onChange={handleFileChange}
         className="hidden"
       />
@@ -222,43 +350,124 @@ export const AIScannerView: React.FC = () => {
       </div>
 
       {/* Camera Viewfinder Frame */}
-      <section className="relative p-4 rounded-xl bg-light-inverse-surface text-light-inverse-on-surface flex flex-col items-center justify-center gap-2.5 min-h-[180px] border-2 border-light-secondary">
-        {previewDataUrl && (
-          <img
-            src={previewDataUrl}
-            alt="Captured bill preview"
-            className="max-h-40 rounded border border-white/20 object-contain"
-          />
+      <section className="relative p-4 rounded-xl bg-light-inverse-surface text-light-inverse-on-surface flex flex-col items-center justify-center gap-3 min-h-[220px] border-2 border-light-secondary overflow-hidden">
+        {cameraActive ? (
+          <div className="w-full flex flex-col items-center gap-3">
+            <div className="relative w-full max-w-md aspect-[4/3] rounded-lg overflow-hidden bg-black border border-light-secondary/60">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+              {/* Scan alignment overlay */}
+              <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-light-secondary/80 rounded-md" />
+              <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] font-mono">
+                LIVE · {scanMode}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={handleCaptureFrame}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold shadow-sm"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  camera
+                </span>
+                <span>Capture &amp; Scan Bill</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleFlipCamera}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  flip_camera_android
+                </span>
+                <span>Flip</span>
+              </button>
+              <button
+                type="button"
+                onClick={stopLiveCamera}
+                className="px-3 py-2 rounded-md bg-white/10 text-white text-label-sm hover:bg-white/20"
+              >
+                Stop
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {previewDataUrl ? (
+              <img
+                src={previewDataUrl}
+                alt="Captured bill preview"
+                className="max-h-48 rounded border border-white/20 object-contain"
+              />
+            ) : (
+              <span className="material-symbols-outlined text-display-lg text-light-secondary" aria-hidden="true">
+                document_scanner
+              </span>
+            )}
+            <p className="font-body text-title-md text-center">
+              {scanning
+                ? 'Analyzing document with AI Vision...'
+                : cameraStarting
+                ? 'Opening camera viewfinder...'
+                : previewDataUrl
+                ? `Bill Captured · ${draft.confidence}% OCR Confidence`
+                : `Ready to Scan ${scanMode}`}
+            </p>
+            <p className="text-body-sm text-light-outline-variant text-center">
+              {draft.supplierName} · Inv {draft.supplierInvoiceNo}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={scanning || cameraStarting}
+                onClick={() => startLiveCamera(cameraFacing)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-semibold disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  photo_camera
+                </span>
+                <span>Open Live Camera</span>
+              </button>
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => nativeCameraInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25 disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  add_a_photo
+                </span>
+                <span>Device Camera</span>
+              </button>
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25 disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  upload_file
+                </span>
+                <span>Upload Photo / PDF</span>
+              </button>
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={handleTestSampleBill}
+                className="px-3 py-2 rounded-md border border-white/25 text-white text-label-sm hover:bg-white/15 disabled:opacity-50"
+              >
+                Scan Sample Bill
+              </button>
+            </div>
+          </>
         )}
-        <span className="material-symbols-outlined text-display-lg text-light-secondary" aria-hidden="true">
-          document_scanner
-        </span>
-        <p className="font-body text-title-md text-center">
-          {scanning
-            ? 'Analyzing document with Gemini Vision...'
-            : `Bill Captured · ${draft.confidence}% OCR Confidence`}
-        </p>
-        <p className="text-body-sm text-light-outline-variant text-center">
-          {draft.supplierName} · Inv {draft.supplierInvoiceNo}
-        </p>
-        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-          <button
-            type="button"
-            disabled={scanning}
-            onClick={() => fileInputRef.current?.click()}
-            className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm disabled:opacity-50"
-          >
-            Upload Bill / Strip Photo
-          </button>
-          <button
-            type="button"
-            disabled={scanning}
-            onClick={handleTestSampleBill}
-            className="px-3 py-1.5 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25 disabled:opacity-50"
-          >
-            Run Live Gemini Scan on Sample Bill
-          </button>
-        </div>
       </section>
 
       {scanError && (

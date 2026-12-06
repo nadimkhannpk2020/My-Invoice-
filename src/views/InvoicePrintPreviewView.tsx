@@ -3,6 +3,13 @@ import { BrandLogo, LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
 import { formatINR, numberToIndianWords } from '../utils/formatters';
+import {
+  downloadPDFBlob,
+  generateChallanPDFBlob,
+  generateInvoicePDFBlob,
+  generateQuotationPDFBlob,
+  shareFileNatively,
+} from '../utils/pdfShareUtils';
 
 interface InvoiceTheme {
   id: string;
@@ -119,6 +126,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
     setSelectedInvoiceId,
     printThemeId,
     setPrintThemeId,
+    createChallanFromInvoice,
     navigate,
     showToast,
     t,
@@ -128,6 +136,13 @@ export const InvoicePrintPreviewView: React.FC = () => {
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait');
   const [docType, setDocType] = useState<'invoice' | 'quotation' | 'challan'>('invoice');
   const [showAllThemes, setShowAllThemes] = useState(false);
+  const [challanModalOpen, setChallanModalOpen] = useState(false);
+  const [challanForm, setChallanForm] = useState({
+    challanNo: '',
+    date: '05/12/2026',
+    vehicleNo: 'MH-04-DK-4412',
+    receiverName: '',
+  });
 
   const [showLogo, setShowLogo] = useState(true);
   const [showBank, setShowBank] = useState(true);
@@ -184,32 +199,76 @@ export const InvoicePrintPreviewView: React.FC = () => {
   const activeQuote = workspace.quotations[0];
   const activeChallan = workspace.challans[0];
 
+  const buildCurrentDocPDF = (): { filename: string; blob: Blob; title: string } | null => {
+    if (docType === 'quotation' && activeQuote) {
+      return {
+        filename: `${activeQuote.quoteNo.replace(/[^\w-]/g, '_')}.pdf`,
+        blob: generateQuotationPDFBlob(activeFirm, activeQuote),
+        title: `Quotation ${activeQuote.quoteNo}`,
+      };
+    }
+    if (docType === 'challan' && activeChallan) {
+      return {
+        filename: `${activeChallan.challanNo.replace(/[^\w-]/g, '_')}.pdf`,
+        blob: generateChallanPDFBlob(activeFirm, activeChallan),
+        title: `Delivery Challan ${activeChallan.challanNo}`,
+      };
+    }
+    if (invoice) {
+      return {
+        filename: `${invoice.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`,
+        blob: generateInvoicePDFBlob(activeFirm, invoice),
+        title: `Tax Invoice ${invoice.invoiceNo}`,
+      };
+    }
+    return null;
+  };
+
+  const handleDownloadPDF = () => {
+    const built = buildCurrentDocPDF();
+    if (!built) {
+      showToast('No document available to export as PDF');
+      return;
+    }
+    downloadPDFBlob(built.filename, built.blob);
+    showToast(`Downloaded ${built.filename}`);
+  };
+
   const handleShare = async () => {
-    const label =
-      docType === 'quotation'
-        ? activeQuote?.quoteNo || 'QTN'
-        : docType === 'challan'
-        ? activeChallan?.challanNo || 'DC'
-        : invoice?.invoiceNo || 'INV';
-    const text = `${activeFirm.name} · ${label} · Total ${formatINR(invoice?.grandTotal ?? 0)}`;
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: `${activeFirm.name} ${label}`, text });
-        return;
-      } catch {
-        // ignore cancel
-      }
+    const built = buildCurrentDocPDF();
+    if (!built) {
+      showToast('No document available to share');
+      return;
     }
-    try {
-      await navigator.clipboard?.writeText(text);
-    } catch {
-      // ignore
-    }
-    showToast(`Copied ${label} summary to share`);
+    const result = await shareFileNatively(
+      built.filename,
+      built.blob,
+      built.title,
+      `${activeFirm.name} · ${built.title}`
+    );
+    showToast(result === 'shared' ? `Shared ${built.title}` : `Downloaded ${built.filename} to share`);
   };
 
   const handlePrint = () => {
     window.print();
+  };
+
+  const openChallanFromPreview = () => {
+    if (!invoice) return;
+    setChallanForm({
+      challanNo: `DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, '0')}`,
+      date: invoice.date || '05/12/2026',
+      vehicleNo: 'MH-04-DK-4412',
+      receiverName: invoice.customerName,
+    });
+    setChallanModalOpen(true);
+  };
+
+  const handleConfirmChallanFromPreview = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invoice) return;
+    createChallanFromInvoice(invoice, challanForm);
+    setChallanModalOpen(false);
   };
 
   const visibleCountSummary = [showLogo, showBank, showSignatory, showDrugLicence].filter(Boolean).length;
@@ -220,16 +279,30 @@ export const InvoicePrintPreviewView: React.FC = () => {
       subtitle={`${invoice?.invoiceNo || activeFirm.invoicePrefix} · ${INVOICE_THEMES.length} Templates`}
       backTo="sales-invoice"
       headerRight={
-        <button
-          type="button"
-          onClick={() => navigate('column-manager')}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm hover:opacity-95"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            tune
-          </span>
-          <span>Layout</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {docType === 'invoice' && invoice && (
+            <button
+              type="button"
+              onClick={openChallanFromPreview}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                local_shipping
+              </span>
+              <span className="hidden sm:inline">Generate Challan</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate('column-manager')}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm hover:opacity-95"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              tune
+            </span>
+            <span>Layout</span>
+          </button>
+        </div>
       }
       stickyFooter={
         <div className="grid grid-cols-3 gap-2.5">
@@ -241,17 +314,17 @@ export const InvoicePrintPreviewView: React.FC = () => {
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               share
             </span>
-            <span>Share</span>
+            <span>Share PDF</span>
           </button>
           <button
             type="button"
-            onClick={handlePrint}
+            onClick={handleDownloadPDF}
             className="inline-flex items-center justify-center gap-1 py-2.5 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               picture_as_pdf
             </span>
-            <span>PDF</span>
+            <span>Save PDF</span>
           </button>
           <button
             type="button"
@@ -454,9 +527,14 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 </h3>
                 <p className="text-[11px] text-light-on-surface-variant">{activeFirm.address}</p>
                 <p className="font-mono text-[10px] text-light-on-surface-variant">
-                  GSTIN: {activeFirm.gstin}
-                  {showDrugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
+                  GSTIN: {activeFirm.gstin || 'URP'}
+                  {showDrugLicence ? ` · DL: ${activeFirm.drugLicence || 'N/A'}` : ''}
                 </p>
+                {(activeFirm.phone || activeFirm.email) && (
+                  <p className="text-[10px] text-light-on-surface-variant">
+                    {[activeFirm.phone, activeFirm.email].filter(Boolean).join(' · ')}
+                  </p>
+                )}
               </div>
             </div>
             <div className="text-right shrink-0">
@@ -472,10 +550,10 @@ export const InvoicePrintPreviewView: React.FC = () => {
               </span>
               <p className="font-mono text-[10px] mt-1 text-light-on-surface">
                 {docType === 'quotation'
-                  ? activeQuote?.quoteNo || 'QTN/26-27/0084'
+                  ? activeQuote?.quoteNo || 'No Quotation'
                   : docType === 'challan'
-                  ? activeChallan?.challanNo || 'DC/26-27/0112'
-                  : invoice?.invoiceNo || 'APX/26-27/0419'}
+                  ? activeChallan?.challanNo || 'No Challan'
+                  : invoice?.invoiceNo || `${activeFirm.invoicePrefix}0001`}
               </p>
               <p className="text-[10px] text-light-on-surface-variant">
                 {docType === 'challan' ? activeChallan?.date : invoice?.date || '05/12/2026'} · {paperSize}
@@ -501,11 +579,11 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 Billed To:{' '}
               </span>
               {docType === 'quotation'
-                ? activeQuote?.customerName
-                : invoice?.customerName || 'LifeCare Medicals & Chemist'}
+                ? activeQuote?.customerName || 'No Quotation Party'
+                : invoice?.customerName || 'Walk-in / No Invoice Yet'}
               <p className="font-mono text-[10px] text-light-on-surface-variant">
-                GSTIN: {invoice?.customerGstin || '27AADCL8821N1Z9'}
-                {showDrugLicence ? ` · DL: ${invoice?.customerDl || 'MH-MZ2-21-9041'}` : ''}
+                GSTIN: {invoice?.customerGstin || 'URP'}
+                {showDrugLicence && invoice?.customerDl ? ` · DL: ${invoice.customerDl}` : ''}
               </p>
             </div>
             <div className="text-right">
@@ -776,6 +854,68 @@ export const InvoicePrintPreviewView: React.FC = () => {
             );
           })}
         </div>
+      </Modal>
+
+      {/* Generate Delivery Challan Directly from Tax Invoice */}
+      <Modal
+        open={challanModalOpen}
+        title="Generate Delivery Challan from Invoice"
+        onClose={() => setChallanModalOpen(false)}
+      >
+        <form onSubmit={handleConfirmChallanFromPreview} className="flex flex-col gap-3">
+          <p className="text-body-sm text-light-on-surface-variant">
+            Creates a Delivery Challan linked to <strong className="font-mono">{invoice?.invoiceNo}</strong> with all{' '}
+            <strong>{invoice?.items.length ?? 0}</strong> item(s).
+          </p>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Challan No</span>
+              <input
+                required
+                type="text"
+                value={challanForm.challanNo}
+                onChange={(e) => setChallanForm((f) => ({ ...f, challanNo: e.target.value }))}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent font-mono text-body-sm"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Dispatch Date</span>
+              <input
+                required
+                type="text"
+                value={challanForm.date}
+                onChange={(e) => setChallanForm((f) => ({ ...f, date: e.target.value }))}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent text-body-sm"
+              />
+            </label>
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Vehicle / Transport Number *</span>
+            <input
+              required
+              type="text"
+              value={challanForm.vehicleNo}
+              onChange={(e) => setChallanForm((f) => ({ ...f, vehicleNo: e.target.value }))}
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent font-mono text-body-sm"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Receiver Name *</span>
+            <input
+              required
+              type="text"
+              value={challanForm.receiverName}
+              onChange={(e) => setChallanForm((f) => ({ ...f, receiverName: e.target.value }))}
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent text-body-sm"
+            />
+          </label>
+          <button
+            type="submit"
+            className="py-2.5 rounded-md bg-light-secondary text-light-on-secondary text-label-lg font-semibold"
+          >
+            Create Delivery Challan
+          </button>
+        </form>
       </Modal>
     </LayoutShell>
   );

@@ -2,16 +2,30 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { BrandLogo, LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { DocHubTab, useApp } from '../context/AppContext';
+import { DeliveryChallanRecord, QuotationRecord } from '../types';
 import { formatINR, formatLakhs } from '../utils/formatters';
+import { matchesFyFilter } from '../utils/dateFyUtils';
+import {
+  downloadPDFBlob,
+  generateChallanPDFBlob,
+  generateInvoicePDFBlob,
+  generateLetterPadPDFBlob,
+  generateQuotationPDFBlob,
+  generateReportPDFBlob,
+  shareFileNatively,
+} from '../utils/pdfShareUtils';
 
 export const BillingDocsView: React.FC = () => {
   const {
     activeFirm,
+    activeFy,
     workspace,
     docHubTab,
     setDocHubTab,
     saveLetterPad,
-    updateChallan,
+    saveQuotation,
+    saveChallan,
+    createChallanFromInvoice,
     convertQuotationToInvoice,
     addReturnNote,
     navigate,
@@ -19,35 +33,68 @@ export const BillingDocsView: React.FC = () => {
     t,
   } = useApp();
 
-  const [selectedInvId, setSelectedInvId] = useState<string>(workspace.salesInvoices[0]?.id ?? '');
+  const fyInvoices = useMemo(
+    () => workspace.salesInvoices.filter((inv) => matchesFyFilter(inv.fy, inv.date, activeFy)),
+    [workspace.salesInvoices, activeFy]
+  );
+
+  const [selectedInvId, setSelectedInvId] = useState<string>(fyInvoices[0]?.id ?? '');
   const activeInvoice = useMemo(
-    () => workspace.salesInvoices.find((i) => i.id === selectedInvId) || workspace.salesInvoices[0],
-    [workspace.salesInvoices, selectedInvId]
+    () => fyInvoices.find((i) => i.id === selectedInvId) || fyInvoices[0],
+    [fyInvoices, selectedInvId]
   );
 
-  const activeQuote = workspace.quotations[0];
-  const activeChallan = workspace.challans[0];
-
-  const [vehicleNo, setVehicleNo] = useState(activeChallan?.vehicleNo ?? 'MH-02-EQ-4418');
-  const [receiverName, setReceiverName] = useState(activeChallan?.receiverName ?? 'R. Sharma (Store)');
-  const [challanStatus, setChallanStatus] = useState<'In Transit' | 'Delivered'>(
-    activeChallan?.status ?? 'In Transit'
+  // Editable Quotation state
+  const [selectedQuoteId, setSelectedQuoteId] = useState<string>(workspace.quotations[0]?.id ?? '');
+  const activeQuoteRecord = useMemo(
+    () => workspace.quotations.find((q) => q.id === selectedQuoteId) || workspace.quotations[0],
+    [workspace.quotations, selectedQuoteId]
   );
+  const [quoteDraft, setQuoteDraft] = useState<QuotationRecord | null>(
+    activeQuoteRecord ? structuredClone(activeQuoteRecord) : null
+  );
+
+  // Editable Challan state
+  const [selectedChallanId, setSelectedChallanId] = useState<string>(workspace.challans[0]?.id ?? '');
+  const activeChallanRecord = useMemo(
+    () => workspace.challans.find((c) => c.id === selectedChallanId) || workspace.challans[0],
+    [workspace.challans, selectedChallanId]
+  );
+  const [challanDraft, setChallanDraft] = useState<DeliveryChallanRecord | null>(
+    activeChallanRecord ? structuredClone(activeChallanRecord) : null
+  );
+
+  // Generate Challan from Tax Invoice modal state
+  const [genChallanOpen, setGenChallanOpen] = useState(false);
+  const [genChallanForm, setGenChallanForm] = useState({
+    challanNo: '',
+    date: '05/12/2026',
+    vehicleNo: 'MH-04-DK-4412',
+    receiverName: '',
+  });
 
   const [letterTo, setLetterTo] = useState(workspace.letterPad.toSubject);
   const [letterBody, setLetterBody] = useState(workspace.letterPad.body);
 
   useEffect(() => {
-    setSelectedInvId(workspace.salesInvoices[0]?.id ?? '');
-  }, [activeFirm.id, workspace.salesInvoices]);
+    setSelectedInvId(fyInvoices[0]?.id ?? '');
+  }, [activeFirm.id, activeFy, fyInvoices.length]);
 
   useEffect(() => {
-    if (activeChallan) {
-      setVehicleNo(activeChallan.vehicleNo);
-      setReceiverName(activeChallan.receiverName);
-      setChallanStatus(activeChallan.status);
+    if (activeQuoteRecord) {
+      setQuoteDraft(structuredClone(activeQuoteRecord));
+    } else {
+      setQuoteDraft(null);
     }
-  }, [activeChallan?.id, activeFirm.id]);
+  }, [activeQuoteRecord?.id, activeFirm.id]);
+
+  useEffect(() => {
+    if (activeChallanRecord) {
+      setChallanDraft(structuredClone(activeChallanRecord));
+    } else {
+      setChallanDraft(null);
+    }
+  }, [activeChallanRecord?.id, activeFirm.id]);
 
   useEffect(() => {
     setLetterTo(workspace.letterPad.toSubject);
@@ -69,10 +116,10 @@ export const BillingDocsView: React.FC = () => {
     setNoteForm({
       partyName:
         type === 'credit'
-          ? workspace.customers[0]?.name || 'LifeCare Medicals'
-          : workspace.suppliers[0]?.name || 'Cipla Healthcare Depot',
-      medicineName: workspace.batches[0]?.medicineName || 'Augmentin 625 Duo',
-      batchNo: workspace.batches[0]?.batchNo || 'AG9102C',
+          ? workspace.customers[0]?.name || ''
+          : workspace.suppliers[0]?.name || '',
+      medicineName: workspace.batches[0]?.medicineName || '',
+      batchNo: workspace.batches[0]?.batchNo || '',
       qty: '5',
       reason: 'Near Expiry',
       amount: '750',
@@ -100,36 +147,42 @@ export const BillingDocsView: React.FC = () => {
   };
 
   const totalSalesVal = useMemo(
-    () => workspace.salesInvoices.reduce((s, i) => s + i.grandTotal, 0),
-    [workspace.salesInvoices]
+    () => fyInvoices.reduce((s, i) => s + i.grandTotal, 0),
+    [fyInvoices]
   );
 
   const creditNotes = useMemo(
-    () => workspace.returnNotes.filter((n) => n.type === 'credit'),
-    [workspace.returnNotes]
+    () =>
+      workspace.returnNotes.filter(
+        (n) => n.type === 'credit' && matchesFyFilter(n.fy, n.date, activeFy)
+      ),
+    [workspace.returnNotes, activeFy]
   );
   const debitNotes = useMemo(
-    () => workspace.returnNotes.filter((n) => n.type === 'debit'),
-    [workspace.returnNotes]
+    () =>
+      workspace.returnNotes.filter(
+        (n) => n.type === 'debit' && matchesFyFilter(n.fy, n.date, activeFy)
+      ),
+    [workspace.returnNotes, activeFy]
   );
 
   const hubTabs: Array<{ id: DocHubTab; title: string; sub: string; icon: string }> = [
     {
       id: 'invoice',
       title: 'Tax Invoice',
-      sub: `${workspace.salesInvoices.length} Bills · ${formatLakhs(totalSalesVal)}`,
+      sub: `${fyInvoices.length} Bills · ${formatLakhs(totalSalesVal)}`,
       icon: 'receipt_long',
     },
     {
       id: 'quotation',
       title: 'Quotation',
-      sub: `${workspace.quotations.length} Quotes · Estimate`,
+      sub: `${workspace.quotations.length} Quotes · Editable`,
       icon: 'request_quote',
     },
     {
       id: 'challan',
       title: 'Delivery Challan',
-      sub: `${workspace.challans.length} Dispatches · ${challanStatus}`,
+      sub: `${workspace.challans.length} Dispatches · ${challanDraft?.status || 'Ready'}`,
       icon: 'local_shipping',
     },
     {
@@ -152,39 +205,306 @@ export const BillingDocsView: React.FC = () => {
     },
   ];
 
-  const handleShare = async () => {
-    const shareText = `${activeFirm.name} · ${docHubTab.toUpperCase()} document summary`;
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: activeFirm.name, text: shareText });
-        return;
-      } catch {
-        // fallback to clipboard
-      }
-    }
-    try {
-      await navigator.clipboard?.writeText(shareText);
-    } catch {
-      // ignore clipboard errors
-    }
-    showToast('Document link & summary copied to clipboard');
+  // Quotation Row & Save Helpers
+  const createNewQuotationDraft = () => {
+    const num = 104 + workspace.quotations.length + 1;
+    const fresh: QuotationRecord = {
+      id: `qt-${Date.now()}`,
+      quoteNo: `QTN-${num}`,
+      customerName: workspace.customers[0]?.name || 'New Customer',
+      validTill: '20/12/2026',
+      fy: activeFy === 'ALL' ? 'FY 2026-27' : activeFy,
+      items: [
+        {
+          id: `qi-${Date.now()}`,
+          name: '',
+          pack: '1x10',
+          qty: 1,
+          rate: 0,
+          discPercent: 0,
+          total: 0,
+        },
+      ],
+      totalAmount: 0,
+    };
+    setQuoteDraft(fresh);
   };
 
-  const handleSaveChallanDetails = () => {
-    if (!activeChallan) return;
-    updateChallan({
-      ...activeChallan,
-      vehicleNo: vehicleNo.trim(),
-      receiverName: receiverName.trim(),
-      status: challanStatus,
+  const recalcQuote = (draft: QuotationRecord): QuotationRecord => {
+    const items = draft.items.map((it) => {
+      const total = Math.round(it.qty * it.rate * (1 - it.discPercent / 100) * 100) / 100;
+      return { ...it, total };
     });
-    showToast(`Updated ${activeChallan.challanNo} dispatch info`);
+    const totalAmount = Math.round(items.reduce((s, it) => s + it.total, 0) * 100) / 100;
+    return { ...draft, items, totalAmount };
+  };
+
+  const addQuoteRow = () => {
+    setQuoteDraft((prev) => {
+      const base: QuotationRecord = prev || {
+        id: `qt-${Date.now()}`,
+        quoteNo: `QTN-${105 + workspace.quotations.length}`,
+        customerName: workspace.customers[0]?.name || 'Customer',
+        validTill: '20/12/2026',
+        items: [],
+        totalAmount: 0,
+      };
+      return recalcQuote({
+        ...base,
+        items: [
+          ...base.items,
+          {
+            id: `qi-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            name: '',
+            pack: '1x10',
+            qty: 1,
+            rate: 0,
+            discPercent: 0,
+            total: 0,
+          },
+        ],
+      });
+    });
+  };
+
+  const updateQuoteRow = (
+    rowId: string,
+    patch: Partial<QuotationRecord['items'][number]>
+  ) => {
+    setQuoteDraft((prev) => {
+      if (!prev) return prev;
+      return recalcQuote({
+        ...prev,
+        items: prev.items.map((it) => {
+          if (it.id !== rowId) return it;
+          if (patch.name !== undefined) {
+            const matched = workspace.medicines.find(
+              (m) => m.name.toLowerCase() === patch.name!.trim().toLowerCase()
+            );
+            if (matched) {
+              return {
+                ...it,
+                name: matched.name,
+                pack: matched.pack,
+                rate: matched.saleRate,
+              };
+            }
+          }
+          return { ...it, ...patch };
+        }),
+      });
+    });
+  };
+
+  const handleSaveQuoteDraft = () => {
+    if (!quoteDraft) return;
+    const saved = saveQuotation(recalcQuote(quoteDraft));
+    setSelectedQuoteId(saved.id);
+    setQuoteDraft(structuredClone(saved));
+  };
+
+  // Challan Row & Save Helpers
+  const createNewChallanDraft = () => {
+    const num = 88 + workspace.challans.length + 1;
+    const fresh: DeliveryChallanRecord = {
+      id: `dc-${Date.now()}`,
+      challanNo: `DC-2026-${String(num).padStart(3, '0')}`,
+      date: '05/12/2026',
+      vehicleNo: 'MH-04-DK-4412',
+      receiverName: workspace.customers[0]?.name || 'Receiver Name',
+      status: 'In Transit',
+      fy: activeFy === 'ALL' ? 'FY 2026-27' : activeFy,
+      items: [
+        {
+          id: `dci-${Date.now()}`,
+          name: '',
+          batchNo: '',
+          pack: '1x10',
+          qty: 1,
+          status: 'Packed',
+        },
+      ],
+    };
+    setChallanDraft(fresh);
+  };
+
+  const addChallanRow = () => {
+    setChallanDraft((prev) => {
+      const base: DeliveryChallanRecord = prev || {
+        id: `dc-${Date.now()}`,
+        challanNo: `DC-2026-${String(89 + workspace.challans.length).padStart(3, '0')}`,
+        date: '05/12/2026',
+        vehicleNo: 'MH-04-DK-4412',
+        receiverName: workspace.customers[0]?.name || 'Receiver',
+        status: 'In Transit',
+        items: [],
+      };
+      return {
+        ...base,
+        items: [
+          ...base.items,
+          {
+            id: `dci-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            name: '',
+            batchNo: 'STD',
+            pack: '1x10',
+            qty: 1,
+            status: 'Packed',
+          },
+        ],
+      };
+    });
+  };
+
+  const updateChallanRow = (
+    rowId: string,
+    patch: Partial<DeliveryChallanRecord['items'][number]>
+  ) => {
+    setChallanDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((it) => {
+          if (it.id !== rowId) return it;
+          if (patch.name !== undefined) {
+            const matched = workspace.medicines.find(
+              (m) => m.name.toLowerCase() === patch.name!.trim().toLowerCase()
+            );
+            if (matched) {
+              const batch = workspace.batches.find((b) => b.medicineId === matched.id);
+              return {
+                ...it,
+                name: matched.name,
+                pack: matched.pack,
+                batchNo: batch?.batchNo || it.batchNo || 'STD',
+              };
+            }
+          }
+          return { ...it, ...patch };
+        }),
+      };
+    });
+  };
+
+  const handleSaveChallanDraft = () => {
+    if (!challanDraft) return;
+    const saved = saveChallan({
+      ...challanDraft,
+      vehicleNo: challanDraft.vehicleNo.trim() || 'Transport',
+      receiverName: challanDraft.receiverName.trim() || 'Receiver',
+    });
+    setSelectedChallanId(saved.id);
+    setChallanDraft(structuredClone(saved));
+  };
+
+  // Generate Active Tab PDF Blob
+  const buildCurrentTabPDF = (): { filename: string; blob: Blob; title: string } | null => {
+    if (docHubTab === 'invoice' && activeInvoice) {
+      return {
+        filename: `${activeInvoice.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`,
+        blob: generateInvoicePDFBlob(activeFirm, activeInvoice),
+        title: `Tax Invoice ${activeInvoice.invoiceNo}`,
+      };
+    }
+    if (docHubTab === 'quotation' && quoteDraft) {
+      return {
+        filename: `${quoteDraft.quoteNo.replace(/[^\w-]/g, '_')}.pdf`,
+        blob: generateQuotationPDFBlob(activeFirm, recalcQuote(quoteDraft)),
+        title: `Quotation ${quoteDraft.quoteNo}`,
+      };
+    }
+    if (docHubTab === 'challan' && challanDraft) {
+      return {
+        filename: `${challanDraft.challanNo.replace(/[^\w-]/g, '_')}.pdf`,
+        blob: generateChallanPDFBlob(activeFirm, challanDraft),
+        title: `Delivery Challan ${challanDraft.challanNo}`,
+      };
+    }
+    if (docHubTab === 'letterpad') {
+      const updated = { ...workspace.letterPad, toSubject: letterTo, body: letterBody };
+      saveLetterPad(updated);
+      return {
+        filename: `${activeFirm.initials}_Letterhead.pdf`,
+        blob: generateLetterPadPDFBlob(activeFirm, updated),
+        title: `${activeFirm.name} Letterhead`,
+      };
+    }
+    if (docHubTab === 'credit' || docHubTab === 'debit') {
+      const list = docHubTab === 'credit' ? creditNotes : debitNotes;
+      const label = docHubTab === 'credit' ? 'Credit Notes (Sales Return)' : 'Debit Notes (Purchase Return)';
+      return {
+        filename: `${activeFirm.initials}_${docHubTab === 'credit' ? 'Credit_Notes' : 'Debit_Notes'}.pdf`,
+        blob: generateReportPDFBlob({
+          title: label,
+          firm: activeFirm,
+          periodLabel: activeFy === 'ALL' ? 'All Financial Years' : activeFy,
+          headers: ['Note No', 'Date', 'Party Name', 'Medicine', 'Batch', 'Qty', 'Reason', 'Amount'],
+          rows: list.map((n) => [
+            n.noteNo,
+            n.date,
+            n.partyName,
+            n.medicineName,
+            n.batchNo,
+            n.qty,
+            n.reason,
+            n.amount.toFixed(2),
+          ]),
+        }),
+        title: label,
+      };
+    }
+    return null;
+  };
+
+  const handleDownloadPDF = () => {
+    const built = buildCurrentTabPDF();
+    if (!built) {
+      showToast('No document available to export as PDF');
+      return;
+    }
+    downloadPDFBlob(built.filename, built.blob);
+    showToast(`Downloaded ${built.filename}`);
+  };
+
+  const handleShare = async () => {
+    const built = buildCurrentTabPDF();
+    if (!built) {
+      showToast('No document available to share');
+      return;
+    }
+    const result = await shareFileNatively(
+      built.filename,
+      built.blob,
+      built.title,
+      `${activeFirm.name} · ${built.title}`
+    );
+    showToast(result === 'shared' ? `Shared ${built.title}` : `Downloaded ${built.filename} to share`);
+  };
+
+  const openGenChallanModal = () => {
+    if (!activeInvoice) return;
+    setGenChallanForm({
+      challanNo: `DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, '0')}`,
+      date: activeInvoice.date || '05/12/2026',
+      vehicleNo: 'MH-04-DK-4412',
+      receiverName: activeInvoice.customerName,
+    });
+    setGenChallanOpen(true);
+  };
+
+  const handleConfirmGenChallan = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeInvoice) return;
+    const created = createChallanFromInvoice(activeInvoice, genChallanForm);
+    setSelectedChallanId(created.id);
+    setChallanDraft(structuredClone(created));
+    setGenChallanOpen(false);
   };
 
   return (
     <LayoutShell
       title={t('Billing & Dispatch Docs', 'बिलिंग और डिस्पैच दस्तावेज़')}
-      subtitle={`${activeFirm.name} · Unified Document Hub`}
+      subtitle={`${activeFirm.name} · ${activeFy === 'ALL' ? 'All FYs' : activeFy}`}
       backTo="dashboard"
       headerRight={
         <button
@@ -212,24 +532,17 @@ export const BillingDocsView: React.FC = () => {
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               share
             </span>
-            <span>Share</span>
+            <span>Share PDF</span>
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (docHubTab === 'letterpad') {
-                saveLetterPad({ ...workspace.letterPad, toSubject: letterTo, body: letterBody });
-                window.print();
-              } else {
-                navigate('invoice-print-preview', { invoiceId: activeInvoice?.id });
-              }
-            }}
+            onClick={handleDownloadPDF}
             className="inline-flex items-center justify-center gap-1 py-2.5 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               picture_as_pdf
             </span>
-            <span>PDF</span>
+            <span>Save PDF</span>
           </button>
           <button
             type="button"
@@ -251,6 +564,29 @@ export const BillingDocsView: React.FC = () => {
         </div>
       }
     >
+      {/* Shared Datalists for Auto-Suggest + Manual Entry across Quotations, Challans & Returns */}
+      <datalist id="docs-med-suggestions">
+        {workspace.medicines.map((m) => (
+          <option key={m.id} value={m.name}>
+            {m.pack} · ₹{m.saleRate}
+          </option>
+        ))}
+      </datalist>
+      <datalist id="docs-party-suggestions">
+        {workspace.customers.map((c) => (
+          <option key={c.id} value={c.name} />
+        ))}
+        {workspace.suppliers.map((s) => (
+          <option key={s.id} value={s.name} />
+        ))}
+      </datalist>
+      <datalist id="docs-batch-suggestions">
+        {workspace.batches.map((b) => (
+          <option key={b.id} value={b.batchNo}>
+            {b.medicineName}
+          </option>
+        ))}
+      </datalist>
       {/* Large 2-Column (3-col on desktop) Document Head Selector */}
       <section aria-label="Document Types" className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
         {hubTabs.map((tab) => {
@@ -304,20 +640,30 @@ export const BillingDocsView: React.FC = () => {
                     {activeInvoice.invoiceNo} · {activeInvoice.date}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  {workspace.salesInvoices.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {fyInvoices.length > 1 && (
                     <select
                       value={activeInvoice.id}
                       onChange={(e) => setSelectedInvId(e.target.value)}
                       className="px-2 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-sm"
                     >
-                      {workspace.salesInvoices.map((inv) => (
+                      {fyInvoices.map((inv) => (
                         <option key={inv.id} value={inv.id}>
                           {inv.invoiceNo}
                         </option>
                       ))}
                     </select>
                   )}
+                  <button
+                    type="button"
+                    onClick={openGenChallanModal}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary text-label-sm shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                      local_shipping
+                    </span>
+                    <span>Generate Challan</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => navigate('sales-invoice', { invoiceId: activeInvoice.id })}
@@ -346,8 +692,11 @@ export const BillingDocsView: React.FC = () => {
                     {activeInvoice.items.map((item, idx) => {
                       const base = item.qty * item.rate;
                       const afterGen = base * (1 - item.genDiscPercent / 100);
-                      const taxable = afterGen * (1 - item.splDiscPercent / 100);
-                      const net = taxable * (1 + item.gstPercent / 100);
+                      const afterDisc = afterGen * (1 - item.splDiscPercent / 100);
+                      const net =
+                        activeInvoice.taxMode === 'incl'
+                          ? afterDisc
+                          : afterDisc * (1 + item.gstPercent / 100);
                       return (
                         <tr key={item.id}>
                           <td className="px-3 py-2.5">{idx + 1}</td>
@@ -393,54 +742,180 @@ export const BillingDocsView: React.FC = () => {
         </section>
       )}
 
-      {/* PANEL 2: Quotation / Estimate */}
+      {/* PANEL 2: Quotation / Estimate (Editable + Add/Remove Rows + Convert to Tax Invoice) */}
       {docHubTab === 'quotation' && (
         <section className="flex flex-col gap-3">
-          {activeQuote ? (
-            <>
-              <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
-                <div>
-                  <span className="px-2 py-0.5 rounded-sm bg-light-secondary text-light-on-secondary text-[10px] font-semibold">
-                    QUOTATION / ESTIMATE
-                  </span>
-                  <p className="font-body text-title-md mt-1">{activeQuote.customerName}</p>
-                  <p className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {activeQuote.quoteNo} · Valid Till {activeQuote.validTill}
-                  </p>
-                </div>
+          <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-sm bg-light-secondary text-light-on-secondary text-[10px] font-semibold">
+                  QUOTATION / ESTIMATE
+                </span>
+                {workspace.quotations.length > 0 && (
+                  <select
+                    value={quoteDraft?.id ?? ''}
+                    onChange={(e) => setSelectedQuoteId(e.target.value)}
+                    className="px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]"
+                  >
+                    {workspace.quotations.map((q) => (
+                      <option key={q.id} value={q.id}>
+                        {q.quoteNo} ({q.customerName})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => convertQuotationToInvoice(activeQuote.id)}
-                  className="px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-sm shrink-0"
+                  onClick={createNewQuotationDraft}
+                  className="px-2.5 py-1.5 rounded-md border border-light-outline-variant text-label-sm"
                 >
-                  Convert Bill
+                  + New Quote
                 </button>
+                {quoteDraft && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleSaveQuoteDraft}
+                      className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-medium"
+                    >
+                      Save Quote
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const saved = saveQuotation(recalcQuote(quoteDraft));
+                        convertQuotationToInvoice(saved.id);
+                      }}
+                      className="px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-sm font-medium"
+                    >
+                      Convert to Invoice
+                    </button>
+                  </>
+                )}
               </div>
+            </div>
 
+            {quoteDraft && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[11px] text-light-on-surface-variant">Quote No</span>
+                  <input
+                    type="text"
+                    value={quoteDraft.quoteNo}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, quoteNo: e.target.value })}
+                    className="px-2.5 py-1.5 rounded-sm border border-light-outline-variant bg-transparent font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[11px] text-light-on-surface-variant">Customer / Party</span>
+                  <input
+                    type="text"
+                    list="docs-party-suggestions"
+                    value={quoteDraft.customerName}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, customerName: e.target.value })}
+                    className="px-2.5 py-1.5 rounded-sm border border-light-outline-variant bg-transparent text-body-sm"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[11px] text-light-on-surface-variant">Valid Till</span>
+                  <input
+                    type="text"
+                    value={quoteDraft.validTill}
+                    onChange={(e) => setQuoteDraft({ ...quoteDraft, validTill: e.target.value })}
+                    className="px-2.5 py-1.5 rounded-sm border border-light-outline-variant bg-transparent text-body-sm"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          {quoteDraft ? (
+            <>
               <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
                 <table className="w-full text-left border-collapse text-body-sm tabular-nums">
                   <thead className="bg-light-primary text-light-on-primary">
                     <tr>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">#</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Product / Item</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Pack</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Qty</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Rate</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Disc%</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Est. Total</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm">#</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm min-w-[165px]">Product / Item (Auto/Manual)</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm">Pack</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm text-right">Qty</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm text-right">Rate</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm text-right">Disc%</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm text-right">Est. Total</th>
+                      <th className="px-2 py-2"></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                    {activeQuote.items.map((item, idx) => (
+                    {quoteDraft.items.map((item, idx) => (
                       <tr key={item.id}>
-                        <td className="px-3 py-2.5">{idx + 1}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap font-medium">{item.name}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-[11px]">{item.pack}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-right">{item.qty}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-right">{formatINR(item.rate)}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-right">{item.discPercent}%</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-right font-semibold">
+                        <td className="px-2.5 py-2">{idx + 1}</td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="text"
+                            list="docs-med-suggestions"
+                            value={item.name}
+                            onChange={(e) => updateQuoteRow(item.id, { name: e.target.value })}
+                            placeholder="Type or select item..."
+                            className="w-full px-2 py-1 rounded border border-light-outline-variant/70 bg-transparent text-body-sm font-medium"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="text"
+                            value={item.pack}
+                            onChange={(e) => updateQuoteRow(item.id, { pack: e.target.value })}
+                            className="w-16 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-[11px]"
+                          />
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            value={item.qty}
+                            onChange={(e) => updateQuoteRow(item.id, { qty: Math.max(0, Number(e.target.value)) })}
+                            className="w-16 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
+                          />
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={item.rate}
+                            onChange={(e) => updateQuoteRow(item.id, { rate: Math.max(0, Number(e.target.value)) })}
+                            className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
+                          />
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.5"
+                            value={item.discPercent}
+                            onChange={(e) => updateQuoteRow(item.id, { discPercent: Math.max(0, Number(e.target.value)) })}
+                            className="w-14 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 whitespace-nowrap text-right font-semibold">
                           {formatINR(item.total)}
+                        </td>
+                        <td className="px-2 py-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuoteDraft((prev) =>
+                                prev ? recalcQuote({ ...prev, items: prev.items.filter((x) => x.id !== item.id) }) : prev
+                              )
+                            }
+                            aria-label="Delete quote row"
+                            className="text-light-error"
+                          >
+                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                              delete
+                            </span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -451,121 +926,259 @@ export const BillingDocsView: React.FC = () => {
                         Proforma Estimate (No Stock Deduction)
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        {activeQuote.items.reduce((s, i) => s + i.qty, 0)}
+                        {quoteDraft.items.reduce((s, i) => s + i.qty, 0)}
                       </td>
                       <td colSpan={2}></td>
                       <td className="px-3 py-2.5 text-right text-light-primary dark:text-dark-primary font-bold">
-                        {formatINR(activeQuote.totalAmount)}
+                        {formatINR(quoteDraft.totalAmount)}
                       </td>
+                      <td></td>
                     </tr>
                   </tfoot>
                 </table>
               </div>
+
+              <button
+                type="button"
+                onClick={addQuoteRow}
+                className="w-full py-2.5 px-4 rounded-lg border-2 border-dashed border-light-secondary text-light-primary dark:text-dark-primary text-label-md font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-light-secondary-container/30 transition-colors"
+              >
+                <span className="material-symbols-outlined text-title-md text-light-secondary" aria-hidden="true">
+                  add_circle
+                </span>
+                <span>+ Add Quotation Item Row</span>
+              </button>
             </>
           ) : (
-            <div className="p-6 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant text-center">
-              No quotations available in this workspace.
+            <div className="p-6 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant text-center flex flex-col items-center gap-3">
+              <p>No quotations created yet in this workspace.</p>
+              <button
+                type="button"
+                onClick={createNewQuotationDraft}
+                className="px-4 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+              >
+                + Create First Quotation
+              </button>
             </div>
           )}
         </section>
       )}
 
-      {/* PANEL 3: Delivery Challan */}
+      {/* PANEL 3: Delivery Challan (Editable + Add/Remove Rows + Linked Invoice Badge) */}
       {docHubTab === 'challan' && (
         <section className="flex flex-col gap-3">
-          {activeChallan ? (
-            <>
-              <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="px-2 py-0.5 rounded-sm bg-light-tertiary text-light-on-tertiary text-[10px] font-semibold">
-                      DELIVERY CHALLAN
-                    </span>
-                    <p className="font-mono text-mono-sm text-light-primary dark:text-dark-primary mt-1">
-                      {activeChallan.challanNo} · Goods Dispatch
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
+          <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded-sm bg-light-tertiary text-light-on-tertiary text-[10px] font-semibold">
+                  DELIVERY CHALLAN
+                </span>
+                {workspace.challans.length > 0 && (
+                  <select
+                    value={challanDraft?.id ?? ''}
+                    onChange={(e) => setSelectedChallanId(e.target.value)}
+                    className="px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]"
+                  >
+                    {workspace.challans.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.challanNo} ({c.receiverName})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {challanDraft?.sourceInvoiceNo && (
+                  <span className="px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container text-[10px] font-mono">
+                    From Invoice: {challanDraft.sourceInvoiceNo}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={createNewChallanDraft}
+                  className="px-2.5 py-1 rounded-md border border-light-outline-variant text-label-sm"
+                >
+                  + New Challan
+                </button>
+                {challanDraft && (
+                  <>
                     <button
                       type="button"
                       onClick={() =>
-                        setChallanStatus((s) => (s === 'In Transit' ? 'Delivered' : 'In Transit'))
+                        setChallanDraft({
+                          ...challanDraft,
+                          status: challanDraft.status === 'In Transit' ? 'Delivered' : 'In Transit',
+                        })
                       }
                       className={`px-2.5 py-1 rounded-full text-label-sm ${
-                        challanStatus === 'Delivered'
+                        challanDraft.status === 'Delivered'
                           ? 'bg-success-container text-on-success-container'
                           : 'bg-light-secondary-container text-light-on-secondary-container'
                       }`}
                     >
-                      {challanStatus}
+                      {challanDraft.status}
                     </button>
                     <button
                       type="button"
-                      onClick={handleSaveChallanDetails}
-                      className="px-2.5 py-1 rounded-md bg-light-primary text-light-on-primary text-label-sm"
+                      onClick={handleSaveChallanDraft}
+                      className="px-3 py-1 rounded-md bg-light-primary text-light-on-primary text-label-sm font-medium"
                     >
-                      Save
+                      Save Challan
                     </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      Transport / Vehicle
-                    </span>
-                    <input
-                      type="text"
-                      value={vehicleNo}
-                      onChange={(e) => setVehicleNo(e.target.value)}
-                      className="px-2.5 py-1.5 rounded-sm border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-[11px]"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-0.5">
-                    <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      Receiver Name
-                    </span>
-                    <input
-                      type="text"
-                      value={receiverName}
-                      onChange={(e) => setReceiverName(e.target.value)}
-                      className="px-2.5 py-1.5 rounded-sm border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-[11px]"
-                    />
-                  </label>
-                </div>
+                  </>
+                )}
               </div>
+            </div>
 
+            {challanDraft && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[11px] text-light-on-surface-variant">Challan No</span>
+                  <input
+                    type="text"
+                    value={challanDraft.challanNo}
+                    onChange={(e) => setChallanDraft({ ...challanDraft, challanNo: e.target.value })}
+                    className="px-2 py-1.5 rounded-sm border border-light-outline-variant bg-transparent font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[11px] text-light-on-surface-variant">Dispatch Date</span>
+                  <input
+                    type="text"
+                    value={challanDraft.date}
+                    onChange={(e) => setChallanDraft({ ...challanDraft, date: e.target.value })}
+                    className="px-2 py-1.5 rounded-sm border border-light-outline-variant bg-transparent text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[11px] text-light-on-surface-variant">Transport / Vehicle</span>
+                  <input
+                    type="text"
+                    value={challanDraft.vehicleNo}
+                    onChange={(e) => setChallanDraft({ ...challanDraft, vehicleNo: e.target.value })}
+                    className="px-2 py-1.5 rounded-sm border border-light-outline-variant bg-transparent font-mono text-[11px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[11px] text-light-on-surface-variant">Receiver Name</span>
+                  <input
+                    type="text"
+                    list="docs-party-suggestions"
+                    value={challanDraft.receiverName}
+                    onChange={(e) => setChallanDraft({ ...challanDraft, receiverName: e.target.value })}
+                    className="px-2 py-1.5 rounded-sm border border-light-outline-variant bg-transparent text-[11px]"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          {challanDraft ? (
+            <>
               <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
                 <table className="w-full text-left border-collapse text-body-sm tabular-nums">
                   <thead className="bg-light-primary text-light-on-primary">
                     <tr>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">#</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Item / Medicine</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Batch</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Pack</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Dispatch Qty</th>
-                      <th className="px-3 py-2.5 whitespace-nowrap text-label-sm">Status</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm">#</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm min-w-[165px]">Item / Medicine (Auto/Manual)</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm">Batch</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm">Pack</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm text-right">Dispatch Qty</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap text-label-sm">Status</th>
+                      <th className="px-2 py-2"></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                    {activeChallan.items.map((item, idx) => (
+                    {challanDraft.items.map((item, idx) => (
                       <tr key={item.id}>
-                        <td className="px-3 py-2.5">{idx + 1}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap font-medium">{item.name}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">{item.batchNo}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-[11px]">{item.pack}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-right font-semibold">{item.qty}</td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-[11px] text-light-primary dark:text-dark-primary">
-                          {challanStatus === 'Delivered' ? 'Delivered' : item.status}
+                        <td className="px-2.5 py-2">{idx + 1}</td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="text"
+                            list="docs-med-suggestions"
+                            value={item.name}
+                            onChange={(e) => updateChallanRow(item.id, { name: e.target.value })}
+                            placeholder="Type or select item..."
+                            className="w-full px-2 py-1 rounded border border-light-outline-variant/70 bg-transparent text-body-sm font-medium"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="text"
+                            list="docs-batch-suggestions"
+                            value={item.batchNo}
+                            onChange={(e) => updateChallanRow(item.id, { batchNo: e.target.value })}
+                            className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent font-mono text-[11px]"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="text"
+                            value={item.pack}
+                            onChange={(e) => updateChallanRow(item.id, { pack: e.target.value })}
+                            className="w-16 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-[11px]"
+                          />
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            value={item.qty}
+                            onChange={(e) => updateChallanRow(item.id, { qty: Math.max(0, Number(e.target.value)) })}
+                            className="w-16 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right font-semibold"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="text"
+                            value={challanDraft.status === 'Delivered' ? 'Delivered' : item.status}
+                            onChange={(e) => updateChallanRow(item.id, { status: e.target.value })}
+                            className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-[11px]"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setChallanDraft((prev) =>
+                                prev ? { ...prev, items: prev.items.filter((x) => x.id !== item.id) } : prev
+                              )
+                            }
+                            aria-label="Delete challan row"
+                            className="text-light-error"
+                          >
+                            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                              delete
+                            </span>
+                          </button>
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+
+              <button
+                type="button"
+                onClick={addChallanRow}
+                className="w-full py-2.5 px-4 rounded-lg border-2 border-dashed border-light-secondary text-light-primary dark:text-dark-primary text-label-md font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-light-secondary-container/30 transition-colors"
+              >
+                <span className="material-symbols-outlined text-title-md text-light-secondary" aria-hidden="true">
+                  add_circle
+                </span>
+                <span>+ Add Dispatch Item Row</span>
+              </button>
             </>
           ) : (
-            <div className="p-6 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant text-center">
-              No delivery challans created yet.
+            <div className="p-6 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant text-center flex flex-col items-center gap-3">
+              <p>No delivery challans created yet.</p>
+              <button
+                type="button"
+                onClick={createNewChallanDraft}
+                className="px-4 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+              >
+                + Create First Delivery Challan
+              </button>
             </div>
           )}
         </section>
@@ -580,7 +1193,7 @@ export const BillingDocsView: React.FC = () => {
                 CREDIT NOTE (SALES RETURN)
               </span>
               <p className="font-body text-title-md mt-1">
-                {creditNotes[0]?.partyName || 'LifeCare Medicals & Chemist'}
+                {creditNotes[0]?.partyName || workspace.customers[0]?.name || 'No Sales Returns Yet'}
               </p>
             </div>
             <button
@@ -638,7 +1251,7 @@ export const BillingDocsView: React.FC = () => {
                 DEBIT NOTE (PURCHASE RETURN)
               </span>
               <p className="font-body text-title-md mt-1">
-                {debitNotes[0]?.partyName || 'Cipla Healthcare Depot'}
+                {debitNotes[0]?.partyName || workspace.suppliers[0]?.name || 'No Purchase Returns Yet'}
               </p>
             </div>
             <button
@@ -701,8 +1314,13 @@ export const BillingDocsView: React.FC = () => {
                   {activeFirm.address}
                 </p>
                 <p className="font-mono text-[10px] text-light-primary dark:text-dark-primary">
-                  GSTIN: {activeFirm.gstin} · DL: {activeFirm.drugLicence}
+                  GSTIN: {activeFirm.gstin || 'URP'} · DL: {activeFirm.drugLicence || 'N/A'}
                 </p>
+                {(activeFirm.phone || activeFirm.email) && (
+                  <p className="text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {[activeFirm.phone, activeFirm.email].filter(Boolean).join(' · ')}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -766,10 +1384,11 @@ export const BillingDocsView: React.FC = () => {
         <form onSubmit={handleSaveReturnNote} className="flex flex-col gap-3">
           <label className="flex flex-col gap-1">
             <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Party Name
+              Party Name (Auto-Suggest or Manual)
             </span>
             <input
               type="text"
+              list="docs-party-suggestions"
               required
               value={noteForm.partyName}
               onChange={(e) => setNoteForm((f) => ({ ...f, partyName: e.target.value }))}
@@ -779,10 +1398,11 @@ export const BillingDocsView: React.FC = () => {
           <div className="grid grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1">
               <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Medicine Name
+                Medicine Name (Auto/Manual)
               </span>
               <input
                 type="text"
+                list="docs-med-suggestions"
                 required
                 value={noteForm.medicineName}
                 onChange={(e) => setNoteForm((f) => ({ ...f, medicineName: e.target.value }))}
@@ -795,6 +1415,7 @@ export const BillingDocsView: React.FC = () => {
               </span>
               <input
                 type="text"
+                list="docs-batch-suggestions"
                 required
                 value={noteForm.batchNo}
                 onChange={(e) => setNoteForm((f) => ({ ...f, batchNo: e.target.value }))}
@@ -861,6 +1482,68 @@ export const BillingDocsView: React.FC = () => {
               Post Note
             </button>
           </div>
+        </form>
+      </Modal>
+
+      {/* Generate Delivery Challan from Tax Invoice Modal */}
+      <Modal
+        open={genChallanOpen}
+        title="Generate Delivery Challan from Invoice"
+        onClose={() => setGenChallanOpen(false)}
+      >
+        <form onSubmit={handleConfirmGenChallan} className="flex flex-col gap-3">
+          <p className="text-body-sm text-light-on-surface-variant">
+            Copies all <strong>{activeInvoice?.items.length ?? 0}</strong> item(s) from{' '}
+            <strong className="font-mono">{activeInvoice?.invoiceNo}</strong> directly into a Delivery Challan.
+          </p>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Challan No</span>
+              <input
+                required
+                type="text"
+                value={genChallanForm.challanNo}
+                onChange={(e) => setGenChallanForm((f) => ({ ...f, challanNo: e.target.value }))}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent font-mono text-body-sm"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Dispatch Date</span>
+              <input
+                required
+                type="text"
+                value={genChallanForm.date}
+                onChange={(e) => setGenChallanForm((f) => ({ ...f, date: e.target.value }))}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent text-body-sm"
+              />
+            </label>
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Vehicle / Transport No *</span>
+            <input
+              required
+              type="text"
+              value={genChallanForm.vehicleNo}
+              onChange={(e) => setGenChallanForm((f) => ({ ...f, vehicleNo: e.target.value }))}
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent font-mono text-body-sm"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Receiver Name *</span>
+            <input
+              required
+              type="text"
+              value={genChallanForm.receiverName}
+              onChange={(e) => setGenChallanForm((f) => ({ ...f, receiverName: e.target.value }))}
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent text-body-sm"
+            />
+          </label>
+          <button
+            type="submit"
+            className="py-2.5 rounded-md bg-light-secondary text-light-on-secondary text-label-lg font-semibold"
+          >
+            Create Delivery Challan
+          </button>
         </form>
       </Modal>
     </LayoutShell>

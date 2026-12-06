@@ -20,6 +20,11 @@ import {
   Supplier,
 } from '../types';
 import { createInitialWorkspaces, DEFAULT_COLUMN_PROFILES, INITIAL_FIRMS } from '../data/seedData';
+import {
+  DEFAULT_FINANCIAL_YEARS,
+  getFinancialYearFromDate,
+  normalizeFyLabel,
+} from '../utils/dateFyUtils';
 
 const STORAGE_KEY = 'my_invoice_erp_state_v1';
 
@@ -68,11 +73,25 @@ interface AppContextValue {
   toggleQuickColumn: (target: FormMode | 'purchase', colId: string) => void;
   addCustomColumn: (target: ColumnTarget, label: string) => void;
   saveLetterPad: (data: LetterPadData) => void;
+  saveQuotation: (quote: QuotationRecord) => QuotationRecord;
+  saveChallan: (challan: DeliveryChallanRecord) => DeliveryChallanRecord;
   updateChallan: (challan: DeliveryChallanRecord) => void;
+  createChallanFromInvoice: (
+    invoice: SalesInvoiceRecord,
+    opts: { challanNo?: string; date: string; vehicleNo: string; receiverName: string }
+  ) => DeliveryChallanRecord;
   convertQuotationToInvoice: (quoteId: string) => void;
   addReturnNote: (note: Omit<ReturnNoteRecord, 'id'>) => void;
   updateQuickActionIds: (ids: string[]) => void;
+  activeFy: string;
+  availableFys: string[];
+  setActiveFy: (fy: string) => void;
+  addCustomFy: (rawFy: string) => string;
   resetDemoData: () => void;
+  lastSavedAt: string;
+  saveStateNow: () => void;
+  exportBackupPayload: () => PersistedState;
+  importBackupPayload: (payload: PersistedState) => boolean;
   toastMessage: string | null;
   showToast: (msg: string) => void;
 }
@@ -80,13 +99,56 @@ interface AppContextValue {
 export type DocHubTab = 'invoice' | 'quotation' | 'challan' | 'credit' | 'debit' | 'letterpad';
 export type StockFilter = 'all' | 'near-expiry' | 'low-stock' | 'expired';
 
-interface PersistedState {
+export interface PersistedState {
   firms: FirmProfile[];
   activeFirmId: string;
   workspaces: Record<string, FirmWorkspaceData>;
   darkMode: boolean;
   language: 'en' | 'hi';
   printThemeId: string;
+  activeFy?: string;
+  customFys?: string[];
+}
+
+function createEmptyWorkspace(firmName = 'Business Firm', drugLicence = ''): FirmWorkspaceData {
+  return {
+    medicines: [],
+    batches: [],
+    stockMovements: [],
+    customers: [],
+    suppliers: [],
+    salesInvoices: [],
+    purchaseEntries: [],
+    quotations: [],
+    challans: [],
+    returnNotes: [],
+    letterPad: {
+      toSubject: 'Official Correspondence',
+      body: `This letter is issued by ${firmName}${drugLicence ? ` (${drugLicence})` : ''}.`,
+      date: '05/12/2026',
+    },
+    ledgerEntries: [],
+    complianceRecords: [],
+    columnProfiles: structuredClone(DEFAULT_COLUMN_PROFILES),
+    monthlyChart: [
+      { month: 'Jul', salesLakhs: 0, purchaseLakhs: 0 },
+      { month: 'Aug', salesLakhs: 0, purchaseLakhs: 0 },
+      { month: 'Sep', salesLakhs: 0, purchaseLakhs: 0 },
+      { month: 'Oct', salesLakhs: 0, purchaseLakhs: 0 },
+      { month: 'Nov', salesLakhs: 0, purchaseLakhs: 0 },
+      { month: 'Dec', salesLakhs: 0, purchaseLakhs: 0 },
+    ],
+    quickActionIds: [
+      'new-sales',
+      'purchase',
+      'stock-batch',
+      'add-item',
+      'ledgers',
+      'docs-notes',
+      'inspector',
+      'reports',
+    ],
+  };
 }
 
 function loadInitialState(): PersistedState {
@@ -121,6 +183,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [darkMode, setDarkMode] = useState<boolean>(initial.darkMode);
   const [language, setLanguage] = useState<'en' | 'hi'>(initial.language);
   const [printThemeId, setPrintThemeId] = useState<string>(initial.printThemeId || 'classic-pharma');
+  const [activeFy, setActiveFyState] = useState<string>(
+    initial.activeFy ? normalizeFyLabel(initial.activeFy) : 'FY 2026-27'
+  );
+  const [customFys, setCustomFys] = useState<string[]>(initial.customFys || []);
 
   const [screen, setScreen] = useState<ScreenId>('dashboard');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
@@ -137,6 +203,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [scannedDraft, setScannedDraft] = useState<ScannedPurchaseDraft | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<string>(() =>
+    new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+  );
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -151,12 +220,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         darkMode,
         language,
         printThemeId,
+        activeFy,
+        customFys,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      setLastSavedAt(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
     } catch {
       // ignore quota error
     }
-  }, [firms, activeFirmId, workspaces, darkMode, language, printThemeId]);
+  }, [firms, activeFirmId, workspaces, darkMode, language, printThemeId, activeFy, customFys]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -171,14 +243,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const workspace = useMemo(
-    () => workspaces[activeFirm.id] || createInitialWorkspaces()['firm-apex'],
-    [workspaces, activeFirm.id]
+    () => workspaces[activeFirm.id] || createEmptyWorkspace(activeFirm.name, activeFirm.drugLicence),
+    [workspaces, activeFirm.id, activeFirm.name, activeFirm.drugLicence]
   );
+
+  const availableFys = useMemo(() => {
+    const set = new Set<string>(DEFAULT_FINANCIAL_YEARS);
+    firms.forEach((f) => {
+      if (f.fy) set.add(normalizeFyLabel(f.fy));
+    });
+    customFys.forEach((fy) => {
+      if (fy && fy !== 'ALL') set.add(normalizeFyLabel(fy));
+    });
+    workspace.salesInvoices.forEach((s) =>
+      set.add(s.fy ? normalizeFyLabel(s.fy) : getFinancialYearFromDate(s.date))
+    );
+    workspace.purchaseEntries.forEach((p) =>
+      set.add(p.fy ? normalizeFyLabel(p.fy) : getFinancialYearFromDate(p.date))
+    );
+    workspace.returnNotes.forEach((r) =>
+      set.add(r.fy ? normalizeFyLabel(r.fy) : getFinancialYearFromDate(r.date))
+    );
+    if (activeFy && activeFy !== 'ALL') {
+      set.add(normalizeFyLabel(activeFy));
+    }
+    return Array.from(set).sort();
+  }, [firms, customFys, workspace.salesInvoices, workspace.purchaseEntries, workspace.returnNotes, activeFy]);
+
+  const setActiveFy = (fy: string) => {
+    const normalized = fy === 'ALL' ? 'ALL' : normalizeFyLabel(fy);
+    setActiveFyState(normalized);
+    if (normalized !== 'ALL' && !DEFAULT_FINANCIAL_YEARS.includes(normalized)) {
+      setCustomFys((prev) => (prev.includes(normalized) ? prev : [...prev, normalized]));
+    }
+  };
+
+  const addCustomFy = (rawFy: string): string => {
+    const normalized = normalizeFyLabel(rawFy);
+    setCustomFys((prev) => (prev.includes(normalized) ? prev : [...prev, normalized]));
+    setActiveFyState(normalized);
+    showToast(`Switched Financial Year to ${normalized}`);
+    return normalized;
+  };
 
   const updateWorkspace = (updater: (prev: FirmWorkspaceData) => FirmWorkspaceData) => {
     setWorkspaces((prev) => ({
       ...prev,
-      [activeFirm.id]: updater(prev[activeFirm.id] || createInitialWorkspaces()['firm-apex']),
+      [activeFirm.id]: updater(
+        prev[activeFirm.id] || createEmptyWorkspace(activeFirm.name, activeFirm.drugLicence)
+      ),
     }));
   };
 
@@ -220,44 +333,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (prev[firm.id]) return prev;
       return {
         ...prev,
-        [firm.id]: {
-          medicines: [],
-          batches: [],
-          stockMovements: [],
-          customers: [],
-          suppliers: [],
-          salesInvoices: [],
-          purchaseEntries: [],
-          quotations: [],
-          challans: [],
-          returnNotes: [],
-          letterPad: {
-            toSubject: 'Official Correspondence',
-            body: `This letter is issued by ${firm.name} (${firm.drugLicence}).`,
-            date: '05/12/2026',
-          },
-          ledgerEntries: [],
-          complianceRecords: [],
-          columnProfiles: structuredClone(DEFAULT_COLUMN_PROFILES),
-          monthlyChart: [
-            { month: 'Jul', salesLakhs: 0, purchaseLakhs: 0 },
-            { month: 'Aug', salesLakhs: 0, purchaseLakhs: 0 },
-            { month: 'Sep', salesLakhs: 0, purchaseLakhs: 0 },
-            { month: 'Oct', salesLakhs: 0, purchaseLakhs: 0 },
-            { month: 'Nov', salesLakhs: 0, purchaseLakhs: 0 },
-            { month: 'Dec', salesLakhs: 0, purchaseLakhs: 0 },
-          ],
-          quickActionIds: [
-            'new-sales',
-            'purchase',
-            'stock-batch',
-            'add-item',
-            'ledgers',
-            'docs-notes',
-            'inspector',
-            'reports',
-          ],
-        },
+        [firm.id]: createEmptyWorkspace(firm.name, firm.drugLicence),
       };
     });
     showToast(`Saved profile for ${firm.name}`);
@@ -268,7 +344,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const t = (en: string, hi: string) => (language === 'hi' ? hi : en);
 
   const saveSalesInvoice = (inv: Omit<SalesInvoiceRecord, 'id'>): SalesInvoiceRecord => {
-    const newInv: SalesInvoiceRecord = { ...inv, id: `inv-${Date.now()}` };
+    const resolvedFy = inv.fy ? normalizeFyLabel(inv.fy) : getFinancialYearFromDate(inv.date);
+    const newInv: SalesInvoiceRecord = { ...inv, fy: resolvedFy, id: `inv-${Date.now()}` };
     updateWorkspace((prev) => {
       const updatedBatches = [...prev.batches];
       const newMovements = [...prev.stockMovements];
@@ -276,9 +353,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       for (const item of newInv.items) {
         const totalOut = item.qty + item.freeQty;
-        const bIdx = updatedBatches.findIndex(
-          (b) => b.batchNo === item.batchNo || b.medicineId === item.medicineId
+        let bIdx = updatedBatches.findIndex(
+          (b) =>
+            b.medicineId === item.medicineId &&
+            b.batchNo.toLowerCase() === item.batchNo.toLowerCase()
         );
+        if (bIdx < 0) {
+          bIdx = updatedBatches.findIndex(
+            (b) =>
+              b.batchNo.toLowerCase() === item.batchNo.toLowerCase() ||
+              b.medicineId === item.medicineId
+          );
+        }
         if (bIdx >= 0) {
           const b = updatedBatches[bIdx];
           updatedBatches[bIdx] = {
@@ -309,6 +395,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             qty: item.qty,
             schedule: item.schedule,
             recordType: 'sales',
+            fy: resolvedFy,
           });
         }
       }
@@ -331,6 +418,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           amount: newInv.grandTotal,
           drCr: 'Dr',
           balanceAfter: nextBal,
+          fy: resolvedFy,
         });
       }
 
@@ -350,20 +438,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const savePurchaseEntry = (pur: Omit<PurchaseEntryRecord, 'id'>): PurchaseEntryRecord => {
-    const newPur: PurchaseEntryRecord = { ...pur, id: `pur-${Date.now()}` };
+    const resolvedFy = pur.fy ? normalizeFyLabel(pur.fy) : getFinancialYearFromDate(pur.date);
+    const newPur: PurchaseEntryRecord = { ...pur, fy: resolvedFy, id: `pur-${Date.now()}` };
     updateWorkspace((prev) => {
+      const updatedMedicines = [...prev.medicines];
       const updatedBatches = [...prev.batches];
       const newMovements = [...prev.stockMovements];
+      const newCompliance = [...prev.complianceRecords];
 
       for (const item of newPur.items) {
         const totalIn = item.qty + item.freeQty;
+
+        // 1. Sync Medicine / Product Master (update existing or auto-create new item)
+        let medIdx = updatedMedicines.findIndex(
+          (m) =>
+            m.id === item.medicineId ||
+            m.name.toLowerCase() === item.medicineName.toLowerCase()
+        );
+        let resolvedMed: MedicineItem;
+        if (medIdx >= 0) {
+          const existingMed = updatedMedicines[medIdx];
+          resolvedMed = {
+            ...existingMed,
+            mrp: item.mrp || existingMed.mrp,
+            purRate: item.purRate || existingMed.purRate,
+            hsn: item.hsn || existingMed.hsn,
+            gstPercent: item.gstPercent ?? existingMed.gstPercent,
+            manufacturer: item.mfg || existingMed.manufacturer,
+            pack: item.pack || existingMed.pack,
+          };
+          updatedMedicines[medIdx] = resolvedMed;
+        } else {
+          const newMedId = item.medicineId && !item.medicineId.startsWith('med-scan-')
+            ? item.medicineId
+            : `med-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          resolvedMed = {
+            id: newMedId,
+            name: item.medicineName,
+            genericSalt: item.medicineName,
+            code: `PRD${(updatedMedicines.length + 101).toString()}`,
+            pack: item.pack || '1x10',
+            manufacturer: item.mfg || 'Pharma Mfg',
+            category: newPur.formMode === 'surgical' ? 'Surgical Supply' : newPur.formMode === 'general' ? 'General Trade' : 'Pharmaceuticals',
+            hsn: item.hsn || '30049099',
+            gstPercent: item.gstPercent ?? 12,
+            oldMrp: item.mrp || 0,
+            mrp: item.mrp || Math.round(item.purRate * 1.35 * 100) / 100,
+            purRate: item.purRate,
+            saleRate: Math.round(item.purRate * 1.15 * 100) / 100,
+            schedule: 'OTC',
+            barcode: '',
+            minStock: 20,
+            reorderLevel: 50,
+            rxRequired: false,
+            active: true,
+            formType: newPur.formMode,
+          };
+          updatedMedicines.unshift(resolvedMed);
+        }
+
+        // 2. Sync Batch-Wise Stock
         const bIdx = updatedBatches.findIndex(
-          (b) => b.batchNo.toLowerCase() === item.batchNo.toLowerCase() && b.medicineName.toLowerCase() === item.medicineName.toLowerCase()
+          (b) =>
+            b.batchNo.toLowerCase() === item.batchNo.toLowerCase() &&
+            (b.medicineId === resolvedMed.id ||
+              b.medicineName.toLowerCase() === item.medicineName.toLowerCase())
         );
         if (bIdx >= 0) {
           const existing = updatedBatches[bIdx];
           updatedBatches[bIdx] = {
             ...existing,
+            medicineId: resolvedMed.id,
             openPur: existing.openPur + totalIn,
             avail: existing.avail + totalIn,
             mrp: item.mrp || existing.mrp,
@@ -372,21 +517,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else {
           updatedBatches.unshift({
             id: `bat-${Date.now()}-${item.id}`,
-            medicineId: item.medicineId || `med-${Date.now()}`,
-            medicineName: item.medicineName,
-            manufacturer: item.mfg || 'Pharma Mfg',
+            medicineId: resolvedMed.id,
+            medicineName: resolvedMed.name,
+            manufacturer: item.mfg || resolvedMed.manufacturer || 'Pharma Mfg',
             batchNo: item.batchNo || 'NEW01',
             expiry: item.expiry || '12/2028',
             openPur: totalIn,
             soldFree: 0,
             returnsAdj: 0,
             avail: totalIn,
-            mrp: item.mrp,
+            mrp: item.mrp || resolvedMed.mrp,
             ptr: item.purRate,
             fefoRank: 1,
           });
         }
 
+        // 3. Log Stock Movement
         newMovements.unshift({
           id: `mov-${Date.now()}-${item.id}`,
           title: `Purchase ${newPur.purchaseNo}`,
@@ -395,8 +541,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           detail: `${item.medicineName} (${item.batchNo}) · Just now`,
           timestamp: 'Just now',
         });
+
+        // 4. Sync Drug Schedule Compliance Register for H1 / H / X Purchases
+        if (
+          resolvedMed.schedule === 'H1' ||
+          resolvedMed.schedule === 'H' ||
+          resolvedMed.schedule === 'X'
+        ) {
+          newCompliance.unshift({
+            id: `comp-pur-${Date.now()}-${item.id}`,
+            date: newPur.date.slice(0, 8),
+            invoiceNo: newPur.supplierInvNo || newPur.purchaseNo,
+            medicineName: resolvedMed.name,
+            batchNo: item.batchNo || 'NEW01',
+            buyerName: `Purchase · ${newPur.supplierName}`,
+            prescriber: newPur.supplierDl || 'Supplier DL on file',
+            qty: totalIn,
+            schedule: resolvedMed.schedule,
+            recordType: 'purchase',
+            fy: resolvedFy,
+          });
+        }
       }
 
+      // 5. Sync Supplier Balance & Ledger
       const sup = prev.suppliers.find((s) => s.id === newPur.supplierId);
       const nextSupBal = (sup?.currentBalance ?? 0) + newPur.netTotal;
       const updatedSuppliers = prev.suppliers.map((s) =>
@@ -414,20 +582,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           amount: newPur.netTotal,
           drCr: 'Cr' as const,
           balanceAfter: nextSupBal,
+          fy: resolvedFy,
         },
         ...prev.ledgerEntries,
       ];
 
       return {
         ...prev,
+        medicines: updatedMedicines,
         purchaseEntries: [newPur, ...prev.purchaseEntries],
         batches: updatedBatches,
-        stockMovements: newMovements.slice(0, 20),
+        stockMovements: newMovements.slice(0, 30),
         suppliers: updatedSuppliers,
         ledgerEntries: newLedger,
+        complianceRecords: newCompliance,
       };
     });
-    showToast(`Posted ${newPur.purchaseNo} to Batch Stock & Supplier Ledger`);
+    showToast(`Posted ${newPur.purchaseNo} to Medicine Master, Stock & Supplier Ledger`);
     return newPur;
   };
 
@@ -611,11 +782,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('Letter Pad saved');
   };
 
+  const saveQuotation = (quote: QuotationRecord): QuotationRecord => {
+    const resolvedFy = quote.fy ? normalizeFyLabel(quote.fy) : activeFy === 'ALL' ? 'FY 2026-27' : activeFy;
+    const saved: QuotationRecord = {
+      ...quote,
+      fy: resolvedFy,
+      id: quote.id || `qt-${Date.now()}`,
+    };
+    updateWorkspace((prev) => {
+      const exists = prev.quotations.some((q) => q.id === saved.id);
+      return {
+        ...prev,
+        quotations: exists
+          ? prev.quotations.map((q) => (q.id === saved.id ? saved : q))
+          : [saved, ...prev.quotations],
+      };
+    });
+    showToast(`Saved quotation ${saved.quoteNo}`);
+    return saved;
+  };
+
+  const saveChallan = (challan: DeliveryChallanRecord): DeliveryChallanRecord => {
+    const resolvedFy = challan.fy ? normalizeFyLabel(challan.fy) : getFinancialYearFromDate(challan.date);
+    const saved: DeliveryChallanRecord = {
+      ...challan,
+      fy: resolvedFy,
+      id: challan.id || `dc-${Date.now()}`,
+    };
+    updateWorkspace((prev) => {
+      const exists = prev.challans.some((c) => c.id === saved.id);
+      return {
+        ...prev,
+        challans: exists
+          ? prev.challans.map((c) => (c.id === saved.id ? saved : c))
+          : [saved, ...prev.challans],
+      };
+    });
+    showToast(`Saved delivery challan ${saved.challanNo}`);
+    return saved;
+  };
+
   const updateChallan = (challan: DeliveryChallanRecord) => {
     updateWorkspace((prev) => ({
       ...prev,
       challans: prev.challans.map((c) => (c.id === challan.id ? challan : c)),
     }));
+  };
+
+  const createChallanFromInvoice = (
+    invoice: SalesInvoiceRecord,
+    opts: { challanNo?: string; date: string; vehicleNo: string; receiverName: string }
+  ): DeliveryChallanRecord => {
+    const nextNum = 88 + workspace.challans.length + 1;
+    const challanNo = opts.challanNo?.trim() || `DC-2026-${String(nextNum).padStart(3, '0')}`;
+    const created: DeliveryChallanRecord = {
+      id: `dc-${Date.now()}`,
+      challanNo,
+      date: opts.date || invoice.date,
+      vehicleNo: opts.vehicleNo.trim() || 'Pending Vehicle',
+      receiverName: opts.receiverName.trim() || invoice.customerName,
+      status: 'In Transit',
+      sourceInvoiceNo: invoice.invoiceNo,
+      fy: invoice.fy || getFinancialYearFromDate(opts.date || invoice.date),
+      items: invoice.items.map((item, idx) => ({
+        id: `dci-${Date.now()}-${idx}`,
+        name: item.medicineName,
+        batchNo: item.batchNo || 'STD',
+        pack: item.pack || '1x10',
+        qty: (Number(item.qty) || 0) + (Number(item.freeQty) || 0),
+        status: 'Packed',
+      })),
+    };
+    updateWorkspace((prev) => ({
+      ...prev,
+      challans: [created, ...prev.challans],
+    }));
+    setDocHubTab('challan');
+    setScreen('billing-docs');
+    showToast(`Generated ${created.challanNo} from ${invoice.invoiceNo}`);
+    return created;
   };
 
   const convertQuotationToInvoice = (quoteId: string) => {
@@ -669,7 +914,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addReturnNote = (note: Omit<ReturnNoteRecord, 'id'>) => {
-    const created: ReturnNoteRecord = { ...note, id: `rn-${Date.now()}` };
+    const resolvedFy = note.fy ? normalizeFyLabel(note.fy) : getFinancialYearFromDate(note.date);
+    const created: ReturnNoteRecord = { ...note, fy: resolvedFy, id: `rn-${Date.now()}` };
     updateWorkspace((prev) => {
       const delta = created.type === 'credit' ? created.qty : -created.qty;
       const updatedBatches = prev.batches.map((b) =>
@@ -677,18 +923,145 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? { ...b, returnsAdj: b.returnsAdj + delta, avail: Math.max(0, b.avail + delta) }
           : b
       );
+
+      const newMovements = [
+        {
+          id: `mov-rn-${Date.now()}`,
+          title: `${created.type === 'credit' ? 'Sales Return' : 'Purchase Return'} ${created.noteNo}`,
+          deltaText: `${delta >= 0 ? '+' : ''}${delta} Strips`,
+          isPositive: delta >= 0,
+          detail: `${created.medicineName} (${created.batchNo}) · ${created.reason}`,
+          timestamp: 'Just now',
+        },
+        ...prev.stockMovements,
+      ].slice(0, 30);
+
+      let updatedCustomers = prev.customers;
+      let updatedSuppliers = prev.suppliers;
+      const newLedger = [...prev.ledgerEntries];
+
+      if (created.type === 'credit') {
+        const cust = prev.customers.find(
+          (c) =>
+            c.name.toLowerCase() === created.partyName.toLowerCase() ||
+            c.name.toLowerCase().includes(created.partyName.toLowerCase())
+        );
+        if (cust) {
+          const nextBal = Math.max(0, cust.currentBalance - created.amount);
+          updatedCustomers = prev.customers.map((c) =>
+            c.id === cust.id
+              ? { ...c, currentBalance: nextBal, status: nextBal > c.creditLimit ? 'Overdue' : 'Active' }
+              : c
+          );
+          newLedger.unshift({
+            id: `le-cn-${Date.now()}`,
+            partyId: cust.id,
+            partyType: 'customer',
+            date: created.date,
+            refNo: created.noteNo,
+            particulars: `Credit Note · ${created.reason}`,
+            amount: created.amount,
+            drCr: 'Cr',
+            balanceAfter: nextBal,
+          });
+        }
+      } else {
+        const sup = prev.suppliers.find(
+          (s) =>
+            s.name.toLowerCase() === created.partyName.toLowerCase() ||
+            s.name.toLowerCase().includes(created.partyName.toLowerCase())
+        );
+        if (sup) {
+          const nextBal = Math.max(0, sup.currentBalance - created.amount);
+          updatedSuppliers = prev.suppliers.map((s) =>
+            s.id === sup.id ? { ...s, currentBalance: nextBal } : s
+          );
+          newLedger.unshift({
+            id: `le-dn-${Date.now()}`,
+            partyId: sup.id,
+            partyType: 'supplier',
+            date: created.date,
+            refNo: created.noteNo,
+            particulars: `Debit Note · ${created.reason}`,
+            amount: created.amount,
+            drCr: 'Dr',
+            balanceAfter: nextBal,
+          });
+        }
+      }
+
       return {
         ...prev,
         returnNotes: [created, ...prev.returnNotes],
         batches: updatedBatches,
+        stockMovements: newMovements,
+        customers: updatedCustomers,
+        suppliers: updatedSuppliers,
+        ledgerEntries: newLedger,
       };
     });
-    showToast(`Created ${created.noteNo}`);
+    showToast(`Posted ${created.noteNo} · Stock & Ledger updated`);
   };
 
   const updateQuickActionIds = (ids: string[]) => {
     updateWorkspace((prev) => ({ ...prev, quickActionIds: ids }));
     showToast('Dashboard Quick Actions updated');
+  };
+
+  const saveStateNow = () => {
+    try {
+      const payload: PersistedState = {
+        firms,
+        activeFirmId,
+        workspaces,
+        darkMode,
+        language,
+        printThemeId,
+        activeFy,
+        customFys,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+      setLastSavedAt(now);
+      showToast(`All ${firms.length} firm workspaces saved locally (${now})`);
+    } catch {
+      showToast('Unable to write to local storage — export a JSON/Excel backup');
+    }
+  };
+
+  const exportBackupPayload = (): PersistedState => ({
+    firms,
+    activeFirmId,
+    workspaces,
+    darkMode,
+    language,
+    printThemeId,
+    activeFy,
+    customFys,
+  });
+
+  const importBackupPayload = (payload: PersistedState): boolean => {
+    if (!payload || !Array.isArray(payload.firms) || payload.firms.length === 0 || !payload.workspaces) {
+      showToast('Invalid backup file format');
+      return false;
+    }
+    setFirms(payload.firms);
+    const nextFirmId = payload.firms.some((f) => f.id === payload.activeFirmId)
+      ? payload.activeFirmId
+      : payload.firms[0].id;
+    setActiveFirmIdState(nextFirmId);
+    setWorkspaces(payload.workspaces);
+    if (typeof payload.darkMode === 'boolean') setDarkMode(payload.darkMode);
+    if (payload.language === 'en' || payload.language === 'hi') setLanguage(payload.language);
+    if (payload.printThemeId) setPrintThemeId(payload.printThemeId);
+    if (payload.activeFy) setActiveFyState(normalizeFyLabel(payload.activeFy));
+    if (Array.isArray(payload.customFys)) setCustomFys(payload.customFys);
+    const nextWs = payload.workspaces[nextFirmId];
+    setSelectedCustomerId(nextWs?.customers?.[0]?.id ?? '');
+    setSelectedSupplierId(nextWs?.suppliers?.[0]?.id ?? '');
+    setSelectedInvoiceId(nextWs?.salesInvoices?.[0]?.id ?? '');
+    showToast(`Restored backup with ${payload.firms.length} isolated firm(s)`);
+    return true;
   };
 
   const resetDemoData = () => {
@@ -697,6 +1070,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setFirms(INITIAL_FIRMS);
     setActiveFirmIdState(INITIAL_FIRMS[0].id);
     setWorkspaces(freshWorkspaces);
+    setActiveFyState('FY 2026-27');
+    setCustomFys([]);
     setSelectedCustomerId(freshWorkspaces[INITIAL_FIRMS[0].id].customers[0].id);
     setSelectedSupplierId(freshWorkspaces[INITIAL_FIRMS[0].id].suppliers[0].id);
     setSelectedInvoiceId(freshWorkspaces[INITIAL_FIRMS[0].id].salesInvoices[0].id);
@@ -747,11 +1122,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleQuickColumn,
         addCustomColumn,
         saveLetterPad,
+        saveQuotation,
+        saveChallan,
         updateChallan,
+        createChallanFromInvoice,
         convertQuotationToInvoice,
         addReturnNote,
         updateQuickActionIds,
+        activeFy,
+        availableFys,
+        setActiveFy,
+        addCustomFy,
         resetDemoData,
+        lastSavedAt,
+        saveStateNow,
+        exportBackupPayload,
+        importBackupPayload,
         toastMessage,
         showToast,
       }}

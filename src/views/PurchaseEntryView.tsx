@@ -1,12 +1,64 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { FormMode, PurchaseLineItem } from '../types';
 import { formatINR } from '../utils/formatters';
+import { getFinancialYearFromDate } from '../utils/dateFyUtils';
+
+const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResultLike;
+  };
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onend: (() => void) | null;
+  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+}
 
 export const PurchaseEntryView: React.FC = () => {
   const {
+    activeFirm,
+    activeFy,
+    availableFys,
     workspace,
     navigate,
     selectedSupplierId,
@@ -14,6 +66,7 @@ export const PurchaseEntryView: React.FC = () => {
     setScannedDraft,
     savePurchaseEntry,
     toggleQuickColumn,
+    language,
     showToast,
   } = useApp();
 
@@ -22,19 +75,135 @@ export const PurchaseEntryView: React.FC = () => {
     selectedSupplierId || workspace.suppliers[0]?.id || ''
   );
   const [purchaseNo] = useState<string>(`PUR-${2092 + workspace.purchaseEntries.length}`);
-  const [supplierInvNo, setSupplierInvNo] = useState<string>('CPL/MH/88412');
+  const [supplierInvNo, setSupplierInvNo] = useState<string>(
+    workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`
+  );
   const [purchaseDate, setPurchaseDate] = useState<string>('05/12/2026');
+  const [entryFy, setEntryFy] = useState<string>(activeFy === 'ALL' ? getFinancialYearFromDate('05/12/2026') : activeFy);
   const [showPurColBar, setShowPurColBar] = useState<boolean>(false);
   const [supPickerOpen, setSupPickerOpen] = useState<boolean>(false);
   const [barcodeModalOpen, setBarcodeModalOpen] = useState<boolean>(false);
   const [barcodeInput, setBarcodeInput] = useState<string>('');
+
+  // Live Voice Capture State
   const [voiceModalOpen, setVoiceModalOpen] = useState<boolean>(false);
-  const [voiceCommand, setVoiceCommand] = useState<string>('Add Azithral 500mg 100 strips batch AZ9910');
+  const [voiceCommand, setVoiceCommand] = useState<string>('');
+  const [interimTranscript, setInterimTranscript] = useState<string>('');
+  const [isListening, setIsListening] = useState<boolean>(false);
+  const [voiceLang, setVoiceLang] = useState<'en-IN' | 'hi-IN'>(language === 'hi' ? 'hi-IN' : 'en-IN');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
 
   const [items, setItems] = useState<PurchaseLineItem[]>(() => {
     const seed = workspace.purchaseEntries[0];
     return seed ? structuredClone(seed.items) : [];
   });
+
+  const stopVoiceListening = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {
+        // ignore already stopped
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+    setInterimTranscript('');
+  };
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
+
+  const startVoiceListening = (langOverride?: 'en-IN' | 'hi-IN') => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setVoiceError('Live browser voice recognition is not available on this device. Type your phrase below to parse.');
+      return;
+    }
+
+    stopVoiceListening();
+    setVoiceError(null);
+    setInterimTranscript('');
+
+    try {
+      const recognition = new Ctor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = langOverride || voiceLang;
+
+      recognition.onstart = () => {
+        setIsListening(true);
+      };
+
+      recognition.onresult = (event: SpeechRecognitionEventLike) => {
+        let finalText = '';
+        let interimText = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const text = res[0]?.transcript || '';
+          if (res.isFinal) {
+            finalText += text + ' ';
+          } else {
+            interimText += text;
+          }
+        }
+        if (finalText.trim()) {
+          setVoiceCommand((prev) => `${prev ? `${prev.trim()} ` : ''}${finalText.trim()}`);
+        }
+        setInterimTranscript(interimText);
+      };
+
+      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setVoiceError('Microphone permission denied. Please allow microphone access or type your entry below.');
+        } else if (event.error === 'no-speech') {
+          setVoiceError('No speech detected — tap the microphone again and speak clearly.');
+        } else if (event.error !== 'aborted') {
+          setVoiceError(`Voice capture error (${event.error}). You can retry or type below.`);
+        }
+        setIsListening(false);
+        setInterimTranscript('');
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        setInterimTranscript('');
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      setVoiceError('Unable to start microphone capture. Please type your phrase below.');
+      setIsListening(false);
+    }
+  };
+
+  const openVoiceEntry = () => {
+    setVoiceModalOpen(true);
+    setVoiceError(null);
+    if (speechSupported) {
+      startVoiceListening(voiceLang);
+    }
+  };
+
+  const closeVoiceEntry = () => {
+    stopVoiceListening();
+    setVoiceModalOpen(false);
+  };
 
   // Load AI scanned draft if arriving from AI Document Scanner
   useEffect(() => {
@@ -97,27 +266,72 @@ export const PurchaseEntryView: React.FC = () => {
   }, [items]);
 
   const addPurchaseRow = (medId?: string) => {
-    const med =
-      workspace.medicines.find((m) => m.id === medId) || workspace.medicines[0];
-    if (!med) return;
+    const med = medId ? workspace.medicines.find((m) => m.id === medId) : undefined;
+    if (med) {
+      setItems((prev) => [
+        ...prev,
+        {
+          id: `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          medicineId: med.id,
+          medicineName: med.name,
+          mfg: med.manufacturer,
+          pack: med.pack,
+          batchNo: `B${Math.floor(1000 + Math.random() * 8999)}`,
+          expiry: '08/2028',
+          hsn: med.hsn,
+          mrp: med.mrp,
+          purRate: med.purRate,
+          qty: 50,
+          freeQty: 0,
+          gstPercent: med.gstPercent,
+        },
+      ]);
+      return;
+    }
+    // Add a clean manual/hybrid editable row (auto-suggests from Medicine Master OR allows manual entry)
     setItems((prev) => [
       ...prev,
       {
-        id: `pli-${Date.now()}`,
-        medicineId: med.id,
-        medicineName: med.name,
-        mfg: med.manufacturer,
-        pack: med.pack,
+        id: `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        medicineId: `med-manual-${Date.now()}`,
+        medicineName: '',
+        mfg: '',
+        pack: '1x10',
         batchNo: `B${Math.floor(1000 + Math.random() * 8999)}`,
-        expiry: '08/2028',
-        hsn: med.hsn,
-        mrp: med.mrp,
-        purRate: med.purRate,
-        qty: 50,
-        freeQty: 5,
-        gstPercent: med.gstPercent,
+        expiry: '12/2028',
+        hsn: '30049099',
+        mrp: 0,
+        purRate: 0,
+        qty: 1,
+        freeQty: 0,
+        gstPercent: formMode === 'pharma' ? 5 : 12,
       },
     ]);
+  };
+
+  const handleMedicineNameChange = (rowId: string, rawName: string) => {
+    const matched = workspace.medicines.find(
+      (m) => m.name.toLowerCase() === rawName.trim().toLowerCase()
+    );
+    setItems((prev) =>
+      prev.map((x) => {
+        if (x.id !== rowId) return x;
+        if (matched) {
+          return {
+            ...x,
+            medicineId: matched.id,
+            medicineName: matched.name,
+            mfg: matched.manufacturer,
+            pack: matched.pack,
+            hsn: matched.hsn,
+            mrp: matched.mrp,
+            purRate: matched.purRate,
+            gstPercent: matched.gstPercent,
+          };
+        }
+        return { ...x, medicineName: rawName };
+      })
+    );
   };
 
   const handleBarcodeLookup = (e: React.FormEvent) => {
@@ -137,35 +351,71 @@ export const PurchaseEntryView: React.FC = () => {
 
   const handleVoiceParse = (e: React.FormEvent) => {
     e.preventDefault();
-    const text = voiceCommand.toLowerCase();
-    const med =
-      workspace.medicines.find((m) => text.includes(m.name.toLowerCase().split(' ')[0])) ||
-      workspace.medicines[0];
-    const qtyMatch = voiceCommand.match(/(\d+)\s*(strips|qty|boxes|tabs)?/i);
-    const qty = qtyMatch ? parseInt(qtyMatch[1], 10) : 50;
-    const batchMatch = voiceCommand.match(/batch\s+([A-Z0-9]+)/i);
-    if (med) {
-      setItems((prev) => [
-        ...prev,
-        {
-          id: `vli-${Date.now()}`,
-          medicineId: med.id,
-          medicineName: med.name,
-          mfg: med.manufacturer,
-          pack: med.pack,
-          batchNo: batchMatch ? batchMatch[1].toUpperCase() : 'V9901',
-          expiry: '10/2028',
-          hsn: med.hsn,
-          mrp: med.mrp,
-          purRate: med.purRate,
-          qty,
-          freeQty: 0,
-          gstPercent: med.gstPercent,
-        },
-      ]);
-      setVoiceModalOpen(false);
-      showToast(`Voice entry added ${qty} × ${med.name}`);
+    stopVoiceListening();
+    const combined = `${voiceCommand} ${interimTranscript}`.trim();
+    if (!combined) {
+      showToast('Speak or type a medicine phrase first');
+      return;
     }
+
+    const lower = combined.toLowerCase();
+    const matchedMed = workspace.medicines.find((m) => {
+      const firstWord = m.name.toLowerCase().split(' ')[0];
+      return firstWord.length >= 3 && lower.includes(firstWord);
+    });
+
+    const batchMatch = combined.match(/batch\s*(?:no\.?|number)?\s*[:#-]?\s*([A-Z0-9-]+)/i);
+    const freeMatch = combined.match(/(?:free\s+(\d+)|(\d+)\s+free)/i);
+    const rateMatch = combined.match(/(?:rate|ptr|at|rs\.?|₹)\s*[:#-]?\s*(\d+(?:\.\d{1,2})?)/i);
+    const mrpMatch = combined.match(/mrp\s*[:#-]?\s*(\d+(?:\.\d{1,2})?)/i);
+    const qtyExplicit = combined.match(/(?:qty|quantity)\s*[:#-]?\s*(\d+)|(\d+)\s*(?:strips?|boxes?|packs?|tabs?|units?|pcs?|bottles?)/i);
+    const fallbackNum = combined.replace(/batch\s+[A-Z0-9-]+/gi, '').match(/\b(\d{1,4})\b/);
+
+    const qty = Math.max(
+      1,
+      parseInt(qtyExplicit?.[1] || qtyExplicit?.[2] || fallbackNum?.[1] || '10', 10) || 10
+    );
+    const freeQty = parseInt(freeMatch?.[1] || freeMatch?.[2] || '0', 10) || 0;
+    const parsedRate = rateMatch ? parseFloat(rateMatch[1]) : undefined;
+    const parsedMrp = mrpMatch ? parseFloat(mrpMatch[1]) : undefined;
+    const batchNo = batchMatch ? batchMatch[1].toUpperCase() : `V${Math.floor(1000 + Math.random() * 8999)}`;
+
+    // Derive spoken item name if not matched in Medicine Master
+    const cleanedName = combined
+      .replace(/^(?:add|purchase|buy|enter)\s+/i, '')
+      .replace(/batch\s*(?:no\.?|number)?\s*[:#-]?\s*[A-Z0-9-]+/gi, '')
+      .replace(/(?:free\s+\d+|\d+\s+free)/gi, '')
+      .replace(/(?:rate|ptr|mrp|at)\s*[:#-]?\s*\d+(?:\.\d{1,2})?/gi, '')
+      .replace(/(?:qty|quantity)\s*[:#-]?\s*\d+/gi, '')
+      .replace(/\b\d+\s*(?:strips?|boxes?|packs?|tabs?|units?|pcs?|bottles?)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const itemName = matchedMed?.name || (cleanedName.length >= 2 ? cleanedName : 'Voice Entry Item');
+    const purRate = parsedRate ?? matchedMed?.purRate ?? 80;
+    const mrp = parsedMrp ?? matchedMed?.mrp ?? Math.round(purRate * 1.3 * 100) / 100;
+
+    setItems((prev) => [
+      ...prev,
+      {
+        id: `vli-${Date.now()}`,
+        medicineId: matchedMed?.id || `med-voice-${Date.now()}`,
+        medicineName: itemName,
+        mfg: matchedMed?.manufacturer || 'Pharma Mfg',
+        pack: matchedMed?.pack || '1x10',
+        batchNo,
+        expiry: '10/2028',
+        hsn: matchedMed?.hsn || '30049099',
+        mrp,
+        purRate,
+        qty,
+        freeQty,
+        gstPercent: matchedMed?.gstPercent ?? 12,
+      },
+    ]);
+    setVoiceCommand('');
+    setVoiceModalOpen(false);
+    showToast(`Voice entry added ${qty}${freeQty > 0 ? `+${freeQty}` : ''} × ${itemName}`);
   };
 
   const handleSavePurchase = () => {
@@ -173,16 +423,24 @@ export const PurchaseEntryView: React.FC = () => {
       showToast('Add at least one purchase item');
       return;
     }
+    const cleanedItems = items.map((it, idx) => ({
+      ...it,
+      medicineName: it.medicineName.trim() || `Item ${idx + 1}`,
+      mfg: it.mfg.trim() || 'General Mfg',
+      pack: it.pack.trim() || '1x10',
+      batchNo: it.batchNo.trim() || `B${idx + 101}`,
+    }));
     savePurchaseEntry({
       purchaseNo,
       supplierInvNo,
       date: purchaseDate,
+      fy: entryFy || getFinancialYearFromDate(purchaseDate),
       formMode,
-      supplierId: supplier?.id || 'sup-cipla',
-      supplierName: supplier?.name || 'Cipla Healthcare Depot',
+      supplierId: supplier?.id || 'sup-general',
+      supplierName: supplier?.name || 'General Supplier',
       supplierGstin: supplier?.gstin || '',
       supplierDl: supplier?.drugLicence || '',
-      items,
+      items: cleanedItems,
       gstInput: summary.totalGst,
       netTotal: summary.netTotal,
     });
@@ -233,13 +491,17 @@ export const PurchaseEntryView: React.FC = () => {
         </button>
         <button
           type="button"
-          onClick={() => setVoiceModalOpen(true)}
-          className="p-2.5 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container"
+          onClick={openVoiceEntry}
+          className={`p-2.5 rounded-md border flex flex-col items-center gap-1 transition-colors ${
+            isListening
+              ? 'bg-light-error-container border-light-error text-light-on-error-container'
+              : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container'
+          }`}
         >
           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-            mic
+            {isListening ? 'graphic_eq' : 'mic'}
           </span>
-          <span className="text-label-sm">Voice Entry</span>
+          <span className="text-label-sm">{isListening ? 'Listening…' : 'Live Voice'}</span>
         </button>
         <button
           type="button"
@@ -303,7 +565,7 @@ export const PurchaseEntryView: React.FC = () => {
           </span>
         </button>
 
-        <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
           <label className="flex flex-col gap-1">
             <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
               Supplier Inv No
@@ -322,41 +584,77 @@ export const PurchaseEntryView: React.FC = () => {
             <input
               type="text"
               value={purchaseDate}
-              onChange={(e) => setPurchaseDate(e.target.value)}
+              onChange={(e) => {
+                setPurchaseDate(e.target.value);
+                setEntryFy(getFinancialYearFromDate(e.target.value));
+              }}
               className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-body text-body-sm"
             />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Financial Year
+            </span>
+            <select
+              value={entryFy}
+              onChange={(e) => setEntryFy(e.target.value)}
+              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-body text-body-sm"
+            >
+              {availableFys.map((fy) => (
+                <option key={fy} value={fy}>
+                  {fy}
+                </option>
+              ))}
+            </select>
           </label>
         </div>
       </section>
 
+      {/* Auto-suggest Datalist for Hybrid Auto-Select + Manual Medicine Typing */}
+      <datalist id="purchase-med-suggestions">
+        {workspace.medicines.map((m) => (
+          <option key={m.id} value={m.name}>
+            {m.manufacturer} · {m.pack} · GST {m.gstPercent}%
+          </option>
+        ))}
+      </datalist>
+
       {/* Purchase Items Table */}
       <section className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-body text-label-md">
-            {formMode === 'pharma' ? `Medicine Items (${items.length})` : `Product / Item List (${items.length})`}
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-body text-label-md">
+              {formMode === 'pharma' ? `Medicine Items (${items.length})` : `Product / Item List (${items.length})`}
+            </h2>
+            <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Pick from auto-suggestions or type any item &amp; edit Batch, HSN, MRP, Qty, Free &amp; GST%
+            </p>
+          </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => addPurchaseRow()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-light-primary text-light-on-primary text-label-sm"
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold shadow-sm hover:opacity-95"
             >
-              + Row
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                add_circle
+              </span>
+              <span>+ Add Row</span>
             </button>
             <button
               type="button"
               onClick={() => setShowPurColBar((s) => !s)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-body"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-body"
             >
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                 add_box
               </span>
-              <span>+ Add Column</span>
+              <span>+ Col</span>
             </button>
             <button
               type="button"
               onClick={() => navigate('column-manager')}
-              className="px-2.5 py-1 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary text-label-sm font-body"
+              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary text-label-sm font-body"
             >
               Customize
             </button>
@@ -389,20 +687,21 @@ export const PurchaseEntryView: React.FC = () => {
           <table className="w-full text-left border-collapse text-body-sm tabular-nums">
             <thead className="bg-light-primary text-light-on-primary">
               <tr>
-                <th className="px-2.5 py-2 whitespace-nowrap">
-                  {formMode === 'pharma' ? 'Medicine Name' : 'Product / Item Name'}
+                <th className="px-2.5 py-2 whitespace-nowrap min-w-[170px]">
+                  {formMode === 'pharma' ? 'Medicine Name (Auto/Manual)' : 'Product / Item Name'}
                 </th>
                 {isColVisible('batchExpiry') && (
                   <>
-                    <th className="px-2.5 py-2 whitespace-nowrap">Batch</th>
-                    <th className="px-2.5 py-2 whitespace-nowrap">Exp</th>
+                    <th className="px-2.5 py-2 whitespace-nowrap">Batch No</th>
+                    <th className="px-2.5 py-2 whitespace-nowrap">Expiry</th>
                   </>
                 )}
-                {isColVisible('hsn') && <th className="px-2.5 py-2 whitespace-nowrap">HSN</th>}
+                {isColVisible('hsn') && <th className="px-2.5 py-2 whitespace-nowrap">HSN Code</th>}
                 {isColVisible('serialNo') && <th className="px-2.5 py-2 whitespace-nowrap">Serial No</th>}
                 {isColVisible('mrp') && <th className="px-2.5 py-2 whitespace-nowrap text-right">MRP</th>}
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">Pur Rate</th>
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">Qty+Free</th>
+                <th className="px-2.5 py-2 whitespace-nowrap text-right">Qty</th>
+                <th className="px-2.5 py-2 whitespace-nowrap text-right">Free</th>
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">GST%</th>
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">Amount</th>
                 <th className="px-2 py-2"></th>
@@ -411,17 +710,46 @@ export const PurchaseEntryView: React.FC = () => {
             <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
               {items.map((it) => {
                 const lineAmt = it.qty * it.purRate * (1 + it.gstPercent / 100);
+                const hasCustomGst = !GST_RATE_OPTIONS.includes(it.gstPercent);
                 return (
                   <tr key={it.id}>
-                    <td className="px-2.5 py-2 whitespace-nowrap font-medium">
-                      {it.medicineName}
-                      <span className="block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        {it.mfg} · {it.pack}
-                      </span>
+                    <td className="px-2 py-2 min-w-[175px]">
+                      <input
+                        type="text"
+                        list="purchase-med-suggestions"
+                        value={it.medicineName}
+                        onChange={(e) => handleMedicineNameChange(it.id, e.target.value)}
+                        placeholder="Type or select medicine..."
+                        className="w-full px-2 py-1 rounded border border-light-outline-variant/80 bg-white/70 dark:bg-dark-surface font-medium text-body-sm"
+                      />
+                      <div className="flex items-center gap-1 mt-1">
+                        <input
+                          type="text"
+                          value={it.mfg}
+                          onChange={(e) =>
+                            setItems((prev) =>
+                              prev.map((x) => (x.id === it.id ? { ...x, mfg: e.target.value } : x))
+                            )
+                          }
+                          placeholder="Mfg"
+                          className="w-24 px-1.5 py-0.5 rounded border border-light-outline-variant/50 bg-transparent text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        />
+                        <input
+                          type="text"
+                          value={it.pack}
+                          onChange={(e) =>
+                            setItems((prev) =>
+                              prev.map((x) => (x.id === it.id ? { ...x, pack: e.target.value } : x))
+                            )
+                          }
+                          placeholder="Pack"
+                          className="w-16 px-1.5 py-0.5 rounded border border-light-outline-variant/50 bg-transparent text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                        />
+                      </div>
                     </td>
                     {isColVisible('batchExpiry') && (
                       <>
-                        <td className="px-2.5 py-2 font-mono text-mono-sm">
+                        <td className="px-2 py-2 font-mono text-mono-sm">
                           <input
                             type="text"
                             value={it.batchNo}
@@ -430,10 +758,11 @@ export const PurchaseEntryView: React.FC = () => {
                                 prev.map((x) => (x.id === it.id ? { ...x, batchNo: e.target.value } : x))
                               )
                             }
-                            className="w-20 px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-transparent font-mono text-mono-sm"
+                            placeholder="Batch"
+                            className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent font-mono text-mono-sm"
                           />
                         </td>
-                        <td className="px-2.5 py-2 whitespace-nowrap">
+                        <td className="px-2 py-2 whitespace-nowrap">
                           <input
                             type="text"
                             value={it.expiry}
@@ -442,14 +771,29 @@ export const PurchaseEntryView: React.FC = () => {
                                 prev.map((x) => (x.id === it.id ? { ...x, expiry: e.target.value } : x))
                               )
                             }
-                            className="w-16 px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-body-sm"
+                            placeholder="MM/YYYY"
+                            className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-body-sm"
                           />
                         </td>
                       </>
                     )}
-                    {isColVisible('hsn') && <td className="px-2.5 py-2 font-mono text-mono-sm">{it.hsn}</td>}
+                    {isColVisible('hsn') && (
+                      <td className="px-2 py-2 font-mono text-mono-sm">
+                        <input
+                          type="text"
+                          value={it.hsn}
+                          onChange={(e) =>
+                            setItems((prev) =>
+                              prev.map((x) => (x.id === it.id ? { ...x, hsn: e.target.value } : x))
+                            )
+                          }
+                          placeholder="HSN"
+                          className="w-24 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent font-mono text-mono-sm"
+                        />
+                      </td>
+                    )}
                     {isColVisible('serialNo') && (
-                      <td className="px-2.5 py-2">
+                      <td className="px-2 py-2">
                         <input
                           type="text"
                           value={it.serialNo || ''}
@@ -459,40 +803,86 @@ export const PurchaseEntryView: React.FC = () => {
                             )
                           }
                           placeholder="S/N"
-                          className="w-20 px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-mono-sm"
+                          className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-mono-sm"
                         />
                       </td>
                     )}
-                    {isColVisible('mrp') && <td className="px-2.5 py-2 text-right">{it.mrp.toFixed(2)}</td>}
-                    <td className="px-2.5 py-2 text-right">
+                    {isColVisible('mrp') && (
+                      <td className="px-2 py-2 text-right">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={it.mrp}
+                          onChange={(e) =>
+                            setItems((prev) =>
+                              prev.map((x) => (x.id === it.id ? { ...x, mrp: Math.max(0, Number(e.target.value)) } : x))
+                            )
+                          }
+                          className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
+                        />
+                      </td>
+                    )}
+                    <td className="px-2 py-2 text-right">
                       <input
                         type="number"
                         step="0.01"
+                        min={0}
                         value={it.purRate}
                         onChange={(e) =>
                           setItems((prev) =>
-                            prev.map((x) => (x.id === it.id ? { ...x, purRate: Number(e.target.value) } : x))
+                            prev.map((x) => (x.id === it.id ? { ...x, purRate: Math.max(0, Number(e.target.value)) } : x))
                           )
                         }
-                        className="w-16 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right"
+                        className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
                       />
                     </td>
-                    <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                    <td className="px-2 py-2 text-right whitespace-nowrap">
                       <input
                         type="number"
-                        min={1}
+                        min={0}
                         value={it.qty}
                         onChange={(e) =>
                           setItems((prev) =>
                             prev.map((x) => (x.id === it.id ? { ...x, qty: Math.max(0, Number(e.target.value)) } : x))
                           )
                         }
-                        className="w-14 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right"
+                        className="w-16 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right font-semibold"
                       />
-                      <span className="text-light-secondary"> + {it.freeQty}</span>
                     </td>
-                    <td className="px-2.5 py-2 text-right">{it.gstPercent}%</td>
-                    <td className="px-2.5 py-2 text-right font-semibold">
+                    <td className="px-2 py-2 text-right whitespace-nowrap">
+                      <input
+                        type="number"
+                        min={0}
+                        value={it.freeQty}
+                        onChange={(e) =>
+                          setItems((prev) =>
+                            prev.map((x) => (x.id === it.id ? { ...x, freeQty: Math.max(0, Number(e.target.value)) } : x))
+                          )
+                        }
+                        className="w-14 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right text-light-secondary dark:text-dark-secondary"
+                      />
+                    </td>
+                    <td className="px-2 py-2 text-right whitespace-nowrap">
+                      <select
+                        aria-label="GST Rate"
+                        value={it.gstPercent}
+                        onChange={(e) =>
+                          setItems((prev) =>
+                            prev.map((x) => (x.id === it.id ? { ...x, gstPercent: Number(e.target.value) } : x))
+                          )
+                        }
+                        className="w-16 px-1 py-1 rounded border border-light-outline-variant/80 bg-white dark:bg-dark-surface text-right text-body-sm font-medium"
+                      >
+                        {GST_RATE_OPTIONS.map((rate) => (
+                          <option key={rate} value={rate}>
+                            {rate}%
+                          </option>
+                        ))}
+                        {hasCustomGst && <option value={it.gstPercent}>{it.gstPercent}%</option>}
+                      </select>
+                    </td>
+                    <td className="px-2.5 py-2 text-right font-semibold whitespace-nowrap">
                       {lineAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-2 py-2">
@@ -510,9 +900,28 @@ export const PurchaseEntryView: React.FC = () => {
                   </tr>
                 );
               })}
+              {items.length === 0 && (
+                <tr>
+                  <td colSpan={12} className="px-4 py-6 text-center text-light-on-surface-variant">
+                    No purchase rows yet. Tap <strong>+ Add Row</strong> below to enter an item manually or pick from suggestions.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
+
+        {/* Prominent Full-Width Bottom + Add Row Button */}
+        <button
+          type="button"
+          onClick={() => addPurchaseRow()}
+          className="w-full py-2.5 px-4 rounded-lg border-2 border-dashed border-light-secondary dark:border-dark-secondary bg-light-secondary-container/30 dark:bg-dark-secondary-container/20 text-light-primary dark:text-dark-primary font-body text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/60 transition-colors"
+        >
+          <span className="material-symbols-outlined text-title-lg text-light-secondary dark:text-dark-secondary" aria-hidden="true">
+            add_circle
+          </span>
+          <span>+ Add Medicine / Item Row</span>
+        </button>
       </section>
 
       {/* Linked Database Sync Summary */}
@@ -574,21 +983,107 @@ export const PurchaseEntryView: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Voice Dictation Helper Modal */}
-      <Modal open={voiceModalOpen} title="Voice Dictation Quick Entry" onClose={() => setVoiceModalOpen(false)}>
+      {/* Live Voice Capture & Dictation Modal */}
+      <Modal open={voiceModalOpen} title="Live Voice Purchase Entry" onClose={closeVoiceEntry}>
         <form onSubmit={handleVoiceParse} className="flex flex-col gap-3">
-          <p className="text-body-sm text-light-on-surface-variant">
-            Dictate or type a quick medicine purchase phrase to auto-parse item, quantity, and batch.
-          </p>
-          <input
-            type="text"
-            value={voiceCommand}
-            onChange={(e) => setVoiceCommand(e.target.value)}
-            className="px-3 py-2 rounded-md border border-light-outline-variant text-body-md bg-white dark:bg-dark-surface"
-          />
-          <button type="submit" className="py-2.5 rounded-md bg-light-secondary text-light-on-secondary text-label-lg">
-            Parse &amp; Add to Bill
-          </button>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Speak medicine name, qty, batch, and rate.
+            </span>
+            <div className="inline-flex p-0.5 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0">
+              {(['en-IN', 'hi-IN'] as const).map((langOpt) => (
+                <button
+                  key={langOpt}
+                  type="button"
+                  onClick={() => {
+                    setVoiceLang(langOpt);
+                    if (isListening) startVoiceListening(langOpt);
+                  }}
+                  className={`px-2 py-0.5 rounded-sm text-[11px] ${
+                    voiceLang === langOpt
+                      ? 'bg-light-primary text-light-on-primary'
+                      : 'text-light-on-surface-variant'
+                  }`}
+                >
+                  {langOpt === 'en-IN' ? 'English' : 'हिन्दी'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                  isListening
+                    ? 'bg-light-error text-white animate-pulse'
+                    : 'bg-light-secondary-container text-light-on-secondary-container'
+                }`}
+              >
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  {isListening ? 'mic' : 'mic_none'}
+                </span>
+              </span>
+              <div className="min-w-0">
+                <p className="text-label-md font-semibold">
+                  {isListening ? 'Listening Live…' : speechSupported ? 'Microphone Ready' : 'Type Fallback Mode'}
+                </p>
+                <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                  {interimTranscript
+                    ? `"${interimTranscript}"`
+                    : isListening
+                    ? 'Say: "Azithral 500mg 100 strips batch AZ9910 rate 89"'
+                    : 'Tap Start Mic to capture live speech'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => (isListening ? stopVoiceListening() : startVoiceListening(voiceLang))}
+              className={`px-3.5 py-2 rounded-md text-label-md shrink-0 font-semibold ${
+                isListening
+                  ? 'bg-light-error text-white'
+                  : 'bg-light-primary text-light-on-primary'
+              }`}
+            >
+              {isListening ? 'Stop Mic' : 'Start Mic'}
+            </button>
+          </div>
+
+          {voiceError && (
+            <p className="text-body-sm text-light-error bg-light-error-container/50 px-3 py-2 rounded-md">
+              {voiceError}
+            </p>
+          )}
+
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Captured Transcript (Editable before adding)
+            </span>
+            <textarea
+              rows={2}
+              value={voiceCommand}
+              onChange={(e) => setVoiceCommand(e.target.value)}
+              placeholder='e.g. "Azithral 500mg 100 strips free 10 batch AZ9910 rate 89.40"'
+              className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-body-md bg-white dark:bg-dark-surface"
+            />
+          </label>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setVoiceCommand('')}
+              className="px-4 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-md"
+            >
+              Clear
+            </button>
+            <button
+              type="submit"
+              className="flex-1 py-2.5 rounded-md bg-light-secondary text-light-on-secondary text-label-lg"
+            >
+              Parse &amp; Add to Purchase Bill
+            </button>
+          </div>
         </form>
       </Modal>
     </LayoutShell>

@@ -2,7 +2,8 @@
   "name": "MY INVOICE",
   "description": "Pharmaceutical wholesale and retail billing, batch-wise inventory, ledger accounting, GST & drug schedule compliance ERP.",
   "requestFramePermissions": [
-    "camera"
+    "camera",
+    "microphone"
   ],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

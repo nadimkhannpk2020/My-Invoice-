@@ -1,6 +1,6 @@
 {
-  "appId": "com.myinvoice.app",
-  "appName": "MY INVOICE",
+  "appId": "com.myinvoice.hamiflab",
+  "appName": "My Invoice",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

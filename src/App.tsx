@@ -21,48 +21,55 @@ import { CustomerLedgerView } from './views/CustomerLedgerView';
 import { SupplierMasterView } from './views/SupplierMasterView';
 import { SupplierLedgerView } from './views/SupplierLedgerView';
 import { DrugComplianceView } from './views/DrugComplianceView';
+import { GSTReportView } from './views/GSTReportView';
 import { MoreReportsView } from './views/MoreReportsView';
 
 const ActiveScreenRouter: React.FC = () => {
-  const { screen } = useApp();
+  const { screen, activeFirmId } = useApp();
 
+  if (screen === 'business-selection') {
+    return <BusinessSelectionView />;
+  }
+
+  // Key every firm-scoped screen by activeFirmId so switching between the 3 firms
+  // always resets local form/draft state with zero cross-firm data leakage.
   switch (screen) {
-    case 'business-selection':
-      return <BusinessSelectionView />;
     case 'dashboard':
-      return <DashboardView />;
+      return <DashboardView key={activeFirmId} />;
     case 'sales-invoice':
-      return <SalesInvoiceView />;
+      return <SalesInvoiceView key={activeFirmId} />;
     case 'purchase-entry':
-      return <PurchaseEntryView />;
+      return <PurchaseEntryView key={activeFirmId} />;
     case 'ai-scanner':
-      return <AIScannerView />;
+      return <AIScannerView key={activeFirmId} />;
     case 'batch-stock':
-      return <BatchStockView />;
+      return <BatchStockView key={activeFirmId} />;
     case 'medicine-master':
-      return <MedicineMasterView />;
+      return <MedicineMasterView key={activeFirmId} />;
     case 'add-medicine':
-      return <AddMedicineView />;
+      return <AddMedicineView key={activeFirmId} />;
     case 'column-manager':
-      return <ColumnManagerView />;
+      return <ColumnManagerView key={activeFirmId} />;
     case 'billing-docs':
-      return <BillingDocsView />;
+      return <BillingDocsView key={activeFirmId} />;
     case 'invoice-print-preview':
-      return <InvoicePrintPreviewView />;
+      return <InvoicePrintPreviewView key={activeFirmId} />;
     case 'customer-master':
-      return <CustomerMasterView />;
+      return <CustomerMasterView key={activeFirmId} />;
     case 'customer-ledger':
-      return <CustomerLedgerView />;
+      return <CustomerLedgerView key={activeFirmId} />;
     case 'supplier-master':
-      return <SupplierMasterView />;
+      return <SupplierMasterView key={activeFirmId} />;
     case 'supplier-ledger':
-      return <SupplierLedgerView />;
+      return <SupplierLedgerView key={activeFirmId} />;
     case 'drug-compliance':
-      return <DrugComplianceView />;
+      return <DrugComplianceView key={activeFirmId} />;
+    case 'gst-report':
+      return <GSTReportView key={activeFirmId} />;
     case 'more-reports':
-      return <MoreReportsView />;
+      return <MoreReportsView key={activeFirmId} />;
     default:
-      return <DashboardView />;
+      return <DashboardView key={activeFirmId} />;
   }
 };
 

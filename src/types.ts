@@ -15,6 +15,7 @@ export type ScreenId =
   | 'supplier-master'
   | 'supplier-ledger'
   | 'drug-compliance'
+  | 'gst-report'
   | 'more-reports';
 
 export type FormMode = 'pharma' | 'surgical' | 'general';
@@ -54,6 +55,8 @@ export interface FirmProfile {
   bankAccount: string;
   address: string;
   jurisdiction: string;
+  phone?: string;
+  email?: string;
 }
 
 export interface MedicineItem {
@@ -176,6 +179,7 @@ export interface SalesInvoiceRecord {
   igstAmt: number;
   roundOff: number;
   grandTotal: number;
+  fy?: string;
 }
 
 export interface PurchaseLineItem {
@@ -208,6 +212,7 @@ export interface PurchaseEntryRecord {
   items: PurchaseLineItem[];
   gstInput: number;
   netTotal: number;
+  fy?: string;
 }
 
 export interface QuotationRecord {
@@ -225,6 +230,7 @@ export interface QuotationRecord {
     total: number;
   }>;
   totalAmount: number;
+  fy?: string;
 }
 
 export interface DeliveryChallanRecord {
@@ -234,6 +240,8 @@ export interface DeliveryChallanRecord {
   vehicleNo: string;
   receiverName: string;
   status: 'In Transit' | 'Delivered';
+  sourceInvoiceNo?: string;
+  fy?: string;
   items: Array<{
     id: string;
     name: string;
@@ -255,6 +263,7 @@ export interface ReturnNoteRecord {
   reason: string;
   amount: number;
   date: string;
+  fy?: string;
 }
 
 export interface LetterPadData {
@@ -273,6 +282,7 @@ export interface LedgerEntry {
   amount: number;
   drCr: 'Dr' | 'Cr';
   balanceAfter: number;
+  fy?: string;
 }
 
 export interface ComplianceRecord {
@@ -287,6 +297,7 @@ export interface ComplianceRecord {
   schedule: DrugSchedule;
   recordType: 'sales' | 'purchase' | 'inspector';
   notes?: string;
+  fy?: string;
 }
 
 export interface FirmWorkspaceData {
