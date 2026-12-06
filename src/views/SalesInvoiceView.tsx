@@ -1,0 +1,1002 @@
+import React, { useMemo, useState } from 'react';
+import { useApp } from '../context/AppContext';
+import { LayoutShell } from '../components/LayoutShell';
+import { Modal } from '../components/Modal';
+import { FormMode, InvoiceLineItem, PaymentMode, SupplyType, TaxMode } from '../types';
+import { formatINR, numberToIndianWords } from '../utils/formatters';
+
+export const SalesInvoiceView: React.FC = () => {
+  const {
+    activeFirm,
+    workspace,
+    navigate,
+    selectedCustomerId,
+    saveSalesInvoice,
+    toggleQuickColumn,
+    addCustomColumn,
+    showToast,
+  } = useApp();
+
+  const initialSeedInv = workspace.salesInvoices[0];
+
+  const [formMode, setFormMode] = useState<FormMode>('pharma');
+  const [invoiceNo, setInvoiceNo] = useState<string>(
+    `${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`
+  );
+  const [invoiceDate, setInvoiceDate] = useState<string>('05/12/2026');
+  const [supplyType, setSupplyType] = useState<SupplyType>('intra');
+  const [taxMode, setTaxMode] = useState<TaxMode>('excl');
+  const [customerId, setCustomerId] = useState<string>(
+    selectedCustomerId || workspace.customers[0]?.id || ''
+  );
+  const [prescriber, setPrescriber] = useState<string>('Dr. S. Nair');
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('Credit');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showQuickColBar, setShowQuickColBar] = useState<boolean>(false);
+  const [customerModalOpen, setCustomerModalOpen] = useState<boolean>(false);
+  const [newCustModalOpen, setNewCustModalOpen] = useState<boolean>(false);
+  const [customFieldName, setCustomFieldName] = useState<string>('');
+  const [showAddCustomCol, setShowAddCustomCol] = useState<boolean>(false);
+
+  const [items, setItems] = useState<InvoiceLineItem[]>(
+    initialSeedInv?.items ? structuredClone(initialSeedInv.items) : []
+  );
+
+  // New Party quick form state
+  const { addCustomer } = useApp();
+  const [newCustName, setNewCustName] = useState('');
+  const [newCustArea, setNewCustArea] = useState('');
+  const [newCustGstin, setNewCustGstin] = useState('');
+  const [newCustDl, setNewCustDl] = useState('');
+  const [newCustDisc, setNewCustDisc] = useState(0);
+
+  const selectedCustomer = useMemo(
+    () => workspace.customers.find((c) => c.id === customerId) || workspace.customers[0],
+    [workspace.customers, customerId]
+  );
+
+  const activeColumns = workspace.columnProfiles[formMode] || [];
+  const isColVisible = (colId: string) => {
+    const col = activeColumns.find((c) => c.id === colId);
+    return col ? col.visible : true;
+  };
+  const customColumns = activeColumns.filter((c) => c.isCustom && c.visible);
+
+  const matchingMedicines = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return workspace.medicines
+      .filter(
+        (m) =>
+          m.name.toLowerCase().includes(q) ||
+          m.genericSalt.toLowerCase().includes(q) ||
+          m.code.toLowerCase().includes(q) ||
+          m.barcode.includes(q)
+      )
+      .slice(0, 6);
+  }, [searchQuery, workspace.medicines]);
+
+  const getAvailForBatch = (medicineId: string, batchNo?: string) => {
+    const matching = workspace.batches.filter(
+      (b) => b.medicineId === medicineId && (!batchNo || b.batchNo === batchNo)
+    );
+    if (matching.length > 0) return matching[0].avail;
+    const anyBatch = workspace.batches.find((b) => b.medicineId === medicineId);
+    return anyBatch?.avail ?? 0;
+  };
+
+  const addMedicineRow = (medId?: string) => {
+    const med =
+      workspace.medicines.find((m) => m.id === medId) ||
+      workspace.medicines.find((m) => (formMode === 'surgical' ? m.formType === 'surgical' : true)) ||
+      workspace.medicines[0];
+    if (!med) return;
+
+    const fefoBatch = workspace.batches
+      .filter((b) => b.medicineId === med.id && b.avail > 0)
+      .sort((a, b) => (a.fefoRank ?? 99) - (b.fefoRank ?? 99))[0];
+
+    const newItem: InvoiceLineItem = {
+      id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      medicineId: med.id,
+      medicineName: med.name,
+      code: med.code,
+      mfg: med.manufacturer,
+      pack: med.pack,
+      batchNo: fefoBatch?.batchNo || 'NEW01',
+      expiry: fefoBatch?.expiry || '12/2027',
+      hsn: med.hsn,
+      oldMrp: med.oldMrp,
+      mrp: med.mrp,
+      qty: 10,
+      freeQty: 0,
+      rate: med.saleRate,
+      genDiscPercent: 5,
+      splDiscPercent: selectedCustomer?.specialDisc ?? 0,
+      gstPercent: med.gstPercent,
+      schedule: med.schedule,
+    };
+    setItems((prev) => [...prev, newItem]);
+    setSearchQuery('');
+  };
+
+  const updateLineItem = (id: string, patch: Partial<InvoiceLineItem>) => {
+    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  };
+
+  const removeLineItem = (id: string) => {
+    setItems((prev) => prev.filter((it) => it.id !== id));
+  };
+
+  const totals = useMemo(() => {
+    let grossAmount = 0;
+    let genDiscountAmt = 0;
+    let splDiscountAmt = 0;
+    let taxableValue = 0;
+    let totalGst = 0;
+    let totalQty = 0;
+    let totalFree = 0;
+
+    for (const item of items) {
+      totalQty += item.qty;
+      totalFree += item.freeQty;
+      const lineGross = item.qty * item.rate;
+      const gDisc = lineGross * (item.genDiscPercent / 100);
+      const afterGen = lineGross - gDisc;
+      const sDisc = afterGen * (item.splDiscPercent / 100);
+      const afterDisc = afterGen - sDisc;
+
+      grossAmount += lineGross;
+      genDiscountAmt += gDisc;
+      splDiscountAmt += sDisc;
+
+      if (taxMode === 'incl') {
+        const base = afterDisc / (1 + item.gstPercent / 100);
+        taxableValue += base;
+        totalGst += afterDisc - base;
+      } else {
+        taxableValue += afterDisc;
+        totalGst += afterDisc * (item.gstPercent / 100);
+      }
+    }
+
+    const rawTotal = taxableValue + totalGst;
+    const roundedTotal = Math.round(rawTotal);
+    const roundOff = Number((roundedTotal - rawTotal).toFixed(2));
+    const cgstAmt = supplyType === 'intra' ? totalGst / 2 : 0;
+    const sgstAmt = supplyType === 'intra' ? totalGst / 2 : 0;
+    const igstAmt = supplyType === 'inter' ? totalGst : 0;
+
+    return {
+      grossAmount,
+      genDiscountAmt,
+      splDiscountAmt,
+      taxableValue,
+      cgstAmt,
+      sgstAmt,
+      igstAmt,
+      roundOff,
+      grandTotal: roundedTotal,
+      totalQty,
+      totalFree,
+    };
+  }, [items, supplyType, taxMode]);
+
+  const handleSave = (openPreview: boolean) => {
+    if (items.length === 0) {
+      showToast('Add at least one item before saving');
+      return;
+    }
+    const saved = saveSalesInvoice({
+      invoiceNo,
+      date: invoiceDate,
+      formMode,
+      supplyType,
+      taxMode,
+      customerId: selectedCustomer?.id || 'cust-walkin',
+      customerName: selectedCustomer?.name || 'Cash Customer',
+      customerGstin: selectedCustomer?.gstin || 'URP',
+      customerDl: selectedCustomer?.drugLicence || '',
+      prescriber,
+      paymentMode,
+      items,
+      grossAmount: totals.grossAmount,
+      genDiscountAmt: totals.genDiscountAmt,
+      splDiscountAmt: totals.splDiscountAmt,
+      taxableValue: totals.taxableValue,
+      cgstAmt: totals.cgstAmt,
+      sgstAmt: totals.sgstAmt,
+      igstAmt: totals.igstAmt,
+      roundOff: totals.roundOff,
+      grandTotal: totals.grandTotal,
+    });
+    if (openPreview) {
+      navigate('invoice-print-preview', { invoiceId: saved.id });
+    }
+  };
+
+  const formHintText =
+    formMode === 'pharma'
+      ? 'Active: Pharmacy / Medicine Invoice (Batch, Expiry, Mfg, HSN, Schedule)'
+      : formMode === 'surgical'
+        ? 'Active: Surgical & Non-Pharma Supply (Product / Item, Pack, HSN, GST)'
+        : 'Active: General Sales / Custom Invoice (Product / Item, Qty, Rate, GST)';
+
+  return (
+    <LayoutShell
+      title="Sales Invoice"
+      subtitle={`${activeFirm.name} · DL: ${activeFirm.drugLicence || 'N/A'}`}
+      backTo="dashboard"
+      headerRight={
+        <button
+          type="button"
+          onClick={() => navigate('column-manager')}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+        >
+          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            view_column
+          </span>
+          <span>Cols</span>
+        </button>
+      }
+      stickyFooter={
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => handleSave(true)}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-label-lg"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              print
+            </span>
+            <span>Print Preview</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSave(true)}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-label-lg"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              save
+            </span>
+            <span>Save Invoice</span>
+          </button>
+        </div>
+      }
+    >
+      {/* Billing Docs Link */}
+      <div className="flex items-center justify-between px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+        <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          Need Quote, Challan, CN/DN or Letter Pad?
+        </span>
+        <button
+          type="button"
+          onClick={() => navigate('billing-docs')}
+          className="text-label-sm text-light-primary dark:text-dark-primary font-semibold underline shrink-0"
+        >
+          Billing Docs
+        </button>
+      </div>
+
+      {/* Multipurpose 3-Form Architecture Selector */}
+      <section aria-label="Invoice Form Type" className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+          {[
+            { id: 'pharma' as FormMode, label: 'Form 1: Pharmacy' },
+            { id: 'surgical' as FormMode, label: 'Form 2: Supply' },
+            { id: 'general' as FormMode, label: 'Form 3: General' },
+          ].map((tab) => {
+            const active = formMode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFormMode(tab.id)}
+                className={`py-1.5 px-2 rounded-sm text-label-sm font-body text-center transition-colors ${
+                  active
+                    ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                    : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          {formHintText}
+        </p>
+      </section>
+
+      {/* Metadata + Buyer 2-Column Split on Desktop */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {/* Invoice Metadata Card */}
+        <section className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Invoice No (Auto)
+              </span>
+              <input
+                type="text"
+                value={invoiceNo}
+                onChange={(e) => setInvoiceNo(e.target.value)}
+                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Invoice Date
+              </span>
+              <input
+                type="text"
+                value={invoiceDate}
+                onChange={(e) => setInvoiceDate(e.target.value)}
+                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-body text-body-md"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                GST Supply Type
+              </span>
+              <select
+                value={supplyType}
+                onChange={(e) => setSupplyType(e.target.value as SupplyType)}
+                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-body text-body-sm"
+              >
+                <option value="intra">Intra-State (CGST+SGST)</option>
+                <option value="inter">Inter-State (IGST)</option>
+              </select>
+            </label>
+            <div className="flex flex-col gap-1">
+              <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Tax Mode
+              </span>
+              <div className="grid grid-cols-2 p-0.5 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+                <button
+                  type="button"
+                  onClick={() => setTaxMode('excl')}
+                  className={`py-1 rounded-sm text-label-sm font-body ${
+                    taxMode === 'excl'
+                      ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                      : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  }`}
+                >
+                  Excl.
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTaxMode('incl')}
+                  className={`py-1 rounded-sm text-label-sm font-body ${
+                    taxMode === 'incl'
+                      ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                      : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  }`}
+                >
+                  Incl.
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Customer / Buyer Details */}
+        <section className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
+          <div className="flex items-center justify-between">
+            <span className="font-body text-label-md text-light-primary dark:text-dark-primary">
+              {formMode === 'pharma'
+                ? 'Buyer / Pharmacy Details'
+                : formMode === 'surgical'
+                  ? 'Buyer / Clinic Details'
+                  : 'Customer / Party Details'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setNewCustModalOpen(true)}
+              className="inline-flex items-center gap-1 text-label-sm text-light-secondary dark:text-dark-secondary font-body hover:underline"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                person_add
+              </span>
+              <span>New Party</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCustomerModalOpen(true)}
+            className="flex items-center justify-between gap-2 p-2.5 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-left hover:border-light-primary transition-colors"
+          >
+            <div className="min-w-0">
+              <p className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                {selectedCustomer?.name || 'Select Customer'}
+              </p>
+              <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                GSTIN: {selectedCustomer?.gstin || 'URP'} · DL: {selectedCustomer?.drugLicence || 'N/A'}
+              </p>
+              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                {selectedCustomer?.area} · Bal: {formatINR(selectedCustomer?.currentBalance ?? 0, false)} Dr
+              </p>
+            </div>
+            <span className="material-symbols-outlined text-light-on-surface-variant shrink-0" aria-hidden="true">
+              expand_more
+            </span>
+          </button>
+
+          {formMode === 'pharma' && (
+            <label className="flex items-center justify-between gap-2 text-body-sm">
+              <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">
+                Prescriber (Sch H1/X):
+              </span>
+              <input
+                type="text"
+                value={prescriber}
+                onChange={(e) => setPrescriber(e.target.value)}
+                className="flex-1 px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm"
+              />
+            </label>
+          )}
+        </section>
+      </div>
+
+      {/* Dynamic Item Search & Quick Add */}
+      <section className="relative flex flex-col gap-1">
+        <label htmlFor="item-search-input" className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          {formMode === 'pharma'
+            ? 'Medicine Name (Autocomplete)'
+            : 'Product / Item Name (Autocomplete)'}
+        </label>
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <span
+              className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-title-md"
+              aria-hidden="true"
+            >
+              search
+            </span>
+            <input
+              id="item-search-input"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={
+                formMode === 'pharma'
+                  ? 'Search medicine (e.g. Dolo, Aug, Pan)...'
+                  : 'Search product, surgical, or supply item...'
+              }
+              className="w-full pl-9 pr-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-body-md"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => addMedicineRow()}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-md bg-light-secondary text-light-on-secondary font-body text-label-md shrink-0"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              add
+            </span>
+            <span>Row</span>
+          </button>
+        </div>
+
+        {matchingMedicines.length > 0 && (
+          <div className="mt-1 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low shadow-md divide-y divide-light-outline-variant dark:divide-dark-outline-variant z-20">
+            {matchingMedicines.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => addMedicineRow(m.id)}
+                className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+              >
+                <div>
+                  <p className="text-body-md font-medium">{m.name}</p>
+                  <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    {m.manufacturer} · {m.pack} · Avail: {getAvailForBatch(m.id)}
+                  </p>
+                </div>
+                <span className="font-mono text-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
+                  {formatINR(m.saleRate)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Horizontally Scrollable Dynamic Invoice Table */}
+      <section className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-body text-label-md text-light-on-surface dark:text-dark-on-surface">
+            {formMode === 'pharma'
+              ? `Medicine Items (${items.length})`
+              : formMode === 'surgical'
+                ? `Supply Items (${items.length})`
+                : `Line Items (${items.length})`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowQuickColBar((s) => !s)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-sm font-body"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                add_box
+              </span>
+              <span>+ Add Column</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('column-manager')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary text-label-sm font-body"
+            >
+              Customize
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Quick Column (+/-) Toggle Bar */}
+        {showQuickColBar && (
+          <div className="p-2.5 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center gap-1.5">
+            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mr-1">
+              Toggle (+/-):
+            </span>
+            {activeColumns
+              .filter((c) => !c.mandatory)
+              .map((col) => (
+                <button
+                  key={col.id}
+                  type="button"
+                  onClick={() => toggleQuickColumn(formMode, col.id)}
+                  className={`px-2 py-0.5 rounded-full text-label-sm transition-colors ${
+                    col.visible
+                      ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                      : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-high border border-light-outline-variant text-light-on-surface-variant'
+                  }`}
+                >
+                  {col.visible ? '−' : '+'} {col.label}
+                </button>
+              ))}
+            {showAddCustomCol ? (
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={customFieldName}
+                  onChange={(e) => setCustomFieldName(e.target.value)}
+                  placeholder="Field name"
+                  className="px-2 py-0.5 rounded border border-light-outline-variant text-label-sm w-28 bg-white dark:bg-dark-surface"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (customFieldName.trim()) {
+                      addCustomColumn(formMode, customFieldName.trim());
+                      setCustomFieldName('');
+                      setShowAddCustomCol(false);
+                    }
+                  }}
+                  className="px-2 py-0.5 rounded bg-light-secondary text-white text-label-sm"
+                >
+                  Add
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAddCustomCol(true)}
+                className="px-2 py-0.5 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-high border border-dashed border-light-secondary text-light-secondary dark:text-dark-secondary text-label-sm"
+              >
+                + Custom Field
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+          <table className="w-full text-left border-collapse text-body-sm">
+            <thead className="bg-light-primary text-light-on-primary">
+              <tr>
+                <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">#</th>
+                <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">
+                  {formMode === 'pharma' ? 'Medicine Name' : 'Product / Item Name'}
+                </th>
+                {isColVisible('code') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Code</th>}
+                {isColVisible('mfg') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Mfg</th>}
+                {isColVisible('pack') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Pack</th>}
+                {isColVisible('batchExpiry') && (
+                  <>
+                    <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Batch No</th>
+                    <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Expiry</th>
+                  </>
+                )}
+                {isColVisible('hsn') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">HSN/SAC</th>}
+                {isColVisible('oldMrp') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">Old MRP</th>}
+                {isColVisible('mrp') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">MRP</th>}
+                <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">Qty</th>
+                {isColVisible('freeQty') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">Free</th>}
+                <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">Rate</th>
+                {isColVisible('genDisc') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">Gen Disc%</th>}
+                {isColVisible('splDisc') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">Spl Disc%</th>}
+                {isColVisible('gst') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">GST%</th>}
+                {customColumns.map((cc) => (
+                  <th key={cc.id} scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">
+                    {cc.label}
+                  </th>
+                ))}
+                <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-right text-label-sm">Gross Amt</th>
+                {isColVisible('hsn') && <th scope="col" className="px-2.5 py-2 whitespace-nowrap text-label-sm">Sch</th>}
+                <th scope="col" className="px-2 py-2 whitespace-nowrap text-label-sm"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant tabular-nums">
+              {items.map((item, idx) => {
+                const avail = getAvailForBatch(item.medicineId, item.batchNo);
+                const gross = item.qty * item.rate;
+                return (
+                  <tr key={item.id} className="hover:bg-light-surface-container-low/50 dark:hover:bg-dark-surface-container">
+                    <td className="px-2.5 py-2">{idx + 1}</td>
+                    <td className="px-2.5 py-2 whitespace-nowrap font-medium">
+                      {item.medicineName}
+                      <span className="block text-label-sm text-success dark:text-dark-secondary font-normal">
+                        Avail: {avail}
+                      </span>
+                    </td>
+                    {isColVisible('code') && (
+                      <td className="px-2.5 py-2 font-mono text-mono-sm">{item.code}</td>
+                    )}
+                    {isColVisible('mfg') && (
+                      <td className="px-2.5 py-2 whitespace-nowrap">{item.mfg}</td>
+                    )}
+                    {isColVisible('pack') && (
+                      <td className="px-2.5 py-2 whitespace-nowrap">{item.pack}</td>
+                    )}
+                    {isColVisible('batchExpiry') && (
+                      <>
+                        <td className="px-2.5 py-2 font-mono text-mono-sm">
+                          <input
+                            type="text"
+                            value={item.batchNo}
+                            onChange={(e) => updateLineItem(item.id, { batchNo: e.target.value })}
+                            className="w-20 px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-transparent font-mono text-mono-sm"
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 whitespace-nowrap">
+                          <input
+                            type="text"
+                            value={item.expiry}
+                            onChange={(e) => updateLineItem(item.id, { expiry: e.target.value })}
+                            className="w-16 px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-body-sm"
+                          />
+                        </td>
+                      </>
+                    )}
+                    {isColVisible('hsn') && (
+                      <td className="px-2.5 py-2 font-mono text-mono-sm">{item.hsn}</td>
+                    )}
+                    {isColVisible('oldMrp') && (
+                      <td className="px-2.5 py-2 text-right">{item.oldMrp.toFixed(2)}</td>
+                    )}
+                    {isColVisible('mrp') && (
+                      <td className="px-2.5 py-2 text-right">{item.mrp.toFixed(2)}</td>
+                    )}
+                    <td className="px-2.5 py-2 text-right font-semibold">
+                      <input
+                        type="number"
+                        min={1}
+                        value={item.qty}
+                        onChange={(e) => updateLineItem(item.id, { qty: Math.max(0, Number(e.target.value)) })}
+                        className="w-14 px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right font-semibold"
+                      />
+                    </td>
+                    {isColVisible('freeQty') && (
+                      <td className="px-2.5 py-2 text-right text-light-secondary dark:text-dark-secondary">
+                        <input
+                          type="number"
+                          min={0}
+                          value={item.freeQty}
+                          onChange={(e) => updateLineItem(item.id, { freeQty: Math.max(0, Number(e.target.value)) })}
+                          className="w-12 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right"
+                        />
+                      </td>
+                    )}
+                    <td className="px-2.5 py-2 text-right">
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={item.rate}
+                        onChange={(e) => updateLineItem(item.id, { rate: Math.max(0, Number(e.target.value)) })}
+                        className="w-16 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right"
+                      />
+                    </td>
+                    {isColVisible('genDisc') && (
+                      <td className="px-2.5 py-2 text-right">
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={item.genDiscPercent}
+                          onChange={(e) => updateLineItem(item.id, { genDiscPercent: Math.max(0, Number(e.target.value)) })}
+                          className="w-12 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right"
+                        />
+                      </td>
+                    )}
+                    {isColVisible('splDisc') && (
+                      <td className="px-2.5 py-2 text-right">
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={item.splDiscPercent}
+                          onChange={(e) => updateLineItem(item.id, { splDiscPercent: Math.max(0, Number(e.target.value)) })}
+                          className="w-12 px-1 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-right"
+                        />
+                      </td>
+                    )}
+                    {isColVisible('gst') && (
+                      <td className="px-2.5 py-2 text-right">{item.gstPercent}%</td>
+                    )}
+                    {customColumns.map((cc) => (
+                      <td key={cc.id} className="px-2.5 py-2">
+                        <input
+                          type="text"
+                          value={item.customValues?.[cc.id] || ''}
+                          onChange={(e) =>
+                            updateLineItem(item.id, {
+                              customValues: { ...(item.customValues || {}), [cc.id]: e.target.value },
+                            })
+                          }
+                          placeholder="—"
+                          className="w-20 px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-transparent text-body-sm"
+                        />
+                      </td>
+                    ))}
+                    <td className="px-2.5 py-2 text-right font-semibold">
+                      {gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    {isColVisible('hsn') && (
+                      <td className="px-2.5 py-2">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-label-sm ${
+                            item.schedule === 'H1'
+                              ? 'bg-light-secondary-container text-light-on-secondary-container'
+                              : item.schedule === 'H'
+                                ? 'bg-warning-container text-on-warning-container'
+                                : item.schedule === 'X'
+                                  ? 'bg-light-error-container text-light-on-error-container'
+                                  : 'bg-light-surface-container text-light-on-surface-variant'
+                          }`}
+                        >
+                          {item.schedule}
+                        </span>
+                      </td>
+                    )}
+                    <td className="px-2 py-2">
+                      <button
+                        type="button"
+                        onClick={() => removeLineItem(item.id)}
+                        aria-label="Remove row"
+                        className="text-light-error dark:text-dark-error hover:opacity-80"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          delete
+                        </span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {items.length === 0 && (
+                <tr>
+                  <td colSpan={14} className="px-4 py-6 text-center text-light-on-surface-variant">
+                    Search a medicine above or click &quot;+ Row&quot; to start billing.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Live Discount & GST Calculation Summary */}
+      <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
+        <div className="flex items-center justify-between pb-2 border-b border-light-outline-variant dark:border-dark-outline-variant">
+          <h2 className="font-body text-title-md text-light-primary dark:text-dark-primary">
+            Tax &amp; Discount Summary
+          </h2>
+          <span className="font-body text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+            Qty: {totals.totalQty} · Free: {totals.totalFree}
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-1.5 text-body-sm tabular-nums">
+          <div className="flex justify-between">
+            <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Gross Amount</span>
+            <span className="font-medium">{formatINR(totals.grossAmount)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">General Discount</span>
+            <span className="text-light-error dark:text-dark-error">- {formatINR(totals.genDiscountAmt)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Special Customer Disc</span>
+            <span className="text-light-error dark:text-dark-error">- {formatINR(totals.splDiscountAmt)}</span>
+          </div>
+          <div className="flex justify-between font-medium pt-1 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+            <span>Net Taxable Value</span>
+            <span>{formatINR(totals.taxableValue)}</span>
+          </div>
+          {supplyType === 'intra' ? (
+            <>
+              <div className="flex justify-between">
+                <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">CGST</span>
+                <span>{formatINR(totals.cgstAmt)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">SGST</span>
+                <span>{formatINR(totals.sgstAmt)}</span>
+              </div>
+            </>
+          ) : (
+            <div className="flex justify-between">
+              <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">IGST</span>
+              <span>{formatINR(totals.igstAmt)}</span>
+            </div>
+          )}
+          <div className="flex justify-between">
+            <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Round Off</span>
+            <span>
+              {totals.roundOff >= 0 ? '+ ' : ''}
+              {formatINR(totals.roundOff)}
+            </span>
+          </div>
+        </div>
+
+        <div className="pt-2.5 border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Grand Total
+            </span>
+            <span className="block text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+              {numberToIndianWords(totals.grandTotal)}
+            </span>
+          </div>
+          <span className="font-headline text-headline-lg text-light-primary dark:text-dark-primary tabular-nums shrink-0">
+            {formatINR(totals.grandTotal)}
+          </span>
+        </div>
+
+        {/* Payment Mode Chips */}
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {(['Credit', 'UPI', 'Cash', 'NEFT'] as PaymentMode[]).map((pm) => {
+            const active = paymentMode === pm;
+            return (
+              <button
+                key={pm}
+                type="button"
+                onClick={() => setPaymentMode(pm)}
+                className={`px-3 py-1 rounded-full text-label-sm transition-colors ${
+                  active
+                    ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                    : 'bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                }`}
+              >
+                {pm}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Select Customer Modal */}
+      <Modal open={customerModalOpen} title="Select Buyer / Pharmacy" onClose={() => setCustomerModalOpen(false)}>
+        <div className="flex flex-col gap-2">
+          {workspace.customers.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                setCustomerId(c.id);
+                setItems((prev) => prev.map((it) => ({ ...it, splDiscPercent: c.specialDisc })));
+                setCustomerModalOpen(false);
+              }}
+              className={`p-3 rounded-lg border text-left flex items-center justify-between gap-2 ${
+                c.id === customerId
+                  ? 'border-light-primary bg-light-surface-container-low dark:bg-dark-surface-container'
+                  : 'border-light-outline-variant dark:border-dark-outline-variant'
+              }`}
+            >
+              <div>
+                <p className="text-title-md">{c.name}</p>
+                <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {c.area} · Spl Disc {c.specialDisc}%
+                </p>
+                <p className="font-mono text-mono-sm text-light-on-surface-variant">GSTIN: {c.gstin}</p>
+              </div>
+              <span className="font-headline text-label-lg text-light-primary dark:text-dark-primary tabular-nums">
+                {formatINR(c.currentBalance, false)}
+              </span>
+            </button>
+          ))}
+        </div>
+      </Modal>
+
+      {/* Add New Party Modal */}
+      <Modal open={newCustModalOpen} title="Add New Party / Pharmacy" onClose={() => setNewCustModalOpen(false)}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newCustName.trim()) return;
+            const created = addCustomer({
+              name: newCustName.trim(),
+              area: newCustArea.trim() || 'Mumbai',
+              category: 'Retail Pharmacy',
+              gstin: newCustGstin.trim().toUpperCase() || 'URP',
+              drugLicence: newCustDl.trim().toUpperCase() || 'MH-MZ-20B',
+              specialDisc: newCustDisc,
+              creditLimit: 100000,
+              openingBalance: 0,
+              status: 'Active',
+            });
+            setCustomerId(created.id);
+            setNewCustModalOpen(false);
+            setNewCustName('');
+          }}
+          className="flex flex-col gap-3"
+        >
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Pharmacy / Party Name *</span>
+            <input
+              required
+              type="text"
+              value={newCustName}
+              onChange={(e) => setNewCustName(e.target.value)}
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Area / City</span>
+            <input
+              type="text"
+              value={newCustArea}
+              onChange={(e) => setNewCustArea(e.target.value)}
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">GSTIN</span>
+              <input
+                type="text"
+                value={newCustGstin}
+                onChange={(e) => setNewCustGstin(e.target.value)}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">Special Disc %</span>
+              <input
+                type="number"
+                min={0}
+                value={newCustDisc}
+                onChange={(e) => setNewCustDisc(Number(e.target.value))}
+                className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant">Drug Licence</span>
+            <input
+              type="text"
+              value={newCustDl}
+              onChange={(e) => setNewCustDl(e.target.value)}
+              className="px-3 py-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+            />
+          </label>
+          <button type="submit" className="py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg mt-1">
+            Create &amp; Select Party
+          </button>
+        </form>
+      </Modal>
+    </LayoutShell>
+  );
+};

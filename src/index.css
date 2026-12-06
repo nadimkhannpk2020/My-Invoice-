@@ -1,0 +1,148 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-success: #137333;
+  --color-on-success: #FFFFFF;
+  --color-success-container: #E6F4EA;
+  --color-on-success-container: #0D5224;
+  --color-warning: #B06000;
+  --color-on-warning: #FFFFFF;
+  --color-warning-container: #FEF7E0;
+  --color-on-warning-container: #7A4100;
+
+  --color-light-primary: #001539;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #102A56;
+  --color-light-on-primary-container: #D8E2FF;
+  --color-light-secondary: #006A69;
+  --color-light-on-secondary: #FFFFFF;
+  --color-light-secondary-container: #E0F4F3;
+  --color-light-on-secondary-container: #004746;
+  --color-light-tertiary: #291000;
+  --color-light-on-tertiary: #FFFFFF;
+  --color-light-tertiary-container: #482000;
+  --color-light-on-tertiary-container: #FFDCC6;
+  --color-light-error: #BA1A1A;
+  --color-light-on-error: #FFFFFF;
+  --color-light-error-container: #FFDAD6;
+  --color-light-on-error-container: #93000A;
+  --color-light-background: #F6F8FC;
+  --color-light-on-background: #1B1B1F;
+  --color-light-surface: #F6F8FC;
+  --color-light-surface-dim: #DBD9DE;
+  --color-light-surface-bright: #FFFFFF;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #F1F4FA;
+  --color-light-surface-container: #EAEFF7;
+  --color-light-surface-container-high: #E2E8F2;
+  --color-light-surface-container-highest: #D8E0EC;
+  --color-light-on-surface: #1B1B1F;
+  --color-light-surface-variant: #E1E2EC;
+  --color-light-on-surface-variant: #44474F;
+  --color-light-outline: #747780;
+  --color-light-outline-variant: #C4C6D0;
+  --color-light-inverse-surface: #2F3034;
+  --color-light-inverse-on-surface: #F2F0F4;
+  --color-light-inverse-primary: #B0C6FC;
+
+  --color-dark-primary: #B0C6FC;
+  --color-dark-on-primary: #162F5B;
+  --color-dark-primary-container: #102A56;
+  --color-dark-on-primary-container: #D8E2FF;
+  --color-dark-secondary: #7CD5D3;
+  --color-dark-on-secondary: #003736;
+  --color-dark-secondary-container: #00504F;
+  --color-dark-on-secondary-container: #A2FCFA;
+  --color-dark-tertiary: #FDB789;
+  --color-dark-on-tertiary: #4F2503;
+  --color-dark-tertiary-container: #482000;
+  --color-dark-on-tertiary-container: #FFDCC6;
+  --color-dark-error: #FFB4AB;
+  --color-dark-on-error: #690005;
+  --color-dark-error-container: #93000A;
+  --color-dark-on-error-container: #FFDAD6;
+  --color-dark-background: #121316;
+  --color-dark-on-background: #E3E2E6;
+  --color-dark-surface: #121316;
+  --color-dark-surface-dim: #121316;
+  --color-dark-surface-bright: #38393D;
+  --color-dark-surface-container-lowest: #0D0E11;
+  --color-dark-surface-container-low: #1B1B1F;
+  --color-dark-surface-container: #1F1F23;
+  --color-dark-surface-container-high: #292A2D;
+  --color-dark-surface-container-highest: #343538;
+  --color-dark-on-surface: #E3E2E6;
+  --color-dark-surface-variant: #44474F;
+  --color-dark-on-surface-variant: #C4C6D0;
+  --color-dark-outline: #8E909A;
+  --color-dark-outline-variant: #44474F;
+  --color-dark-inverse-surface: #E3E2E6;
+  --color-dark-inverse-on-surface: #2F3034;
+  --color-dark-inverse-primary: #485E8D;
+
+  --font-display: "Wix Madefor Display", sans-serif;
+  --font-headline: "Wix Madefor Display", sans-serif;
+  --font-title: "Instrument Sans", sans-serif;
+  --font-body: "Instrument Sans", sans-serif;
+  --font-label: "Instrument Sans", sans-serif;
+  --font-mono: "Spline Sans Mono", monospace;
+
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 12px;
+  --spacing-gutter-lg: 16px;
+  --spacing-gutter-xl: 24px;
+  --spacing-section: 24px;
+  --spacing-page-margin: 16px;
+}
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+}
+
+.material-symbols-filled {
+  font-variation-settings: 'FILL' 1, 'wght' 500, 'GRAD' 0, 'opsz' 24;
+}
+
+/* Custom typography helpers matching Stitch tokens */
+.text-display-lg { font-size: 36px; line-height: 44px; letter-spacing: -0.5px; font-weight: 700; }
+.text-headline-lg { font-size: 24px; line-height: 30px; letter-spacing: -0.2px; font-weight: 700; }
+.text-headline-md { font-size: 20px; line-height: 26px; letter-spacing: -0.1px; font-weight: 600; }
+.text-title-lg { font-size: 18px; line-height: 24px; letter-spacing: 0px; font-weight: 600; }
+.text-title-md { font-size: 15px; line-height: 20px; letter-spacing: 0px; font-weight: 600; }
+.text-body-lg { font-size: 15px; line-height: 22px; letter-spacing: 0px; font-weight: 400; }
+.text-body-md { font-size: 13px; line-height: 18px; letter-spacing: 0px; font-weight: 400; }
+.text-body-sm { font-size: 12px; line-height: 16px; letter-spacing: 0.1px; font-weight: 400; }
+.text-label-lg { font-size: 14px; line-height: 18px; letter-spacing: 0.1px; font-weight: 600; }
+.text-label-md { font-size: 12px; line-height: 16px; letter-spacing: 0.2px; font-weight: 600; }
+.text-label-sm { font-size: 11px; line-height: 14px; letter-spacing: 0.3px; font-weight: 600; }
+.text-mono-md { font-size: 12px; line-height: 16px; letter-spacing: 0px; font-weight: 500; }
+.text-mono-sm { font-size: 11px; line-height: 14px; letter-spacing: 0px; font-weight: 500; }
+
+/* Print Stylesheet */
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #1B1B1F !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-sheet {
+    box-shadow: none !important;
+    border: 1px solid #C4C6D0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+  }
+}

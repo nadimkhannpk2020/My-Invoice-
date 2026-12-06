@@ -1,0 +1,588 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Billing &amp; Dispatch Docs — MY INVOICE</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="076b2ddb9b003a8f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#137333',
+        'on-success': '#FFFFFF',
+        'success-container': '#E6F4EA',
+        'on-success-container': '#0D5224',
+        'warning': '#B06000',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF7E0',
+        'on-warning-container': '#7A4100',
+        'light-primary': '#001539',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#102A56',
+        'light-on-primary-container': '#D8E2FF',
+        'light-secondary': '#006A69',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#E0F4F3',
+        'light-on-secondary-container': '#004746',
+        'light-tertiary': '#291000',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#482000',
+        'light-on-tertiary-container': '#FFDCC6',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F6F8FC',
+        'light-on-background': '#1B1B1F',
+        'light-surface': '#F6F8FC',
+        'light-surface-dim': '#DBD9DE',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F1F4FA',
+        'light-surface-container': '#EAEFF7',
+        'light-surface-container-high': '#E2E8F2',
+        'light-surface-container-highest': '#D8E0EC',
+        'light-on-surface': '#1B1B1F',
+        'light-surface-variant': '#E1E2EC',
+        'light-on-surface-variant': '#44474F',
+        'light-outline': '#747780',
+        'light-outline-variant': '#C4C6D0',
+        'light-inverse-surface': '#2F3034',
+        'light-inverse-on-surface': '#F2F0F4',
+        'light-inverse-primary': '#B0C6FC',
+        'dark-primary': '#B0C6FC',
+        'dark-on-primary': '#162F5B',
+        'dark-primary-container': '#102A56',
+        'dark-on-primary-container': '#D8E2FF',
+        'dark-secondary': '#7CD5D3',
+        'dark-on-secondary': '#003736',
+        'dark-secondary-container': '#00504F',
+        'dark-on-secondary-container': '#A2FCFA',
+        'dark-tertiary': '#FDB789',
+        'dark-on-tertiary': '#4F2503',
+        'dark-tertiary-container': '#482000',
+        'dark-on-tertiary-container': '#FFDCC6',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#121316',
+        'dark-on-background': '#E3E2E6',
+        'dark-surface': '#121316',
+        'dark-surface-dim': '#121316',
+        'dark-surface-bright': '#38393D',
+        'dark-surface-container-lowest': '#0D0E11',
+        'dark-surface-container-low': '#1B1B1F',
+        'dark-surface-container': '#1F1F23',
+        'dark-surface-container-high': '#292A2D',
+        'dark-surface-container-highest': '#343538',
+        'dark-on-surface': '#E3E2E6',
+        'dark-surface-variant': '#44474F',
+        'dark-on-surface-variant': '#C4C6D0',
+        'dark-outline': '#8E909A',
+        'dark-outline-variant': '#44474F',
+        'dark-inverse-surface': '#E3E2E6',
+        'dark-inverse-on-surface': '#2F3034',
+        'dark-inverse-primary': '#485E8D',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '24px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'mono-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '220ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Spline+Sans+Mono:wght@500&amp;family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background font-body antialiased">
+  <div class="min-h-screen max-w-[390px] mx-auto bg-light-surface dark:bg-dark-surface flex flex-col pb-24">
+
+    <!-- Contextual Header -->
+    <header class="sticky top-0 z-20 bg-light-primary text-light-on-primary px-page-margin py-gutter-md flex items-center justify-between gap-gutter-sm shadow-sm">
+      <div class="flex items-center gap-gutter-sm">
+        <a href="../dashboard/Dashboard.html" aria-label="Back to Dashboard" class="inline-flex items-center justify-center w-8 h-8 rounded-full hover:bg-light-primary-container">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">arrow_back</span>
+        </a>
+        <div>
+          <h1 data-design-text-token="title-lg" class="font-headline text-title-lg leading-tight">Billing &amp; Dispatch Docs</h1>
+          <p data-design-text-token="label-sm" class="font-body text-label-sm text-light-on-primary-container">Apex Pharma · Unified Document Hub</p>
+        </div>
+      </div>
+      <a href="../invoice-print-preview/InvoicePrintPreview.html" class="inline-flex items-center gap-1 px-gutter-sm py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">print</span>
+        <span data-design-text-token="label-sm">Themes</span>
+      </a>
+    </header>
+
+    <main class="flex-1 px-page-margin py-gutter-md flex flex-col gap-gutter-md">
+
+      <!-- Large 2-Column Document Head Selector -->
+      <section aria-label="Document Types" class="grid grid-cols-2 gap-2.5">
+        <button type="button" data-hub-tab="invoice" onclick="switchDocHub(&#39;invoice&#39;)" class="p-3 rounded-lg bg-light-primary text-light-on-primary shadow-sm text-left flex items-start gap-2.5 transition">
+          <span class="material-symbols-outlined text-title-lg shrink-0 mt-0.5" aria-hidden="true">receipt_long</span>
+          <span class="min-w-0">
+            <span class="block font-headline text-label-md leading-tight">Tax Invoice</span>
+            <span class="block text-[11px] opacity-85 mt-0.5">419 Bills · ₹44.02L</span>
+          </span>
+        </button>
+
+        <button type="button" data-hub-tab="quotation" onclick="switchDocHub(&#39;quotation&#39;)" class="p-3 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface text-left flex items-start gap-2.5 transition">
+          <span class="material-symbols-outlined text-title-lg shrink-0 mt-0.5 text-light-primary" aria-hidden="true">request_quote</span>
+          <span class="min-w-0">
+            <span class="block font-headline text-label-md leading-tight">Quotation</span>
+            <span class="block text-[11px] text-light-on-surface-variant mt-0.5">14 Quotes · Estimate</span>
+          </span>
+        </button>
+
+        <button type="button" data-hub-tab="challan" onclick="switchDocHub(&#39;challan&#39;)" class="p-3 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface text-left flex items-start gap-2.5 transition">
+          <span class="material-symbols-outlined text-title-lg shrink-0 mt-0.5 text-light-primary" aria-hidden="true">local_shipping</span>
+          <span class="min-w-0">
+            <span class="block font-headline text-label-md leading-tight">Delivery Challan</span>
+            <span class="block text-[11px] text-light-on-surface-variant mt-0.5">28 Dispatches · Transit</span>
+          </span>
+        </button>
+
+        <button type="button" data-hub-tab="credit" onclick="switchDocHub(&#39;credit&#39;)" class="p-3 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface text-left flex items-start gap-2.5 transition">
+          <span class="material-symbols-outlined text-title-lg shrink-0 mt-0.5 text-light-primary" aria-hidden="true">assignment_return</span>
+          <span class="min-w-0">
+            <span class="block font-headline text-label-md leading-tight">Credit Note</span>
+            <span class="block text-[11px] text-light-on-surface-variant mt-0.5">18 Sales Returns</span>
+          </span>
+        </button>
+
+        <button type="button" data-hub-tab="debit" onclick="switchDocHub(&#39;debit&#39;)" class="p-3 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface text-left flex items-start gap-2.5 transition">
+          <span class="material-symbols-outlined text-title-lg shrink-0 mt-0.5 text-light-primary" aria-hidden="true">remove_shopping_cart</span>
+          <span class="min-w-0">
+            <span class="block font-headline text-label-md leading-tight">Debit Note</span>
+            <span class="block text-[11px] text-light-on-surface-variant mt-0.5">7 Purchase Returns</span>
+          </span>
+        </button>
+
+        <button type="button" data-hub-tab="letterpad" onclick="switchDocHub(&#39;letterpad&#39;)" class="p-3 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface text-left flex items-start gap-2.5 transition">
+          <span class="material-symbols-outlined text-title-lg shrink-0 mt-0.5 text-light-primary" aria-hidden="true">description</span>
+          <span class="min-w-0">
+            <span class="block font-headline text-label-md leading-tight">Letter Pad</span>
+            <span class="block text-[11px] text-light-on-surface-variant mt-0.5">Official Letterhead</span>
+          </span>
+        </button>
+      </section>
+
+      <!-- PANEL 1: Tax Invoice (Large Table) -->
+      <section id="panel-invoice" class="doc-hub-panel flex flex-col gap-gutter-sm">
+        <div class="p-gutter-md rounded-lg bg-light-surface-container-lowest border border-light-outline-variant flex items-center justify-between gap-2">
+          <div>
+            <span class="px-2 py-0.5 rounded-sm bg-light-primary text-light-on-primary text-[10px] font-semibold">TAX INVOICE</span>
+            <p class="font-body text-title-md mt-1">LifeCare Medicals &amp; Chemist</p>
+            <p class="font-mono text-[11px] text-light-on-surface-variant">APX/26-27/0419 · 05/12/2026</p>
+          </div>
+          <a href="../sales-invoice/SalesInvoice.html" class="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm shrink-0">Edit Bill</a>
+        </div>
+
+        <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface">
+          <table class="w-full text-left border-collapse text-body-sm tabular-nums">
+            <thead class="bg-light-primary text-light-on-primary">
+              <tr class="bg-light-primary text-light-on-primary">
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">#</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Medicine / Item</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Batch</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Exp</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Qty</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Rate</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">GST</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant">
+              <tr>
+                <td class="px-3 py-2.5">1</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Augmentin 625 Duo</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">AUG24B</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">08/27</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">20 + 2</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">₹187.00</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">12%</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹4,188.80</td>
+              </tr>
+              <tr>
+                <td class="px-3 py-2.5">2</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Pan-D Capsule</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">PD8814</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">11/27</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">30</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">₹142.00</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">12%</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹4,771.20</td>
+              </tr>
+              <tr>
+                <td class="px-3 py-2.5">3</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Azithral 500mg Tab</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">AZ9021</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">01/28</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">25</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">₹113.21</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">12%</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹3,170.00</td>
+              </tr>
+            </tbody>
+            <tfoot class="bg-light-surface-container-low font-semibold">
+              <tr>
+                <td colspan="4" class="px-3 py-2.5 text-label-sm">Grand Total (Incl. ₹1,299.64 GST)</td>
+                <td class="px-3 py-2.5 text-right">75 + 2</td>
+                <td colspan="2"></td>
+                <td class="px-3 py-2.5 text-right text-light-primary font-bold">₹12,130.00</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+
+      <!-- PANEL 2: Quotation / Estimate (Large Table) -->
+      <section id="panel-quotation" class="doc-hub-panel hidden flex flex-col gap-gutter-sm">
+        <div class="p-gutter-md rounded-lg bg-light-surface-container-lowest border border-light-outline-variant flex items-center justify-between gap-2">
+          <div>
+            <span class="px-2 py-0.5 rounded-sm bg-light-secondary text-light-on-secondary text-[10px] font-semibold">QUOTATION / ESTIMATE</span>
+            <p class="font-body text-title-md mt-1">City Care Surgical &amp; Pharma</p>
+            <p class="font-mono text-[11px] text-light-on-surface-variant">QTN/26-27/0084 · Valid Till 20/12/26</p>
+          </div>
+          <button type="button" onclick="switchDocHub(&#39;invoice&#39;)" class="px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary text-label-sm shrink-0">Convert Bill</button>
+        </div>
+
+        <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface">
+          <table class="w-full text-left border-collapse text-body-sm tabular-nums">
+            <thead class="bg-light-primary text-light-on-primary">
+              <tr class="bg-light-primary text-light-on-primary">
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">#</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Product / Item</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Pack</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Qty</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Rate</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Disc%</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Est. Total</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant">
+              <tr>
+                <td class="px-3 py-2.5">1</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Nitrile Exam Gloves (M)</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">Box 100</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">40</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">₹420.00</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">5%</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹15,960.00</td>
+              </tr>
+              <tr>
+                <td class="px-3 py-2.5">2</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">3-Ply Surgical Mask</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">Box 50</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">60</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">₹180.00</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">5%</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹10,260.00</td>
+              </tr>
+              <tr>
+                <td class="px-3 py-2.5">3</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">IV Cannula 20G</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">Box 50</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">15</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">₹575.33</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">0%</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹8,630.00</td>
+              </tr>
+            </tbody>
+            <tfoot class="bg-light-surface-container-low font-semibold">
+              <tr>
+                <td colspan="3" class="px-3 py-2.5 text-label-sm">Proforma Estimate (No Stock Deduction)</td>
+                <td class="px-3 py-2.5 text-right">115</td>
+                <td colspan="2"></td>
+                <td class="px-3 py-2.5 text-right text-light-primary font-bold">₹34,850.00</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+
+      <!-- PANEL 3: Delivery Challan (Large Table) -->
+      <section id="panel-challan" class="doc-hub-panel hidden flex flex-col gap-gutter-sm">
+        <div class="p-gutter-md rounded-lg bg-light-surface-container-lowest border border-light-outline-variant flex flex-col gap-gutter-sm">
+          <div class="flex items-center justify-between">
+            <div>
+              <span class="px-2 py-0.5 rounded-sm bg-light-tertiary text-light-on-tertiary text-[10px] font-semibold">DELIVERY CHALLAN</span>
+              <p class="font-mono text-mono-sm text-light-primary mt-1">DC/26-27/0112 · Goods Dispatch</p>
+            </div>
+            <span class="text-label-sm text-light-secondary font-medium">In Transit</span>
+          </div>
+          <div class="grid grid-cols-2 gap-gutter-sm pt-gutter-xs border-t border-light-outline-variant">
+            <label class="flex flex-col gap-0.5">
+              <span class="text-[11px] text-light-on-surface-variant">Transport / Vehicle</span>
+              <input type="text" value="MH-02-EQ-4418" class="px-2 py-1 rounded-sm border border-light-outline-variant font-mono text-[11px]">
+            </label>
+            <label class="flex flex-col gap-0.5">
+              <span class="text-[11px] text-light-on-surface-variant">Receiver Name</span>
+              <input type="text" value="R. Sharma (Store)" class="px-2 py-1 rounded-sm border border-light-outline-variant text-[11px]">
+            </label>
+          </div>
+        </div>
+
+        <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface">
+          <table class="w-full text-left border-collapse text-body-sm tabular-nums">
+            <thead class="bg-light-primary text-light-on-primary">
+              <tr class="bg-light-primary text-light-on-primary">
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">#</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Item / Medicine</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Batch</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Pack</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Dispatch Qty</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Status</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant">
+              <tr>
+                <td class="px-3 py-2.5">1</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Dolo 650mg Tab</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">DL2509</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">1x15</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">50</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px] text-light-primary">Dispatched</td>
+              </tr>
+              <tr>
+                <td class="px-3 py-2.5">2</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Betadine 500ml Sol.</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">BT4401</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">Bottle</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">24</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px] text-light-primary">Dispatched</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- PANEL 4: Credit Note (Sales Return - Large Table) -->
+      <section id="panel-credit" class="doc-hub-panel hidden flex flex-col gap-gutter-sm">
+        <div class="p-gutter-md rounded-lg bg-light-surface-container-lowest border border-light-outline-variant flex items-center justify-between">
+          <div>
+            <span class="px-2 py-0.5 rounded-sm bg-success-container text-on-success-container text-[10px] font-semibold">CREDIT NOTE (SALES RETURN)</span>
+            <p class="font-body text-title-md mt-1">LifeCare Medicals &amp; Chemist</p>
+          </div>
+          <span class="font-mono text-mono-sm text-light-primary">CN-0104</span>
+        </div>
+
+        <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface">
+          <table class="w-full text-left border-collapse text-body-sm tabular-nums">
+            <thead class="bg-light-primary text-light-on-primary">
+              <tr class="bg-light-primary text-light-on-primary">
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">CN No</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Medicine</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Batch</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Ret Qty</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Reason</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Credit Amt</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant">
+              <tr>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-light-primary">CN-0104</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Augmentin 625 Duo</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">AG9102C</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">+5</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">Near Expiry</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹770.86</td>
+              </tr>
+              <tr>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-light-primary">CN-0103</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Calpol 500mg Tab</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">CP3308</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">+12</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">Excess Order</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹384.00</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="p-gutter-sm rounded-md bg-light-secondary-container/50 text-light-on-secondary-container text-body-sm">
+          <strong>Stock &amp; Ledger:</strong> Adds returned strips back to inventory and reduces customer balance automatically.
+        </div>
+      </section>
+
+      <!-- PANEL 5: Debit Note (Purchase Return - Large Table) -->
+      <section id="panel-debit" class="doc-hub-panel hidden flex flex-col gap-gutter-sm">
+        <div class="p-gutter-md rounded-lg bg-light-surface-container-lowest border border-light-outline-variant flex items-center justify-between">
+          <div>
+            <span class="px-2 py-0.5 rounded-sm bg-warning-container text-on-warning-container text-[10px] font-semibold">DEBIT NOTE (PURCHASE RETURN)</span>
+            <p class="font-body text-title-md mt-1">Cipla Healthcare Depot</p>
+          </div>
+          <span class="font-mono text-mono-sm text-light-primary">DN-0042</span>
+        </div>
+
+        <div class="w-full overflow-x-auto rounded-md border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface">
+          <table class="w-full text-left border-collapse text-body-sm tabular-nums">
+            <thead class="bg-light-primary text-light-on-primary">
+              <tr class="bg-light-primary text-light-on-primary">
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">DN No</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Medicine</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Batch</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Ret Qty</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm">Reason</th>
+                <th scope="col" class="px-3 py-2.5 whitespace-nowrap text-label-sm text-right">Debit Amt</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant">
+              <tr>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-light-primary">DN-0042</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Azithral 500mg</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">AZ7712K</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">-10</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">Near Expiry</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹1,001.28</td>
+              </tr>
+              <tr>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-light-primary">DN-0041</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-medium">Montair LC Tab</td>
+                <td class="px-3 py-2.5 whitespace-nowrap font-mono text-[11px]">ML5109</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right">-6</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-[11px]">Damaged Strip</td>
+                <td class="px-3 py-2.5 whitespace-nowrap text-right font-semibold">₹960.00</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="p-gutter-sm rounded-md bg-light-secondary-container/50 text-light-on-secondary-container text-body-sm">
+          <strong>Stock &amp; Ledger:</strong> Deducts returned strips from inventory and reduces supplier payable balance automatically.
+        </div>
+      </section>
+
+      <!-- PANEL 6: Letter Pad -->
+      <section id="panel-letterpad" class="doc-hub-panel hidden flex flex-col gap-gutter-md">
+        <article class="p-gutter-md rounded-lg bg-light-surface-container-lowest border border-light-outline-variant shadow-sm flex flex-col gap-gutter-sm">
+          <div class="flex items-start gap-gutter-sm pb-gutter-sm border-b-2 border-light-primary">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrDbZPPEsxsq-FDbwg24bA3z1lZBmaYE3WkSfPMlKE2hXw40TsvKPvdksHpg36nBb4f98jtZRM8q2ehc125mlUFVz7yY0R6necMVFiSU17nlRacUXrAPA5JSaNqSbearjKVpVV0OR_vUNbZtNwQKIiYbygYGh0cSJaFSi_V3OS15Jg6MhhhLkmWsXT_1uDRPMz7qG7Gh7qLAyVmdCex9nyPSSU_j9-QaT8xHjJg_2ZCAXUWREX9-OQLY3YE" alt="Firm Logo" class="w-10 h-10 rounded-md object-cover border border-light-outline-variant shrink-0" data-stitch-original-src="e6cf66e6936286ad===../../images/my_invoice_logo.jpg">
+            <div>
+              <h2 class="font-headline text-title-md text-light-primary leading-tight">APEX PHARMA DISTRIBUTORS</h2>
+              <p class="text-[11px] text-light-on-surface-variant">Plot 14, Pharma Plaza, Andheri East, Mumbai 400069</p>
+              <p class="font-mono text-[10px] text-light-primary">GSTIN: 27AABCA9182K1Z5 · DL: MH-MZ4-20B-44109</p>
+            </div>
+          </div>
+          <label class="flex flex-col gap-0.5">
+            <span class="text-[11px] text-light-on-surface-variant">To / Subject</span>
+            <input type="text" value="The Drugs Inspector · Batch Traceability Certificate" class="px-2 py-1.5 rounded-sm border border-light-outline-variant text-body-sm font-medium">
+          </label>
+          <label class="flex flex-col gap-0.5">
+            <span class="text-[11px] text-light-on-surface-variant">Letter Body (Editable &amp; Printable)</span>
+            <textarea rows="5" class="w-full px-2 py-1.5 rounded-sm border border-light-outline-variant text-body-sm leading-relaxed">Dear Sir/Madam,
+
+This is to certify that Apex Pharma Distributors maintains complete batch-wise purchase and sales traceability under valid Drug License MH-MZ4-20B-44109.</textarea>
+          </label>
+          <div class="text-right text-[11px] pt-1 border-t border-light-outline-variant">
+            <p class="font-semibold text-light-primary">For Apex Pharma Distributors</p>
+            <span class="text-[10px] text-light-on-surface-variant">Authorized Signatory</span>
+          </div>
+        </article>
+      </section>
+
+    </main>
+
+    <!-- Bottom Export / Print Bar -->
+    <footer class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[390px] z-30 bg-light-surface-container-lowest border-t border-light-outline-variant px-page-margin py-gutter-md grid grid-cols-3 gap-gutter-sm">
+      <button type="button" class="inline-flex items-center justify-center gap-1 py-2.5 rounded-md border border-light-outline-variant text-light-on-surface text-label-md">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">share</span>
+        <span data-design-text-token="label-md">Share</span>
+      </button>
+      <button type="button" class="inline-flex items-center justify-center gap-1 py-2.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-md">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">picture_as_pdf</span>
+        <span data-design-text-token="label-md">PDF</span>
+      </button>
+      <a href="../invoice-print-preview/InvoicePrintPreview.html" class="inline-flex items-center justify-center gap-1 py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-md">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">print</span>
+        <span data-design-text-token="label-md">Print</span>
+      </a>
+    </footer>
+
+  </div>
+
+  <script>
+    function switchDocHub(tab) {
+      document.querySelectorAll('[data-hub-tab]').forEach(function (btn) {
+        var active = btn.getAttribute('data-hub-tab') === tab;
+        btn.classList.toggle('bg-light-primary', active);
+        btn.classList.toggle('text-light-on-primary', active);
+        btn.classList.toggle('shadow-sm', active);
+        btn.classList.toggle('bg-light-surface-container-lowest', !active);
+        btn.classList.toggle('border', !active);
+        btn.classList.toggle('border-light-outline-variant', !active);
+        btn.classList.toggle('text-light-on-surface', !active);
+        var icon = btn.querySelector('.material-symbols-outlined');
+        if (icon) icon.classList.toggle('text-light-primary', !active);
+        var sub = btn.querySelector('span > span:last-child');
+        if (sub) {
+          sub.classList.toggle('opacity-85', active);
+          sub.classList.toggle('text-light-on-surface-variant', !active);
+        }
+      });
+      document.querySelectorAll('.doc-hub-panel').forEach(function (panel) {
+        panel.classList.toggle('hidden', panel.id !== 'panel-' + tab);
+      });
+    }
+  </script>
+
+
+</body></html>

@@ -1,0 +1,329 @@
+export type ScreenId =
+  | 'business-selection'
+  | 'dashboard'
+  | 'sales-invoice'
+  | 'purchase-entry'
+  | 'ai-scanner'
+  | 'batch-stock'
+  | 'medicine-master'
+  | 'add-medicine'
+  | 'column-manager'
+  | 'billing-docs'
+  | 'invoice-print-preview'
+  | 'customer-master'
+  | 'customer-ledger'
+  | 'supplier-master'
+  | 'supplier-ledger'
+  | 'drug-compliance'
+  | 'more-reports';
+
+export type FormMode = 'pharma' | 'surgical' | 'general';
+export type SupplyType = 'intra' | 'inter';
+export type TaxMode = 'excl' | 'incl';
+export type PaymentMode = 'Credit' | 'UPI' | 'Cash' | 'NEFT';
+export type DrugSchedule = 'H1' | 'H' | 'X' | 'OTC';
+
+export type ColumnTarget =
+  | 'pharma'
+  | 'surgical'
+  | 'general'
+  | 'purchase'
+  | 'stock';
+
+export interface ColumnConfig {
+  id: string;
+  label: string;
+  subtitle: string;
+  mandatory?: boolean;
+  visible: boolean;
+  isCustom?: boolean;
+}
+
+export interface FirmProfile {
+  id: string;
+  slotNumber: 1 | 2 | 3;
+  initials: string;
+  name: string;
+  businessType: 'Wholesale' | 'Retail' | 'General Trade';
+  owner: string;
+  fy: string;
+  gstin: string;
+  drugLicence: string;
+  invoicePrefix: string;
+  bankName: string;
+  bankAccount: string;
+  address: string;
+  jurisdiction: string;
+}
+
+export interface MedicineItem {
+  id: string;
+  name: string;
+  genericSalt: string;
+  code: string;
+  pack: string;
+  manufacturer: string;
+  category: string;
+  hsn: string;
+  gstPercent: number;
+  oldMrp: number;
+  mrp: number;
+  purRate: number;
+  saleRate: number;
+  schedule: DrugSchedule;
+  barcode: string;
+  minStock: number;
+  reorderLevel: number;
+  rxRequired: boolean;
+  active: boolean;
+  formType?: FormMode;
+}
+
+export interface BatchStockItem {
+  id: string;
+  medicineId: string;
+  medicineName: string;
+  manufacturer: string;
+  batchNo: string;
+  expiry: string; // MM/YYYY
+  openPur: number;
+  soldFree: number;
+  returnsAdj: number;
+  avail: number;
+  mrp: number;
+  ptr: number;
+  fefoRank?: number;
+}
+
+export interface StockMovement {
+  id: string;
+  title: string;
+  deltaText: string;
+  isPositive: boolean;
+  detail: string;
+  timestamp: string;
+}
+
+export interface Customer {
+  id: string;
+  name: string;
+  area: string;
+  category: 'Retail Pharmacy' | 'Hospital' | 'Clinic';
+  gstin: string;
+  drugLicence: string;
+  specialDisc: number;
+  creditLimit: number;
+  openingBalance: number;
+  currentBalance: number;
+  status: 'Active' | 'Overdue';
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  location: string;
+  category: string;
+  gstin: string;
+  drugLicence: string;
+  termsDays: number;
+  paymentModes: string;
+  openingBalance: number;
+  currentBalance: number;
+}
+
+export interface InvoiceLineItem {
+  id: string;
+  medicineId: string;
+  medicineName: string;
+  code: string;
+  mfg: string;
+  pack: string;
+  batchNo: string;
+  expiry: string;
+  hsn: string;
+  oldMrp: number;
+  mrp: number;
+  qty: number;
+  freeQty: number;
+  rate: number;
+  genDiscPercent: number;
+  splDiscPercent: number;
+  gstPercent: number;
+  schedule: DrugSchedule;
+  customValues?: Record<string, string>;
+}
+
+export interface SalesInvoiceRecord {
+  id: string;
+  invoiceNo: string;
+  date: string;
+  formMode: FormMode;
+  supplyType: SupplyType;
+  taxMode: TaxMode;
+  customerId: string;
+  customerName: string;
+  customerGstin: string;
+  customerDl: string;
+  prescriber?: string;
+  paymentMode: PaymentMode;
+  items: InvoiceLineItem[];
+  grossAmount: number;
+  genDiscountAmt: number;
+  splDiscountAmt: number;
+  taxableValue: number;
+  cgstAmt: number;
+  sgstAmt: number;
+  igstAmt: number;
+  roundOff: number;
+  grandTotal: number;
+}
+
+export interface PurchaseLineItem {
+  id: string;
+  medicineId: string;
+  medicineName: string;
+  mfg: string;
+  pack: string;
+  batchNo: string;
+  expiry: string;
+  hsn: string;
+  mrp: number;
+  purRate: number;
+  qty: number;
+  freeQty: number;
+  gstPercent: number;
+  serialNo?: string;
+}
+
+export interface PurchaseEntryRecord {
+  id: string;
+  purchaseNo: string;
+  supplierInvNo: string;
+  date: string;
+  formMode: FormMode;
+  supplierId: string;
+  supplierName: string;
+  supplierGstin: string;
+  supplierDl: string;
+  items: PurchaseLineItem[];
+  gstInput: number;
+  netTotal: number;
+}
+
+export interface QuotationRecord {
+  id: string;
+  quoteNo: string;
+  customerName: string;
+  validTill: string;
+  items: Array<{
+    id: string;
+    name: string;
+    pack: string;
+    qty: number;
+    rate: number;
+    discPercent: number;
+    total: number;
+  }>;
+  totalAmount: number;
+}
+
+export interface DeliveryChallanRecord {
+  id: string;
+  challanNo: string;
+  date: string;
+  vehicleNo: string;
+  receiverName: string;
+  status: 'In Transit' | 'Delivered';
+  items: Array<{
+    id: string;
+    name: string;
+    batchNo: string;
+    pack: string;
+    qty: number;
+    status: string;
+  }>;
+}
+
+export interface ReturnNoteRecord {
+  id: string;
+  noteNo: string;
+  type: 'credit' | 'debit';
+  partyName: string;
+  medicineName: string;
+  batchNo: string;
+  qty: number;
+  reason: string;
+  amount: number;
+  date: string;
+}
+
+export interface LetterPadData {
+  toSubject: string;
+  body: string;
+  date: string;
+}
+
+export interface LedgerEntry {
+  id: string;
+  partyId: string;
+  partyType: 'customer' | 'supplier';
+  date: string;
+  refNo: string;
+  particulars: string;
+  amount: number;
+  drCr: 'Dr' | 'Cr';
+  balanceAfter: number;
+}
+
+export interface ComplianceRecord {
+  id: string;
+  date: string;
+  invoiceNo: string;
+  medicineName: string;
+  batchNo: string;
+  buyerName: string;
+  prescriber: string;
+  qty: number;
+  schedule: DrugSchedule;
+  recordType: 'sales' | 'purchase' | 'inspector';
+  notes?: string;
+}
+
+export interface FirmWorkspaceData {
+  medicines: MedicineItem[];
+  batches: BatchStockItem[];
+  stockMovements: StockMovement[];
+  customers: Customer[];
+  suppliers: Supplier[];
+  salesInvoices: SalesInvoiceRecord[];
+  purchaseEntries: PurchaseEntryRecord[];
+  quotations: QuotationRecord[];
+  challans: DeliveryChallanRecord[];
+  returnNotes: ReturnNoteRecord[];
+  letterPad: LetterPadData;
+  ledgerEntries: LedgerEntry[];
+  complianceRecords: ComplianceRecord[];
+  columnProfiles: Record<ColumnTarget, ColumnConfig[]>;
+  monthlyChart: Array<{ month: string; salesLakhs: number; purchaseLakhs: number }>;
+  quickActionIds: string[];
+}
+
+export interface ScannedPurchaseDraft {
+  supplierName: string;
+  supplierInvoiceNo: string;
+  invoiceDate: string;
+  confidence: number;
+  lineItems: Array<{
+    medicineName: string;
+    manufacturer: string;
+    pack: string;
+    batchNo: string;
+    expiry: string;
+    qty: number;
+    freeQty: number;
+    mrp: number;
+    purchaseRate: number;
+    gstPercent: number;
+    hsnCode: string;
+  }>;
+}

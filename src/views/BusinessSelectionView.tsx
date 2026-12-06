@@ -1,0 +1,366 @@
+import React, { useState } from 'react';
+import { useApp } from '../context/AppContext';
+import { BrandLogo } from '../components/LayoutShell';
+import { Modal } from '../components/Modal';
+import { FirmProfile } from '../types';
+
+export const BusinessSelectionView: React.FC = () => {
+  const {
+    firms,
+    activeFirmId,
+    setActiveFirm,
+    saveFirmProfile,
+    navigate,
+    language,
+    toggleLanguage,
+    t,
+    darkMode,
+    toggleDarkMode,
+  } = useApp();
+
+  const [editingFirm, setEditingFirm] = useState<FirmProfile | null>(null);
+
+  const openAddFirm3 = () => {
+    setEditingFirm({
+      id: `firm-${Date.now()}`,
+      slotNumber: 3,
+      initials: 'GT',
+      name: '',
+      businessType: 'General Trade',
+      owner: '',
+      fy: 'FY 2026–27',
+      gstin: '',
+      drugLicence: '',
+      invoicePrefix: 'GTR/26-27/',
+      bankName: 'SBI Bank',
+      bankAccount: 'SBI · ••1024',
+      address: '',
+      jurisdiction: 'Subject to Local Jurisdiction',
+    });
+  };
+
+  const handleSaveFirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFirm || !editingFirm.name.trim()) return;
+    const words = editingFirm.name.trim().split(/\s+/);
+    const initials =
+      editingFirm.initials.trim() ||
+      (words.length >= 2 ? words[0][0] + words[1][0] : words[0].slice(0, 2)).toUpperCase();
+    saveFirmProfile({ ...editingFirm, initials });
+    setEditingFirm(null);
+  };
+
+  return (
+    <div className="min-h-screen bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background flex flex-col">
+      {/* Top App Bar */}
+      <header className="sticky top-0 z-20 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant px-4 md:px-6 py-3 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <BrandLogo className="w-9 h-9 rounded-md border border-light-outline-variant dark:border-dark-outline-variant" />
+          <div>
+            <h1 className="font-headline text-title-lg text-light-primary dark:text-dark-primary leading-tight">
+              MY INVOICE
+            </h1>
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {t('Smart Billing & Business Management', 'स्मार्ट बिलिंग और व्यापार प्रबंधन')}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleDarkMode}
+            aria-label="Toggle theme"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              {darkMode ? 'light_mode' : 'dark_mode'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleLanguage}
+            aria-label="Language EN/HI"
+            className="inline-flex items-center justify-center px-2.5 h-8 rounded-full bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary text-label-sm font-body whitespace-nowrap"
+          >
+            {language === 'en' ? 'EN / हिं' : 'हिं / EN'}
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 w-full max-w-[440px] md:max-w-[960px] mx-auto px-4 md:px-6 py-6 flex flex-col gap-5">
+        <section className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
+              {t('Select Business Profile', 'व्यापार प्रोफ़ाइल चुनें')}
+            </h2>
+            <span className="text-label-sm text-light-secondary dark:text-dark-secondary font-medium">
+              {firms.length} of 3 Firms Configured
+            </span>
+          </div>
+          <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty max-w-2xl">
+            Manage up to three independent firms. Each firm keeps its own invoices, GSTIN, Drug Licence, stock, and ledgers completely separated.
+          </p>
+        </section>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+          {firms.map((firm) => {
+            const isActive = firm.id === activeFirmId;
+            return (
+              <article
+                key={firm.id}
+                className={`p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${
+                  isActive
+                    ? 'border-2 border-light-primary dark:border-dark-primary shadow-sm'
+                    : 'border border-light-outline-variant dark:border-dark-outline-variant'
+                }`}
+              >
+                <div className="flex flex-col gap-3">
+                  <header className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-11 h-11 rounded-md flex items-center justify-center font-headline text-title-lg shrink-0 ${
+                          isActive
+                            ? 'bg-light-primary text-light-on-primary'
+                            : 'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
+                        }`}
+                      >
+                        {firm.initials}
+                      </div>
+                      <div className="min-w-0">
+                        <span className="font-body text-label-sm text-light-secondary dark:text-dark-secondary">
+                          Business {firm.slotNumber} · {firm.businessType}
+                        </span>
+                        <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface leading-snug truncate">
+                          {firm.name}
+                        </h3>
+                        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                          Owner: {firm.owner} · {firm.fy}
+                        </p>
+                      </div>
+                    </div>
+                    {isActive && (
+                      <span className="px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm shrink-0">
+                        Active
+                      </span>
+                    )}
+                  </header>
+
+                  <div className="grid grid-cols-2 gap-2.5 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container">
+                    <div>
+                      <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        GSTIN
+                      </span>
+                      <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all">
+                        {firm.gstin || 'Unregistered'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Drug Licence
+                      </span>
+                      <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all">
+                        {firm.drugLicence || 'N/A'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Invoice Prefix
+                      </span>
+                      <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">
+                        {firm.invoicePrefix}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        Bank A/C
+                      </span>
+                      <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                        {firm.bankAccount}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <footer className="flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                  <button
+                    type="button"
+                    onClick={() => setEditingFirm(firm)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-body text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container whitespace-nowrap"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      edit
+                    </span>
+                    <span>Edit Profile</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveFirm(firm.id);
+                      navigate('dashboard');
+                    }}
+                    className={`inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${
+                      isActive
+                        ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                        : 'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
+                    }`}
+                  >
+                    <span>{isActive ? 'Open Dashboard' : 'Switch to Firm'}</span>
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      arrow_forward
+                    </span>
+                  </button>
+                </footer>
+              </article>
+            );
+          })}
+
+          {firms.length < 3 && (
+            <button
+              type="button"
+              onClick={openAddFirm3}
+              className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border-2 border-dashed border-light-outline dark:border-dark-outline flex items-center justify-between gap-3 hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high transition-colors text-left"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-md bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
+                    add_business
+                  </span>
+                </div>
+                <div>
+                  <h3 className="font-body text-title-md text-light-primary dark:text-dark-primary">
+                    Add Business 3
+                  </h3>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Pharma Wholesale, Retail, or General Trade
+                  </p>
+                </div>
+              </div>
+              <span className="material-symbols-outlined text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true">
+                add_circle
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Data Isolation Note */}
+        <div className="p-3 rounded-md bg-light-secondary-container/50 dark:bg-dark-secondary-container/30 flex items-start gap-2.5">
+          <span className="material-symbols-outlined text-light-secondary dark:text-dark-secondary text-title-md shrink-0 mt-0.5" aria-hidden="true">
+            verified_user
+          </span>
+          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Local-first offline storage with encrypted backup. Each firm maintains isolated inventory, invoices, GSTIN, and ledgers with zero subscription fees.
+          </p>
+        </div>
+      </main>
+
+      <Modal
+        open={Boolean(editingFirm)}
+        title={editingFirm && firms.some((f) => f.id === editingFirm.id) ? 'Edit Business Profile' : 'Add Business Profile'}
+        onClose={() => setEditingFirm(null)}
+      >
+        {editingFirm && (
+          <form onSubmit={handleSaveFirm} className="flex flex-col gap-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Business / Firm Name *</span>
+              <input
+                required
+                type="text"
+                value={editingFirm.name}
+                onChange={(e) => setEditingFirm({ ...editingFirm, name: e.target.value })}
+                placeholder="e.g. Sahyadri Surgical Supplies"
+                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Type</span>
+                <select
+                  value={editingFirm.businessType}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, businessType: e.target.value as FirmProfile['businessType'] })}
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                >
+                  <option value="Wholesale">Wholesale</option>
+                  <option value="Retail">Retail</option>
+                  <option value="General Trade">General Trade</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Owner Name</span>
+                <input
+                  type="text"
+                  value={editingFirm.owner}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, owner: e.target.value })}
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">GSTIN</span>
+                <input
+                  type="text"
+                  value={editingFirm.gstin}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, gstin: e.target.value.toUpperCase() })}
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Drug Licence No</span>
+                <input
+                  type="text"
+                  value={editingFirm.drugLicence}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, drugLicence: e.target.value.toUpperCase() })}
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Invoice Prefix</span>
+                <input
+                  type="text"
+                  value={editingFirm.invoicePrefix}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, invoicePrefix: e.target.value })}
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Bank A/C Label</span>
+                <input
+                  type="text"
+                  value={editingFirm.bankAccount}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, bankAccount: e.target.value })}
+                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                />
+              </label>
+            </div>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Address</span>
+              <input
+                type="text"
+                value={editingFirm.address}
+                onChange={(e) => setEditingFirm({ ...editingFirm, address: e.target.value })}
+                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              />
+            </label>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingFirm(null)}
+                className="flex-1 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-md"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg"
+              >
+                Save Firm
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+    </div>
+  );
+};

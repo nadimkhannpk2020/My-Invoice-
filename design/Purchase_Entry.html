@@ -1,0 +1,321 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Purchase Entry — MY INVOICE</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="076b2ddb9b003a8f===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#137333',
+        'on-success': '#FFFFFF',
+        'success-container': '#E6F4EA',
+        'on-success-container': '#0D5224',
+        'warning': '#B06000',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF7E0',
+        'on-warning-container': '#7A4100',
+        'light-primary': '#001539',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#102A56',
+        'light-on-primary-container': '#D8E2FF',
+        'light-secondary': '#006A69',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#E0F4F3',
+        'light-on-secondary-container': '#004746',
+        'light-tertiary': '#291000',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#482000',
+        'light-on-tertiary-container': '#FFDCC6',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F6F8FC',
+        'light-on-background': '#1B1B1F',
+        'light-surface': '#F6F8FC',
+        'light-surface-dim': '#DBD9DE',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F1F4FA',
+        'light-surface-container': '#EAEFF7',
+        'light-surface-container-high': '#E2E8F2',
+        'light-surface-container-highest': '#D8E0EC',
+        'light-on-surface': '#1B1B1F',
+        'light-surface-variant': '#E1E2EC',
+        'light-on-surface-variant': '#44474F',
+        'light-outline': '#747780',
+        'light-outline-variant': '#C4C6D0',
+        'light-inverse-surface': '#2F3034',
+        'light-inverse-on-surface': '#F2F0F4',
+        'light-inverse-primary': '#B0C6FC',
+        'dark-primary': '#B0C6FC',
+        'dark-on-primary': '#162F5B',
+        'dark-primary-container': '#102A56',
+        'dark-on-primary-container': '#D8E2FF',
+        'dark-secondary': '#7CD5D3',
+        'dark-on-secondary': '#003736',
+        'dark-secondary-container': '#00504F',
+        'dark-on-secondary-container': '#A2FCFA',
+        'dark-tertiary': '#FDB789',
+        'dark-on-tertiary': '#4F2503',
+        'dark-tertiary-container': '#482000',
+        'dark-on-tertiary-container': '#FFDCC6',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#121316',
+        'dark-on-background': '#E3E2E6',
+        'dark-surface': '#121316',
+        'dark-surface-dim': '#121316',
+        'dark-surface-bright': '#38393D',
+        'dark-surface-container-lowest': '#0D0E11',
+        'dark-surface-container-low': '#1B1B1F',
+        'dark-surface-container': '#1F1F23',
+        'dark-surface-container-high': '#292A2D',
+        'dark-surface-container-highest': '#343538',
+        'dark-on-surface': '#E3E2E6',
+        'dark-surface-variant': '#44474F',
+        'dark-on-surface-variant': '#C4C6D0',
+        'dark-outline': '#8E909A',
+        'dark-outline-variant': '#44474F',
+        'dark-inverse-surface': '#E3E2E6',
+        'dark-inverse-on-surface': '#2F3034',
+        'dark-inverse-primary': '#485E8D',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '24px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'mono-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '220ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Spline+Sans+Mono:wght@500&amp;family=Wix+Madefor+Display:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background font-body antialiased">
+  <div class="min-h-screen max-w-[390px] mx-auto bg-light-surface dark:bg-dark-surface flex flex-col pb-24">
+
+    <header class="sticky top-0 z-20 bg-light-primary text-light-on-primary px-page-margin py-gutter-md flex items-center justify-between gap-gutter-sm shadow-sm">
+      <div class="flex items-center gap-gutter-sm">
+        <a href="../dashboard/Dashboard.html" aria-label="Back" class="inline-flex items-center justify-center w-8 h-8 rounded-full hover:bg-light-primary-container">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">arrow_back</span>
+        </a>
+        <div>
+          <h1 data-design-text-token="title-lg" class="font-headline text-title-lg leading-tight">Purchase Entry</h1>
+          <p data-design-text-token="label-sm" class="font-body text-label-sm text-light-on-primary-container">Updates Batch Stock &amp; GST Input</p>
+        </div>
+      </div>
+      <span class="px-gutter-sm py-1 rounded-full bg-light-secondary text-light-on-secondary text-label-sm">PUR-2092</span>
+    </header>
+
+    <main class="flex-1 px-page-margin py-gutter-md flex flex-col gap-gutter-md">
+
+      <!-- AI Scan / Voice / Barcode Quick Entry Bar -->
+      <section class="grid grid-cols-3 gap-gutter-sm">
+        <button type="button" class="p-gutter-sm rounded-md bg-light-secondary-container text-light-on-secondary-container flex flex-col items-center gap-1">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">document_scanner</span>
+          <span data-design-text-token="label-sm" class="text-label-sm">AI Scan Bill</span>
+        </button>
+        <button type="button" class="p-gutter-sm rounded-md bg-light-surface-container-lowest border border-light-outline-variant text-light-primary flex flex-col items-center gap-1">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">mic</span>
+          <span data-design-text-token="label-sm" class="text-label-sm">Voice Entry</span>
+        </button>
+        <button type="button" class="p-gutter-sm rounded-md bg-light-surface-container-lowest border border-light-outline-variant text-light-primary flex flex-col items-center gap-1">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">qr_code_scanner</span>
+          <span data-design-text-token="label-sm" class="text-label-sm">Barcode</span>
+        </button>
+      </section>
+
+      <!-- Multipurpose 3-Form Architecture Selector -->
+      <section aria-label="Purchase Form Type" class="flex flex-col gap-gutter-xs">
+        <div class="grid grid-cols-3 gap-gutter-xs p-1 rounded-md bg-light-surface-container border border-light-outline-variant">
+          <button type="button" data-pur-tab="pharma" onclick="switchPurchaseForm(&#39;pharma&#39;)" class="py-1.5 px-1 rounded-sm bg-light-primary text-light-on-primary text-label-sm font-body text-center">Form 1: Pharmacy</button>
+          <button type="button" data-pur-tab="surgical" onclick="switchPurchaseForm(&#39;surgical&#39;)" class="py-1.5 px-1 rounded-sm text-light-on-surface-variant text-label-sm font-body text-center">Form 2: Supply</button>
+          <button type="button" data-pur-tab="general" onclick="switchPurchaseForm(&#39;general&#39;)" class="py-1.5 px-1 rounded-sm text-light-on-surface-variant text-label-sm font-body text-center">Form 3: General</button>
+        </div>
+      </section>
+
+      <!-- Supplier & Bill Metadata -->
+      <section class="p-gutter-md rounded-lg bg-light-surface-container-lowest border border-light-outline-variant flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <div>
+            <span data-design-text-token="label-sm" class="text-label-sm text-light-on-surface-variant">Supplier / Stockist</span>
+            <p data-design-text-token="title-md" class="font-body text-title-md text-light-on-surface">Cipla Healthcare Depot</p>
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant">GSTIN: 27AAACC1450K1Z8 · DL: MH-TH1-20B-112</p>
+          </div>
+          <span class="material-symbols-outlined text-light-on-surface-variant" aria-hidden="true">expand_more</span>
+        </div>
+        <div class="grid grid-cols-2 gap-gutter-sm pt-gutter-xs border-t border-light-outline-variant">
+          <label class="flex flex-col gap-1">
+            <span class="text-label-sm text-light-on-surface-variant">Supplier Inv No</span>
+            <input type="text" value="CPL/MH/88412" class="px-2 py-1.5 rounded-md border border-light-outline-variant font-mono text-mono-sm">
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-label-sm text-light-on-surface-variant">Purchase Date</span>
+            <input type="text" value="05/12/2026" class="px-2 py-1.5 rounded-md border border-light-outline-variant font-body text-body-sm">
+          </label>
+        </div>
+      </section>
+
+      <!-- Purchase Items Table -->
+      <section class="flex flex-col gap-gutter-xs">
+        <div class="flex items-center justify-between gap-gutter-sm">
+          <h2 id="pur-table-title" data-design-text-token="label-md" class="font-body text-label-md">Medicine Items (2)</h2>
+          <div class="flex items-center gap-gutter-xs">
+            <button type="button" onclick="document.getElementById(&#39;pur-col-bar&#39;).classList.toggle(&#39;hidden&#39;)" class="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-body">
+              <span class="material-symbols-outlined text-title-md" aria-hidden="true">add_box</span>
+              <span>+ Add Column</span>
+            </button>
+            <a href="../column-manager/ColumnManager.html" class="px-gutter-sm py-1 rounded-md border border-light-outline-variant bg-light-surface-container-lowest text-light-primary text-label-sm font-body">Customize</a>
+          </div>
+        </div>
+
+        <div id="pur-col-bar" class="hidden p-gutter-sm rounded-md bg-light-surface-container-low border border-light-outline-variant flex flex-wrap items-center gap-1.5">
+          <span class="text-label-sm text-light-on-surface-variant mr-1">Toggle (+/-):</span>
+          <button type="button" class="px-2 py-0.5 rounded-full bg-light-primary text-light-on-primary text-label-sm">- Batch</button>
+          <button type="button" class="px-2 py-0.5 rounded-full bg-light-primary text-light-on-primary text-label-sm">- Exp</button>
+          <button type="button" class="px-2 py-0.5 rounded-full bg-light-primary text-light-on-primary text-label-sm">- HSN</button>
+          <button type="button" class="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-dashed border-light-secondary text-light-secondary text-label-sm">+ Serial No</button>
+        </div>
+
+        <div data-component-id="table-standard" data-component-type="table" data-component-variant="standard" class="w-full overflow-x-auto rounded-md border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface">
+          <table class="w-full text-left border-collapse text-body-sm tabular-nums">
+            <thead class="bg-light-primary text-light-on-primary">
+              <tr>
+                <th id="pur-col-item" class="px-2.5 py-2 whitespace-nowrap">Medicine Name</th>
+                <th class="px-2.5 py-2 whitespace-nowrap">Batch</th>
+                <th class="px-2.5 py-2 whitespace-nowrap">Exp</th>
+                <th class="px-2.5 py-2 whitespace-nowrap text-right">MRP</th>
+                <th class="px-2.5 py-2 whitespace-nowrap text-right">Pur Rate</th>
+                <th class="px-2.5 py-2 whitespace-nowrap text-right">Qty+Free</th>
+                <th class="px-2.5 py-2 whitespace-nowrap text-right">GST%</th>
+                <th class="px-2.5 py-2 whitespace-nowrap text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline-variant">
+              <tr>
+                <td class="px-2.5 py-2 whitespace-nowrap font-medium">Azithral 500mg <span class="block text-[11px] text-light-on-surface-variant">Alembic · 1x5</span></td>
+                <td class="px-2.5 py-2 font-mono text-mono-sm">AZ7712K</td>
+                <td class="px-2.5 py-2 whitespace-nowrap">09/2028</td>
+                <td class="px-2.5 py-2 text-right">131.00</td>
+                <td class="px-2.5 py-2 text-right">89.40</td>
+                <td class="px-2.5 py-2 text-right">200 + 20</td>
+                <td class="px-2.5 py-2 text-right">12%</td>
+                <td class="px-2.5 py-2 text-right font-semibold">20,025.60</td>
+              </tr>
+              <tr>
+                <td class="px-2.5 py-2 whitespace-nowrap font-medium">Telma 40mg Tab <span class="block text-[11px] text-light-on-surface-variant">Glenmark · 1x15</span></td>
+                <td class="px-2.5 py-2 font-mono text-mono-sm">TL3091B</td>
+                <td class="px-2.5 py-2 whitespace-nowrap">06/2028</td>
+                <td class="px-2.5 py-2 text-right">224.00</td>
+                <td class="px-2.5 py-2 text-right">152.00</td>
+                <td class="px-2.5 py-2 text-right">150 + 15</td>
+                <td class="px-2.5 py-2 text-right">12%</td>
+                <td class="px-2.5 py-2 text-right font-semibold">25,536.00</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Linked Database Sync Summary -->
+      <section class="p-gutter-md rounded-lg bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-gutter-xs">
+        <span data-design-text-token="label-sm" class="text-label-sm text-light-primary font-semibold">Linked ERP Posting</span>
+        <div class="flex flex-wrap gap-1.5">
+          <span class="px-2 py-0.5 rounded-full bg-success-container text-on-success-container text-[11px]">Batch Stock +385</span>
+          <span class="px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container text-[11px]">GST Input +₹4,881.60</span>
+          <span class="px-2 py-0.5 rounded-full bg-light-surface-container-lowest border border-light-outline-variant text-[11px]">Supplier Ledger Cr</span>
+        </div>
+      </section>
+
+    </main>
+
+    <footer class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[390px] z-30 bg-light-surface-container-lowest border-t border-light-outline-variant px-page-margin py-gutter-md flex items-center justify-between gap-gutter-md">
+      <div>
+        <span class="block text-label-sm text-light-on-surface-variant">Net Purchase Total</span>
+        <span data-design-text-token="headline-md" class="font-headline text-headline-md text-light-primary tabular-nums">₹45,561.60</span>
+      </div>
+      <a href="../batch-stock/BatchStock.html" class="px-gutter-xl py-gutter-md rounded-md bg-light-primary text-light-on-primary font-body text-label-lg">
+        <span data-design-text-token="label-lg">Save &amp; Post Stock</span>
+      </a>
+    </footer>
+
+  </div>
+  <script>
+    function switchPurchaseForm(mode) {
+      document.querySelectorAll('[data-pur-tab]').forEach(function (btn) {
+        var active = btn.getAttribute('data-pur-tab') === mode;
+        btn.classList.toggle('bg-light-primary', active);
+        btn.classList.toggle('text-light-on-primary', active);
+        btn.classList.toggle('text-light-on-surface-variant', !active);
+      });
+      var isPharma = mode === 'pharma';
+      var title = document.getElementById('pur-table-title');
+      var col = document.getElementById('pur-col-item');
+      if (title) title.textContent = isPharma ? 'Medicine Items (2)' : 'Product / Item List (2)';
+      if (col) col.textContent = isPharma ? 'Medicine Name' : 'Product / Item Name';
+    }
+  </script>
+
+
+</body></html>
