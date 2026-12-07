@@ -8,12 +8,14 @@ import {
   ColumnConfig,
   DeliveryChallanRecord,
   FirmProfile,
+  formatBankDetailsParts,
   isPharmacyFirm,
   LedgerEntry,
   LetterPadData,
   PurchaseEntryRecord,
   QuotationRecord,
   SalesInvoiceRecord,
+  shouldPrintBankDetails,
 } from '../types';
 import { numberToIndianWords } from './formatters';
 import { triggerBlobDownload } from './exportUtils';
@@ -85,7 +87,13 @@ function sanitizeFileName(filename: string, fallbackExt = ''): string {
   return cleaned || `Document${fallbackExt}`;
 }
 
-function addFirmHeader(doc: jsPDF, firm: FirmProfile, docTitle: string, rightLines: string[]): number {
+function addFirmHeader(
+  doc: jsPDF,
+  firm: FirmProfile,
+  docTitle: string,
+  rightLines: string[],
+  showDrugLicence = true
+): number {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pharmacy = isPharmacyFirm(firm);
   doc.setFillColor(0, 21, 57); // #001539 Deep Royal Navy
@@ -101,7 +109,7 @@ function addFirmHeader(doc: jsPDF, firm: FirmProfile, docTitle: string, rightLin
   const contactLine = [firm.phone, firm.email].filter(Boolean).join('  |  ');
   doc.text(firm.address || '', 12, 15);
   const regParts = [`GSTIN: ${firm.gstin || 'URP'}`];
-  if (pharmacy && firm.drugLicence) {
+  if (pharmacy && showDrugLicence && firm.drugLicence) {
     regParts.push(`DL: ${firm.drugLicence}`);
   }
   if (contactLine) {
@@ -127,9 +135,11 @@ function addFirmHeader(doc: jsPDF, firm: FirmProfile, docTitle: string, rightLin
 export function generateInvoicePDFBlob(
   firm: FirmProfile,
   inv: SalesInvoiceRecord,
-  customColumns?: ColumnConfig[]
+  customColumns?: ColumnConfig[],
+  options?: { showBank?: boolean; showSignatory?: boolean; showDrugLicence?: boolean }
 ): Blob {
   const pharmacy = isPharmacyFirm(firm);
+  const showDl = options?.showDrugLicence !== false;
   const visibleCustomCols = (customColumns || []).filter((c) => c.visible && c.isCustom);
   const showBatchExp =
     pharmacy || inv.items.some((item) => Boolean(item.batchNo?.trim() || item.expiry?.trim()));
@@ -152,10 +162,13 @@ export function generateInvoicePDFBlob(
   const landscape = headers.length >= 13;
   const doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
-  let y = addFirmHeader(doc, firm, 'TAX INVOICE', [
-    `Invoice No: ${inv.invoiceNo}`,
-    `Date: ${inv.date}  |  ${inv.fy || firm.fy}`,
-  ]);
+  let y = addFirmHeader(
+    doc,
+    firm,
+    'TAX INVOICE',
+    [`Invoice No: ${inv.invoiceNo}`, `Date: ${inv.date}  |  ${inv.fy || firm.fy}`],
+    showDl
+  );
 
   // Buyer & Tax Mode block
   const buyerContacts = [inv.customerPhone, inv.customerEmail].filter(Boolean).join('  |  ');
@@ -172,7 +185,7 @@ export function generateInvoicePDFBlob(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.3);
   const buyerRegParts = [`GSTIN: ${inv.customerGstin || 'URP'}`];
-  if (pharmacy && inv.customerDl) {
+  if (pharmacy && showDl && inv.customerDl) {
     buyerRegParts.push(`DL: ${inv.customerDl}`);
   }
   doc.text(buyerRegParts.join('   |   '), 15, y + 11);
@@ -202,7 +215,28 @@ export function generateInvoicePDFBlob(
     { align: 'right' }
   );
 
-  y += boxHeight + 5;
+  y += boxHeight + 4;
+
+  // Optional Remarks / Order Reference strip (printed ONLY when at least one field is filled)
+  const orderRefParts: string[] = [];
+  if (inv.orderNo?.trim()) orderRefParts.push(`Order No: ${inv.orderNo.trim()}`);
+  if (inv.orderDate?.trim()) orderRefParts.push(`Order Date: ${inv.orderDate.trim()}`);
+  if (inv.remarks?.trim()) orderRefParts.push(`Remarks: ${inv.remarks.trim()}`);
+  if (orderRefParts.length > 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const refLines = doc.splitTextToSize(orderRefParts.join('   |   '), pageWidth - 30) as string[];
+    const stripHeight = Math.max(7.5, refLines.length * 4 + 3.5);
+    doc.setDrawColor(215, 222, 234);
+    doc.setFillColor(250, 251, 254);
+    doc.roundedRect(12, y, pageWidth - 24, stripHeight, 1.5, 1.5, 'FD');
+    doc.setTextColor(45, 52, 68);
+    doc.text(refLines, 15, y + 4.8);
+    doc.setTextColor(27, 27, 31);
+    y += stripHeight + 3.5;
+  } else {
+    y += 1;
+  }
 
   // Line Items Table with live GST Amt & Gross Amt
   const tableRows = inv.items.map((item, idx) => {
@@ -257,18 +291,30 @@ export function generateInvoicePDFBlob(
 
   const finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || y + 30) + 6;
 
-  // Amount in words + Totals box
+  // Amount in words + Conditional Bank Details + Totals box
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.text('Amount in Words:', 12, finalY);
   doc.setFont('helvetica', 'normal');
-  doc.text(numberToIndianWords(inv.grandTotal), 12, finalY + 5, { maxWidth: 105 });
+  const wordsLines = doc.splitTextToSize(numberToIndianWords(inv.grandTotal), 105) as string[];
+  doc.text(wordsLines, 12, finalY + 5);
 
-  doc.setFontSize(8.5);
-  doc.text(`Bank: ${firm.bankName}  |  A/C: ${firm.bankAccount}`, 12, finalY + 15);
+  let leftFooterY = finalY + 5 + wordsLines.length * 4.2 + 2;
+  const printBank = shouldPrintBankDetails(firm, options?.showBank);
+  const bankParts = printBank ? formatBankDetailsParts(firm) : [];
+  if (printBank && bankParts.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(0, 21, 57);
+    const bankLines = doc.splitTextToSize(bankParts.join('  |  '), 105) as string[];
+    doc.text(bankLines, 12, leftFooterY);
+    leftFooterY += bankLines.length * 4.2 + 1.5;
+  }
+
+  doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(90, 95, 110);
-  doc.text(firm.jurisdiction || 'Subject to Local Jurisdiction', 12, finalY + 20);
+  doc.text(firm.jurisdiction || 'Subject to Local Jurisdiction', 12, leftFooterY);
   doc.setTextColor(27, 27, 31);
 
   const summaryX = pageWidth - 78;
@@ -296,13 +342,15 @@ export function generateInvoicePDFBlob(
   doc.text('GRAND TOTAL', summaryX, sy + 4.5);
   doc.text(fmtRs(inv.grandTotal), pageWidth - 14, sy + 4.5, { align: 'right' });
 
-  doc.setTextColor(27, 27, 31);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text(`For ${firm.name}`, pageWidth - 12, sy + 18, { align: 'right' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text('Authorized Signatory', pageWidth - 12, sy + 23, { align: 'right' });
+  if (options?.showSignatory !== false) {
+    doc.setTextColor(27, 27, 31);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.text(`For ${firm.name}`, pageWidth - 12, sy + 18, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text('Authorized Signatory', pageWidth - 12, sy + 23, { align: 'right' });
+  }
 
   return doc.output('blob');
 }
@@ -372,13 +420,34 @@ export function generatePurchasePDFBlob(
     { align: 'right' }
   );
 
-  y += 22;
+  y += 20;
+
+  const purchaseRefParts: string[] = [];
+  if (purchase.orderNo?.trim()) purchaseRefParts.push(`Order No: ${purchase.orderNo.trim()}`);
+  if (purchase.orderDate?.trim()) purchaseRefParts.push(`Order Date: ${purchase.orderDate.trim()}`);
+  if (purchase.remarks?.trim()) purchaseRefParts.push(`Remarks: ${purchase.remarks.trim()}`);
+  if (purchaseRefParts.length > 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const refLines = doc.splitTextToSize(purchaseRefParts.join('   |   '), pageWidth - 30) as string[];
+    const stripHeight = Math.max(7.5, refLines.length * 4 + 3.5);
+    doc.setDrawColor(215, 222, 234);
+    doc.setFillColor(250, 251, 254);
+    doc.roundedRect(12, y, pageWidth - 24, stripHeight, 1.5, 1.5, 'FD');
+    doc.setTextColor(45, 52, 68);
+    doc.text(refLines, 15, y + 4.8);
+    doc.setTextColor(27, 27, 31);
+    y += stripHeight + 3.5;
+  } else {
+    y += 2;
+  }
 
   let computedTaxable = 0;
   let computedGst = 0;
 
   const bodyRows = purchase.items.map((item, idx) => {
-    const lineBase = item.qty * item.purRate;
+    const grossBase = item.qty * item.purRate;
+    const lineBase = grossBase * (1 - (item.discountPercent || 0) / 100);
     const taxable =
       taxMode === 'incl' ? lineBase / (1 + (item.gstPercent || 0) / 100) : lineBase;
     const gstAmt =

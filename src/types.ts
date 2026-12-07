@@ -43,7 +43,7 @@ export interface ColumnConfig {
 
 export interface FirmProfile {
   id: string;
-  slotNumber: 1 | 2 | 3 | 4 | 5;
+  slotNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   firmType?: FirmIndustryType;
   initials: string;
   name: string;
@@ -61,6 +61,9 @@ export interface FirmProfile {
   invoicePrefix: string;
   bankName: string;
   bankAccount: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  printBankDetails?: boolean;
   address: string;
   jurisdiction: string;
   phone?: string;
@@ -70,7 +73,37 @@ export interface FirmProfile {
 export function isPharmacyFirm(firm?: FirmProfile | null): boolean {
   if (!firm) return true;
   if (firm.firmType) return firm.firmType === 'pharmacy';
-  return firm.slotNumber === 1;
+  return firm.slotNumber === 1 || firm.slotNumber === 6;
+}
+
+export function hasAnyBankDetails(firm?: FirmProfile | null): boolean {
+  if (!firm) return false;
+  return Boolean(
+    firm.bankName?.trim() ||
+      firm.bankAccount?.trim() ||
+      firm.bankIfsc?.trim() ||
+      firm.bankBranch?.trim()
+  );
+}
+
+export function shouldPrintBankDetails(
+  firm?: FirmProfile | null,
+  overrideToggle?: boolean
+): boolean {
+  if (!firm) return false;
+  if (!hasAnyBankDetails(firm)) return false;
+  if (typeof overrideToggle === 'boolean') return overrideToggle;
+  return firm.printBankDetails !== false;
+}
+
+export function formatBankDetailsParts(firm?: FirmProfile | null): string[] {
+  if (!firm) return [];
+  const parts: string[] = [];
+  if (firm.bankName?.trim()) parts.push(`Bank: ${firm.bankName.trim()}`);
+  if (firm.bankAccount?.trim()) parts.push(`A/C: ${firm.bankAccount.trim()}`);
+  if (firm.bankIfsc?.trim()) parts.push(`IFSC: ${firm.bankIfsc.trim()}`);
+  if (firm.bankBranch?.trim()) parts.push(`Branch: ${firm.bankBranch.trim()}`);
+  return parts;
 }
 
 export interface MedicineItem {
@@ -89,6 +122,7 @@ export interface MedicineItem {
   saleRate: number;
   schedule: DrugSchedule;
   barcode: string;
+  rackLocation?: string;
   minStock: number;
   reorderLevel: number;
   rxRequired: boolean;
@@ -103,6 +137,7 @@ export interface BatchStockItem {
   manufacturer: string;
   batchNo: string;
   expiry: string; // MM/YYYY (optional for non-pharmacy)
+  rackLocation?: string;
   openPur: number;
   soldFree: number;
   returnsAdj: number;
@@ -200,6 +235,9 @@ export interface SalesInvoiceRecord {
   roundOff: number;
   grandTotal: number;
   fy?: string;
+  orderNo?: string;
+  orderDate?: string;
+  remarks?: string;
 }
 
 export interface PurchaseLineItem {
@@ -210,9 +248,11 @@ export interface PurchaseLineItem {
   pack: string;
   batchNo: string;
   expiry: string;
+  rackLocation?: string;
   hsn: string;
   mrp: number;
   purRate: number;
+  discountPercent?: number;
   qty: number;
   freeQty: number;
   gstPercent: number;
@@ -236,6 +276,9 @@ export interface PurchaseEntryRecord {
   gstInput: number;
   netTotal: number;
   fy?: string;
+  orderNo?: string;
+  orderDate?: string;
+  remarks?: string;
 }
 
 export interface QuotationRecord {
@@ -357,7 +400,9 @@ export interface ScannedPurchaseDraft {
     freeQty: number;
     mrp: number;
     purchaseRate: number;
+    discountPercent?: number;
     gstPercent: number;
     hsnCode: string;
+    rackLocation?: string;
   }>;
 }

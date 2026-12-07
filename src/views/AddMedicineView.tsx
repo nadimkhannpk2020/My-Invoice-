@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
+import { VoiceCommandModal } from '../components/VoiceCommandModal';
 import { DrugSchedule } from '../types';
+import { parseItemMasterVoiceCommand } from '../utils/voiceCommandUtils';
 
 export const AddMedicineView: React.FC = () => {
-  const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, navigate, showToast } = useApp();
+  const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, navigate, language, showToast } = useApp();
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
 
   const existing = useMemo(
     () => workspace.medicines.find((m) => m.id === editingMedicineId) || null,
@@ -26,10 +29,34 @@ export const AddMedicineView: React.FC = () => {
   const [saleRate, setSaleRate] = useState<number>(existing?.saleRate ?? (isPharmacy ? 168.0 : 0));
   const [schedule, setSchedule] = useState<DrugSchedule>(existing?.schedule ?? (isPharmacy ? 'H' : 'OTC'));
   const [barcode, setBarcode] = useState(existing?.barcode ?? '');
+  const [rackLocation, setRackLocation] = useState(existing?.rackLocation ?? '');
   const [minStock, setMinStock] = useState<number>(existing?.minStock ?? 20);
   const [reorderLevel, setReorderLevel] = useState<number>(existing?.reorderLevel ?? 50);
   const [rxRequired, setRxRequired] = useState<boolean>(existing?.rxRequired ?? isPharmacy);
   const [active, setActive] = useState<boolean>(existing?.active ?? true);
+
+  const handleVoiceFill = (transcript: string) => {
+    const parsed = parseItemMasterVoiceCommand(transcript);
+    if (parsed.name) setName(parsed.name);
+    if (parsed.pack) setPack(parsed.pack);
+    if (parsed.hsn) setHsn(parsed.hsn);
+    if (parsed.gstPercent !== undefined) setGstPercent(parsed.gstPercent);
+    if (parsed.mrp !== undefined) {
+      setMrp(parsed.mrp);
+      if (parsed.purRate === undefined && purRate === 0) {
+        setPurRate(Math.round(parsed.mrp * 0.72 * 100) / 100);
+      }
+      if (parsed.saleRate === undefined && saleRate === 0) {
+        setSaleRate(Math.round(parsed.mrp * 0.85 * 100) / 100);
+      }
+    }
+    if (parsed.purRate !== undefined) setPurRate(parsed.purRate);
+    if (parsed.saleRate !== undefined) setSaleRate(parsed.saleRate);
+    if (parsed.rackLocation) setRackLocation(parsed.rackLocation);
+    if (parsed.manufacturer) setManufacturer(parsed.manufacturer);
+    setVoiceModalOpen(false);
+    showToast(`Voice filled ${parsed.name || itemLabel} details — review & save`);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,6 +77,7 @@ export const AddMedicineView: React.FC = () => {
         saleRate,
         schedule: isPharmacy ? schedule : 'OTC',
         barcode: barcode.trim(),
+        rackLocation: rackLocation.trim().toUpperCase(),
         minStock,
         reorderLevel,
         rxRequired: isPharmacy ? rxRequired : false,
@@ -67,20 +95,32 @@ export const AddMedicineView: React.FC = () => {
       subtitle={`${itemLabel} Master · SKU Setup`}
       backTo="medicine-master"
       headerRight={
-        <button
-          type="button"
-          onClick={() => {
-            const generated = `890${Math.floor(1000000000 + Math.random() * 8999999999)}`;
-            setBarcode(generated);
-            showToast(`Scanned/generated barcode ${generated}`);
-          }}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            qr_code_scanner
-          </span>
-          <span>Scan</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setVoiceModalOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-semibold"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              mic
+            </span>
+            <span>Voice Fill</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const generated = `890${Math.floor(1000000000 + Math.random() * 8999999999)}`;
+              setBarcode(generated);
+              showToast(`Scanned/generated barcode ${generated}`);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              qr_code_scanner
+            </span>
+            <span>Scan</span>
+          </button>
+        </div>
       }
       stickyFooter={
         <button
@@ -212,6 +252,7 @@ export const AddMedicineView: React.FC = () => {
                   <option value={12}>12%</option>
                   <option value={5}>5%</option>
                   <option value={18}>18%</option>
+                  <option value={28}>28%</option>
                   <option value={0}>0% (Exempt)</option>
                 </select>
               </label>
@@ -281,6 +322,18 @@ export const AddMedicineView: React.FC = () => {
                 />
               </label>
             </div>
+            <label className="flex flex-col gap-1">
+              <span className="text-label-sm text-light-on-surface-variant">
+                Rack / Shelf Location <span className="opacity-70">(Optional · Syncs with Stock)</span>
+              </span>
+              <input
+                type="text"
+                value={rackLocation}
+                onChange={(e) => setRackLocation(e.target.value.toUpperCase())}
+                placeholder="e.g. R1-A, Shelf 3, Cold-2"
+                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-mono text-mono-sm uppercase"
+              />
+            </label>
             <div className="grid grid-cols-2 gap-2.5">
               <label className="flex flex-col gap-1">
                 <span className="text-label-sm text-light-on-surface-variant">Min Stock Level</span>
@@ -324,6 +377,32 @@ export const AddMedicineView: React.FC = () => {
           </section>
         </div>
       </form>
+
+      <VoiceCommandModal
+        open={voiceModalOpen}
+        title={`Voice Fill ${itemLabel} Form`}
+        subtitle="Speak item name, pack, HSN, GST %, MRP, and rack location to auto-fill."
+        placeholder={
+          isPharmacy
+            ? 'e.g. "Telma 40 pack 1x15 HSN 30049099 GST 12 MRP 224 rack R2-B"'
+            : 'e.g. "Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1"'
+        }
+        submitLabel="Auto-Fill Form Fields"
+        defaultLang={language === 'hi' ? 'hi-IN' : 'en-IN'}
+        examplePhrases={
+          isPharmacy
+            ? [
+                'Telma 40 company Glenmark pack 1x15 HSN 30049099 GST 12 MRP 224 rack R2-B',
+                'Dolo 650 pack 1x15 GST 12 MRP 34 rack R1-A',
+              ]
+            : [
+                'Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1',
+                'LED Flood Light 50W company Philips pack 1 Pc GST 18 MRP 1250 rack A3',
+              ]
+        }
+        onClose={() => setVoiceModalOpen(false)}
+        onApply={handleVoiceFill}
+      />
     </LayoutShell>
   );
 };

@@ -1,17 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
+import { VoiceCommandModal } from '../components/VoiceCommandModal';
 import { useApp } from '../context/AppContext';
 import { Customer } from '../types';
 import { formatINR, formatLakhs } from '../utils/formatters';
+import { parseCustomerVoiceCommand } from '../utils/voiceCommandUtils';
 
 type CustomerFilter = 'all' | 'Retail Pharmacy' | 'Hospital' | 'Wholesale' | 'Overdue';
 
 export const CustomerMasterView: React.FC = () => {
-  const { workspace, isPharmacy, navigate, addCustomer, t } = useApp();
+  const { workspace, isPharmacy, navigate, addCustomer, language, showToast, t } = useApp();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<CustomerFilter>('all');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
 
   const [form, setForm] = useState<{
     name: string;
@@ -101,6 +104,22 @@ export const CustomerMasterView: React.FC = () => {
     navigate('customer-ledger', { customerId: created.id });
   };
 
+  const handleVoiceFillCustomer = (transcript: string) => {
+    const parsed = parseCustomerVoiceCommand(transcript, isPharmacy);
+    setForm((prev) => ({
+      ...prev,
+      name: parsed.name || prev.name,
+      phone: parsed.phone || prev.phone,
+      area: parsed.area || prev.area,
+      gstin: parsed.gstin || prev.gstin,
+      drugLicence: isPharmacy ? parsed.drugLicence || prev.drugLicence : '',
+      email: parsed.email || prev.email,
+    }));
+    setVoiceModalOpen(false);
+    setShowAddModal(true);
+    showToast(`Voice filled ${parsed.name || 'customer'} details — review & save`);
+  };
+
   return (
     <LayoutShell
       title={t('Customer Master', 'ग्राहक मास्टर')}
@@ -108,16 +127,28 @@ export const CustomerMasterView: React.FC = () => {
       backTo="dashboard"
       showBottomNav
       headerRight={
-        <button
-          type="button"
-          onClick={() => setShowAddModal(true)}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            person_add
-          </span>
-          <span>{t('Add', 'जोड़ें')}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setVoiceModalOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold hover:opacity-95"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              mic
+            </span>
+            <span className="hidden sm:inline">Voice Add</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddModal(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              person_add
+            </span>
+            <span>{t('Add', 'जोड़ें')}</span>
+          </button>
+        </div>
       }
     >
       {/* Search Bar */}
@@ -255,6 +286,21 @@ export const CustomerMasterView: React.FC = () => {
         onClose={() => setShowAddModal(false)}
       >
         <form onSubmit={handleCreateCustomer} className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 p-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70">
+            <span className="text-[11px] text-light-on-surface-variant">
+              Dictate Name, Mobile, Address &amp; GSTIN{isPharmacy ? ' / DL' : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => setVoiceModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-secondary text-light-on-secondary text-label-sm font-semibold shrink-0"
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                mic
+              </span>
+              <span>Voice Fill</span>
+            </button>
+          </div>
           <label className="flex flex-col gap-1">
             <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
               {isPharmacy ? 'Pharmacy / Hospital Name *' : 'Customer / Party Name *'}
@@ -424,6 +470,37 @@ export const CustomerMasterView: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      {/* Voice Command Customer Creation Modal */}
+      <VoiceCommandModal
+        open={voiceModalOpen}
+        title="Voice Add Customer / Party"
+        subtitle={
+          isPharmacy
+            ? 'Speak Name, Mobile Number, Address, GSTIN, and Drug License.'
+            : 'Speak Customer Name, Mobile Number, Address, and GSTIN.'
+        }
+        placeholder={
+          isPharmacy
+            ? 'e.g. "Wellness Pharmacy mobile 9820112233 address Dadar West Mumbai GSTIN 27AADCL8821N1Z9 DL MH-MZ2-21-9041"'
+            : 'e.g. "Metro Hardware Traders mobile 9820112233 address Pune GSTIN 27AADCM8821N1Z9"'
+        }
+        submitLabel="Auto-Fill Customer Form"
+        defaultLang={language === 'hi' ? 'hi-IN' : 'en-IN'}
+        examplePhrases={
+          isPharmacy
+            ? [
+                'Wellness Pharmacy mobile 9820112233 address Dadar West Mumbai GSTIN 27AADCL8821N1Z9 DL MH-MZ2-21-9041',
+                'City Care Hospital mobile 9876543210 address Andheri East',
+              ]
+            : [
+                'Metro Hardware Traders mobile 9820112233 address Pimpri Pune GSTIN 27AADCM8821N1Z9',
+                'Apex Auto Garage mobile 9823456789 address Kurla West Mumbai',
+              ]
+        }
+        onClose={() => setVoiceModalOpen(false)}
+        onApply={handleVoiceFillCustomer}
+      />
     </LayoutShell>
   );
 };

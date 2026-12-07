@@ -4,46 +4,38 @@ import { LayoutShell } from '../components/LayoutShell';
 import { ScannedPurchaseDraft } from '../types';
 
 type ScanMode = 'Purchase Invoice' | 'Medicine Pack' | 'Barcode';
+type DraftLineItem = ScannedPurchaseDraft['lineItems'][number];
 
-const INITIAL_DRAFT: ScannedPurchaseDraft = {
-  supplierName: 'Cipla Healthcare',
-  supplierInvoiceNo: 'CPL/MH/88412',
+const EMPTY_DRAFT: ScannedPurchaseDraft = {
+  supplierName: '',
+  supplierInvoiceNo: '',
   invoiceDate: '05/12/2026',
-  confidence: 98,
-  lineItems: [
-    {
-      medicineName: 'Azithral 500mg Tab',
-      manufacturer: 'Alembic',
-      pack: '1x5',
-      batchNo: 'AZ7712K',
-      expiry: '09/2028',
-      qty: 200,
-      freeQty: 20,
-      mrp: 131.0,
-      purchaseRate: 89.4,
-      gstPercent: 12,
-      hsnCode: '30042019',
-    },
-    {
-      medicineName: 'Telma 40mg Tab',
-      manufacturer: 'Glenmark',
-      pack: '1x15',
-      batchNo: 'TL3091B',
-      expiry: '06/2028',
-      qty: 150,
-      freeQty: 15,
-      mrp: 224.0,
-      purchaseRate: 152.0,
-      gstPercent: 12,
-      hsnCode: '30049099',
-    },
-  ],
+  confidence: 0,
+  lineItems: [],
 };
+
+function createBlankLineItem(): DraftLineItem {
+  return {
+    medicineName: '',
+    manufacturer: '',
+    pack: '',
+    batchNo: '',
+    expiry: '',
+    qty: 1,
+    freeQty: 0,
+    mrp: 0,
+    purchaseRate: 0,
+    discountPercent: 0,
+    gstPercent: 12,
+    hsnCode: '',
+    rackLocation: '',
+  };
+}
 
 function createSampleInvoiceImageBase64(): string {
   const canvas = document.createElement('canvas');
-  canvas.width = 760;
-  canvas.height = 520;
+  canvas.width = 920;
+  canvas.height = 540;
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
 
@@ -63,35 +55,87 @@ function createSampleInvoiceImageBase64(): string {
   ctx.strokeStyle = '#C4C6D0';
   ctx.beginPath();
   ctx.moveTo(24, 114);
-  ctx.lineTo(736, 114);
+  ctx.lineTo(896, 114);
   ctx.stroke();
 
   ctx.font = 'bold 13px sans-serif';
-  ctx.fillText('Item Name               Batch      Exp      Qty+Free   MRP      Rate     GST   Total', 24, 142);
+  ctx.fillText(
+    'Item Name               Pack   Batch      Exp      Qty+Free  MRP     Rate    Disc%  GST   HSN',
+    24,
+    142
+  );
 
   ctx.font = '14px monospace';
-  ctx.fillText('Azithral 500mg Tab      AZ7712K    09/2028  200+20     131.00   89.40    12%   20,025.60', 24, 180);
-  ctx.fillText('Telma 40mg Tab          TL3091B    06/2028  150+15     224.00   152.00   12%   25,536.00', 24, 214);
+  ctx.fillText(
+    'Azithral 500mg Tab      1x5    AZ7712K    09/2028  200+20    131.00  89.40   5%     12%   30042019',
+    24,
+    180
+  );
+  ctx.fillText(
+    'Telma 40mg Tab          1x15   TL3091B    06/2028  150+15    224.00  152.00  2%     12%   30049099',
+    24,
+    216
+  );
 
   ctx.fillStyle = '#006A69';
   ctx.font = 'bold 16px sans-serif';
-  ctx.fillText('Net Total: Rs. 45,561.60', 510, 290);
+  ctx.fillText('Net Total: Rs. 43,922.00', 650, 296);
 
   return canvas.toDataURL('image/png').split(',')[1] || '';
 }
 
+async function compressImageDataUrl(
+  dataUrl: string,
+  maxDim = 1600,
+  quality = 0.85
+): Promise<{ dataUrl: string; base64: string; mimeType: string }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width >= height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Unable to prepare image for scanning.'));
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      const compressed = canvas.toDataURL('image/jpeg', quality);
+      const base64 = compressed.split(',')[1] || '';
+      resolve({ dataUrl: compressed, base64, mimeType: 'image/jpeg' });
+    };
+    img.onerror = () => reject(new Error('Could not decode the selected image file.'));
+    img.src = dataUrl;
+  });
+}
+
 export const AIScannerView: React.FC = () => {
-  const { navigate, setScannedDraft, showToast } = useApp();
+  const { navigate, setScannedDraft, showToast, isPharmacy, itemNameLabel } = useApp();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
   const [scanMode, setScanMode] = useState<ScanMode>('Purchase Invoice');
-  const [draft, setDraft] = useState<ScannedPurchaseDraft>(structuredClone(INITIAL_DRAFT));
+  const [draft, setDraft] = useState<ScannedPurchaseDraft>(structuredClone(EMPTY_DRAFT));
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
+  const [isPdfPreview, setIsPdfPreview] = useState<boolean>(false);
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [hasScanned, setHasScanned] = useState<boolean>(false);
 
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [cameraStarting, setCameraStarting] = useState<boolean>(false);
@@ -121,7 +165,6 @@ export const AIScannerView: React.FC = () => {
   const startLiveCamera = async (facing: 'environment' | 'user' = cameraFacing) => {
     setScanError(null);
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      // Fallback directly to native mobile camera capture input
       nativeCameraInputRef.current?.click();
       return;
     }
@@ -136,12 +179,12 @@ export const AIScannerView: React.FC = () => {
           audio: false,
         });
       } catch {
-        // Retry with generic video constraint if specific facingMode is unavailable (e.g. desktop webcam)
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       }
       streamRef.current = stream;
       setCameraActive(true);
       setPreviewDataUrl(null);
+      setIsPdfPreview(false);
       requestAnimationFrame(() => {
         if (videoRef.current && streamRef.current) {
           videoRef.current.srcObject = streamRef.current;
@@ -153,7 +196,7 @@ export const AIScannerView: React.FC = () => {
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : 'Camera permission denied';
       setScanError(
-        `Live camera unavailable (${errMsg}). You can still capture with your device camera or upload an image below.`
+        `Live camera unavailable (${errMsg}). You can still capture with Device Camera or upload a photo/PDF below.`
       );
       setCameraActive(false);
     } finally {
@@ -182,27 +225,61 @@ export const AIScannerView: React.FC = () => {
           scanMode: mode,
         }),
       });
-      const data = await resp.json();
+
+      const data = await resp.json().catch(() => ({ error: 'Invalid response from AI scanner service.' }));
       if (!resp.ok) {
-        throw new Error(data.error || 'Document analysis failed.');
+        throw new Error(data.error || 'Document analysis failed. Please try a clearer photo.');
       }
+
+      const extractedItems: DraftLineItem[] = Array.isArray(data.lineItems)
+        ? data.lineItems.map((li: Partial<DraftLineItem>) => ({
+            medicineName: String(li.medicineName || '').trim(),
+            manufacturer: String(li.manufacturer || '').trim(),
+            pack: String(li.pack || '').trim(),
+            batchNo: String(li.batchNo || '').trim(),
+            expiry: String(li.expiry || '').trim(),
+            qty: Number(li.qty) > 0 ? Number(li.qty) : 1,
+            freeQty: Number(li.freeQty) >= 0 ? Number(li.freeQty) : 0,
+            mrp: Number(li.mrp) >= 0 ? Number(li.mrp) : 0,
+            purchaseRate: Number(li.purchaseRate) >= 0 ? Number(li.purchaseRate) : 0,
+            discountPercent: Number(li.discountPercent) >= 0 ? Number(li.discountPercent) : 0,
+            gstPercent: Number(li.gstPercent) >= 0 ? Number(li.gstPercent) : 0,
+            hsnCode: String(li.hsnCode || '').trim(),
+            rackLocation: String(li.rackLocation || '').trim(),
+          }))
+        : [];
+
+      if (extractedItems.length === 0) {
+        setDraft(structuredClone(EMPTY_DRAFT));
+        setHasScanned(false);
+        setScanError(
+          'No line items could be extracted from this image. Please capture a clearer, well-lit bill photo or add rows manually.'
+        );
+        return;
+      }
+
       setDraft({
-        supplierName: data.supplierName || 'Extracted Supplier',
-        supplierInvoiceNo: data.supplierInvoiceNo || 'INV-SCAN-01',
-        invoiceDate: data.invoiceDate || '05/12/2026',
-        confidence: typeof data.confidence === 'number' ? data.confidence : 95,
-        lineItems: Array.isArray(data.lineItems) && data.lineItems.length > 0 ? data.lineItems : INITIAL_DRAFT.lineItems,
+        supplierName: String(data.supplierName || '').trim(),
+        supplierInvoiceNo: String(data.supplierInvoiceNo || '').trim(),
+        invoiceDate: String(data.invoiceDate || '05/12/2026').trim(),
+        confidence: typeof data.confidence === 'number' ? data.confidence : 92,
+        lineItems: extractedItems,
       });
-      showToast('OCR extraction completed — please review before saving');
+      setHasScanned(true);
+      showToast(`Extracted ${extractedItems.length} line item(s) — verify before loading`);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unable to scan document.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to analyze this bill image. Please check lighting and try again.';
       setScanError(msg);
+      setHasScanned(false);
     } finally {
       setScanning(false);
     }
   };
 
-  const handleCaptureFrame = () => {
+  const handleCaptureFrame = async () => {
     const video = videoRef.current;
     if (!video || !cameraActive) return;
 
@@ -215,35 +292,72 @@ export const AIScannerView: React.FC = () => {
     if (!ctx) return;
 
     ctx.drawImage(video, 0, 0, width, height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-    const base64 = dataUrl.split(',')[1];
+    const rawDataUrl = canvas.toDataURL('image/jpeg', 0.92);
 
     stopLiveCamera();
-    setPreviewDataUrl(dataUrl);
-    if (base64) {
-      runGeminiScan(base64, 'image/jpeg', scanMode);
+    setIsPdfPreview(false);
+
+    try {
+      const { dataUrl, base64, mimeType } = await compressImageDataUrl(rawDataUrl, 1600, 0.85);
+      setPreviewDataUrl(dataUrl);
+      if (base64) {
+        await runGeminiScan(base64, mimeType, scanMode);
+      }
+    } catch (err: unknown) {
+      setScanError(err instanceof Error ? err.message : 'Failed to process captured photo.');
     }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
     stopLiveCamera();
+    setScanError(null);
+
+    if (file.size > 15 * 1024 * 1024) {
+      setScanError('Selected file is larger than 15 MB. Please upload a smaller image or PDF.');
+      return;
+    }
+
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const result = String(reader.result || '');
-      setPreviewDataUrl(result);
-      const base64 = result.split(',')[1];
-      if (base64) {
-        runGeminiScan(base64, file.type || 'image/jpeg', scanMode);
+      if (!result) {
+        setScanError('Unable to read the selected file.');
+        return;
+      }
+
+      if (file.type === 'application/pdf') {
+        setIsPdfPreview(true);
+        setPreviewDataUrl(result);
+        const base64 = result.split(',')[1];
+        if (base64) {
+          await runGeminiScan(base64, 'application/pdf', scanMode);
+        }
+        return;
+      }
+
+      try {
+        setIsPdfPreview(false);
+        const { dataUrl, base64, mimeType } = await compressImageDataUrl(result, 1600, 0.85);
+        setPreviewDataUrl(dataUrl);
+        if (base64) {
+          await runGeminiScan(base64, mimeType, scanMode);
+        }
+      } catch (err: unknown) {
+        setScanError(err instanceof Error ? err.message : 'Unsupported image format.');
       }
     };
+    reader.onerror = () => {
+      setScanError('Could not read the selected file from device.');
+    };
     reader.readAsDataURL(file);
-    e.target.value = '';
   };
 
   const handleTestSampleBill = () => {
     stopLiveCamera();
+    setIsPdfPreview(false);
     const base64 = createSampleInvoiceImageBase64();
     if (!base64) return;
     setPreviewDataUrl(`data:image/png;base64,${base64}`);
@@ -252,27 +366,61 @@ export const AIScannerView: React.FC = () => {
 
   const handleRetake = () => {
     setPreviewDataUrl(null);
+    setIsPdfPreview(false);
     setScanError(null);
     startLiveCamera(cameraFacing);
   };
 
+  const updateLineItem = (idx: number, patch: Partial<DraftLineItem>) => {
+    setDraft((prev) => {
+      const next = [...prev.lineItems];
+      next[idx] = { ...next[idx], ...patch };
+      return { ...prev, lineItems: next };
+    });
+  };
+
+  const removeLineItem = (idx: number) => {
+    setDraft((prev) => ({
+      ...prev,
+      lineItems: prev.lineItems.filter((_, i) => i !== idx),
+    }));
+  };
+
+  const addEmptyRow = () => {
+    setDraft((prev) => ({
+      ...prev,
+      lineItems: [...prev.lineItems, createBlankLineItem()],
+    }));
+  };
+
   const handleVerifyAndLoad = () => {
+    const validItems = draft.lineItems.filter((li) => li.medicineName.trim().length > 0);
+    if (validItems.length === 0) {
+      setScanError('Scan a supplier bill or add at least one item name before loading into Purchase Entry.');
+      return;
+    }
     stopLiveCamera();
-    setScannedDraft(draft);
+    setScannedDraft({
+      ...draft,
+      lineItems: validItems,
+    });
     navigate('purchase-entry');
   };
 
+  const canLoad = !scanning && draft.lineItems.some((li) => li.medicineName.trim().length > 0);
+
   return (
     <LayoutShell
-      title="AI Document Scanner"
-      subtitle="Live Camera & Bill OCR — Verify Before Saving"
+      title="AI Bill Scanner"
+      subtitle="Camera & Gallery OCR — Review & Load into Purchase"
       backTo="purchase-entry"
       headerRight={
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            disabled={scanning}
             onClick={() => (cameraActive ? stopLiveCamera() : startLiveCamera(cameraFacing))}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               {cameraActive ? 'videocam_off' : 'photo_camera'}
@@ -281,8 +429,9 @@ export const AIScannerView: React.FC = () => {
           </button>
           <button
             type="button"
+            disabled={scanning}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm disabled:opacity-50"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               photo_library
@@ -295,17 +444,21 @@ export const AIScannerView: React.FC = () => {
         <div className="flex gap-2.5">
           <button
             type="button"
+            disabled={scanning}
             onClick={handleRetake}
-            className="px-5 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-label-md"
+            className="px-5 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-label-md disabled:opacity-50"
           >
             Retake
           </button>
           <button
             type="button"
+            disabled={!canLoad}
             onClick={handleVerifyAndLoad}
-            className="flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg"
+            className="flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg disabled:opacity-45"
           >
-            Verify &amp; Load Purchase
+            {scanning
+              ? 'Scanning Bill...'
+              : `Verify & Load Purchase (${draft.lineItems.length})`}
           </button>
         </div>
       }
@@ -330,27 +483,46 @@ export const AIScannerView: React.FC = () => {
 
       {/* Scan Mode Selector */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {(['Purchase Invoice', 'Medicine Pack', 'Barcode'] as ScanMode[]).map((mode) => {
-          const active = scanMode === mode;
+        {(
+          [
+            { id: 'Purchase Invoice', label: 'Supplier Bill / Invoice' },
+            { id: 'Medicine Pack', label: isPharmacy ? 'Medicine Pack / Strip' : 'Product Box / Label' },
+            { id: 'Barcode', label: 'Barcode / Tag' },
+          ] as Array<{ id: ScanMode; label: string }>
+        ).map((mode) => {
+          const active = scanMode === mode.id;
           return (
             <button
-              key={mode}
+              key={mode.id}
               type="button"
-              onClick={() => setScanMode(mode)}
+              disabled={scanning}
+              onClick={() => setScanMode(mode.id)}
               className={`px-3 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${
                 active
                   ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
                   : 'bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant'
               }`}
             >
-              {mode}
+              {mode.label}
             </button>
           );
         })}
       </div>
 
-      {/* Camera Viewfinder Frame */}
+      {/* Camera Viewfinder / Image Preview Frame */}
       <section className="relative p-4 rounded-xl bg-light-inverse-surface text-light-inverse-on-surface flex flex-col items-center justify-center gap-3 min-h-[220px] border-2 border-light-secondary overflow-hidden">
+        {scanning && (
+          <div className="absolute inset-0 z-10 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 p-4 text-center">
+            <span className="w-9 h-9 rounded-full border-3 border-light-secondary border-t-transparent animate-spin" />
+            <p className="font-body text-title-sm text-white font-semibold">
+              Reading Supplier Bill with AI Vision...
+            </p>
+            <p className="text-body-sm text-white/75">
+              Extracting items, batch, expiry, qty, rate, discount &amp; GST
+            </p>
+          </div>
+        )}
+
         {cameraActive ? (
           <div className="w-full flex flex-col items-center gap-3">
             <div className="relative w-full max-w-md aspect-[4/3] rounded-lg overflow-hidden bg-black border border-light-secondary/60">
@@ -361,7 +533,6 @@ export const AIScannerView: React.FC = () => {
                 muted
                 className="w-full h-full object-cover"
               />
-              {/* Scan alignment overlay */}
               <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-light-secondary/80 rounded-md" />
               <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] font-mono">
                 LIVE · {scanMode}
@@ -401,28 +572,43 @@ export const AIScannerView: React.FC = () => {
         ) : (
           <>
             {previewDataUrl ? (
-              <img
-                src={previewDataUrl}
-                alt="Captured bill preview"
-                className="max-h-48 rounded border border-white/20 object-contain"
-              />
+              isPdfPreview ? (
+                <div className="px-4 py-3 rounded-lg bg-white/10 border border-white/20 flex items-center gap-2.5">
+                  <span className="material-symbols-outlined text-headline-sm text-light-secondary" aria-hidden="true">
+                    picture_as_pdf
+                  </span>
+                  <span className="text-body-sm text-white">PDF Bill Uploaded for OCR</span>
+                </div>
+              ) : (
+                <img
+                  src={previewDataUrl}
+                  alt="Captured bill preview"
+                  className="max-h-48 rounded border border-white/20 object-contain"
+                />
+              )
             ) : (
               <span className="material-symbols-outlined text-display-lg text-light-secondary" aria-hidden="true">
                 document_scanner
               </span>
             )}
             <p className="font-body text-title-md text-center">
-              {scanning
-                ? 'Analyzing document with AI Vision...'
-                : cameraStarting
+              {cameraStarting
                 ? 'Opening camera viewfinder...'
+                : hasScanned
+                ? `Scan Complete · ${draft.confidence}% Confidence (${draft.lineItems.length} item${
+                    draft.lineItems.length === 1 ? '' : 's'
+                  })`
                 : previewDataUrl
-                ? `Bill Captured · ${draft.confidence}% OCR Confidence`
-                : `Ready to Scan ${scanMode}`}
+                ? 'Image Ready — Re-scan or Capture Another Bill'
+                : `Scan a ${scanMode} with Camera or Gallery`}
             </p>
-            <p className="text-body-sm text-light-outline-variant text-center">
-              {draft.supplierName} · Inv {draft.supplierInvoiceNo}
-            </p>
+            {hasScanned && (draft.supplierName || draft.supplierInvoiceNo) && (
+              <p className="text-body-sm text-light-outline-variant text-center">
+                {[draft.supplierName, draft.supplierInvoiceNo ? `Inv ${draft.supplierInvoiceNo}` : '']
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
                 type="button"
@@ -471,36 +657,37 @@ export const AIScannerView: React.FC = () => {
       </section>
 
       {scanError && (
-        <div className="p-3 rounded-md bg-light-error-container text-light-on-error-container flex items-center gap-2 text-body-sm">
-          <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
+        <div className="p-3 rounded-md bg-light-error-container text-light-on-error-container flex items-start gap-2 text-body-sm">
+          <span className="material-symbols-outlined text-title-md shrink-0 mt-0.5" aria-hidden="true">
             error
           </span>
           <span>{scanError}</span>
         </div>
       )}
 
-      {/* Verification Warning */}
+      {/* Verification Notice */}
       <div className="p-3 rounded-md bg-warning-container text-on-warning-container flex items-center gap-2.5">
         <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
           verified_user
         </span>
         <p className="text-body-sm">
-          Review &amp; edit extracted fields below. AI never saves unverified data.
+          Review &amp; edit extracted bill details below before loading into Purchase Entry. AI never saves unverified data.
         </p>
       </div>
 
       {/* Editable Extracted Data */}
       <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
         <h2 className="font-body text-label-md text-light-primary dark:text-dark-primary">
-          Extracted Header
+          Extracted Bill Header
         </h2>
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <label className="flex flex-col gap-1">
             <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Supplier
+              Supplier Name
             </span>
             <input
               type="text"
+              placeholder="Extracted supplier..."
               value={draft.supplierName}
               onChange={(e) => setDraft({ ...draft, supplierName: e.target.value })}
               className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm"
@@ -512,98 +699,208 @@ export const AIScannerView: React.FC = () => {
             </span>
             <input
               type="text"
+              placeholder="e.g. INV/26/104"
               value={draft.supplierInvoiceNo}
               onChange={(e) => setDraft({ ...draft, supplierInvoiceNo: e.target.value })}
               className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
             />
           </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Invoice Date
+            </span>
+            <input
+              type="text"
+              placeholder="DD/MM/YYYY"
+              value={draft.invoiceDate}
+              onChange={(e) => setDraft({ ...draft, invoiceDate: e.target.value })}
+              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
+            />
+          </label>
         </div>
 
-        <h3 className="font-body text-label-md text-light-primary dark:text-dark-primary pt-1">
-          Extracted Line Items ({draft.lineItems.length})
-        </h3>
-        <div className="flex flex-col gap-2">
-          {draft.lineItems.map((li, idx) => {
-            const lineTotal = li.qty * li.purchaseRate * (1 + li.gstPercent / 100);
-            return (
-              <div
-                key={idx}
-                className="p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2 text-body-sm tabular-nums"
-              >
-                <div className="flex justify-between items-center gap-2 font-medium">
-                  <input
-                    type="text"
-                    value={li.medicineName}
-                    onChange={(e) => {
-                      const next = [...draft.lineItems];
-                      next[idx] = { ...li, medicineName: e.target.value };
-                      setDraft({ ...draft, lineItems: next });
-                    }}
-                    className="flex-1 px-2 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface text-body-sm font-medium"
-                  />
-                  <span className="font-semibold shrink-0">
-                    ₹{lineTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1.5 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  <label className="flex flex-col">
-                    <span>Batch</span>
-                    <input
-                      type="text"
-                      value={li.batchNo}
-                      onChange={(e) => {
-                        const next = [...draft.lineItems];
-                        next[idx] = { ...li, batchNo: e.target.value };
-                        setDraft({ ...draft, lineItems: next });
-                      }}
-                      className="px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface font-mono"
-                    />
-                  </label>
-                  <label className="flex flex-col">
-                    <span>Exp</span>
-                    <input
-                      type="text"
-                      value={li.expiry}
-                      onChange={(e) => {
-                        const next = [...draft.lineItems];
-                        next[idx] = { ...li, expiry: e.target.value };
-                        setDraft({ ...draft, lineItems: next });
-                      }}
-                      className="px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
-                    />
-                  </label>
-                  <label className="flex flex-col">
-                    <span>Qty</span>
-                    <input
-                      type="number"
-                      value={li.qty}
-                      onChange={(e) => {
-                        const next = [...draft.lineItems];
-                        next[idx] = { ...li, qty: Number(e.target.value) };
-                        setDraft({ ...draft, lineItems: next });
-                      }}
-                      className="px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
-                    />
-                  </label>
-                  <label className="flex flex-col">
-                    <span>Rate</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={li.purchaseRate}
-                      onChange={(e) => {
-                        const next = [...draft.lineItems];
-                        next[idx] = { ...li, purchaseRate: Number(e.target.value) };
-                        setDraft({ ...draft, lineItems: next });
-                      }}
-                      className="px-1.5 py-0.5 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
-                    />
-                  </label>
-                </div>
-              </div>
-            );
-          })}
+        <div className="flex items-center justify-between pt-1">
+          <h3 className="font-body text-label-md text-light-primary dark:text-dark-primary">
+            Extracted Line Items ({draft.lineItems.length})
+          </h3>
+          <button
+            type="button"
+            onClick={addEmptyRow}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-light-primary/40 text-light-primary dark:text-dark-primary text-label-sm hover:bg-light-primary/5"
+          >
+            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              add
+            </span>
+            <span>Add Row</span>
+          </button>
         </div>
+
+        {draft.lineItems.length === 0 ? (
+          <div className="p-6 rounded-lg border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center flex flex-col items-center gap-1.5 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span className="material-symbols-outlined text-headline-sm opacity-60" aria-hidden="true">
+              receipt_long
+            </span>
+            <p className="font-medium text-light-on-surface dark:text-dark-on-surface">
+              No bill items scanned yet
+            </p>
+            <p className="text-label-sm">
+              Capture a supplier bill using Live Camera, Device Camera, Upload Photo/PDF, or test with Scan Sample Bill.
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            {draft.lineItems.map((li, idx) => {
+              const discPct = li.discountPercent || 0;
+              const baseAfterDisc = li.qty * li.purchaseRate * (1 - discPct / 100);
+              const lineTotal = baseAfterDisc * (1 + (li.gstPercent || 0) / 100);
+              return (
+                <div
+                  key={idx}
+                  className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2 text-body-sm tabular-nums"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="text-label-sm font-mono text-light-on-surface-variant">
+                      #{idx + 1}
+                    </span>
+                    <input
+                      type="text"
+                      placeholder={itemNameLabel}
+                      value={li.medicineName}
+                      onChange={(e) => updateLineItem(idx, { medicineName: e.target.value })}
+                      className="flex-1 px-2 py-1 rounded border border-light-outline-variant/70 bg-white dark:bg-dark-surface text-body-sm font-medium"
+                    />
+                    <span className="font-semibold shrink-0 text-light-primary dark:text-dark-primary">
+                      ₹{lineTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeLineItem(idx)}
+                      title="Remove line item"
+                      className="p-1 rounded text-light-error hover:bg-light-error-container/50"
+                    >
+                      <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
+                        delete
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <label className="flex flex-col gap-0.5">
+                      <span>Pack</span>
+                      <input
+                        type="text"
+                        placeholder="1x10"
+                        value={li.pack}
+                        onChange={(e) => updateLineItem(idx, { pack: e.target.value })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>Batch (Opt)</span>
+                      <input
+                        type="text"
+                        placeholder="Batch No"
+                        value={li.batchNo}
+                        onChange={(e) => updateLineItem(idx, { batchNo: e.target.value })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface font-mono"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>Expiry (Opt)</span>
+                      <input
+                        type="text"
+                        placeholder="MM/YYYY"
+                        value={li.expiry}
+                        onChange={(e) => updateLineItem(idx, { expiry: e.target.value })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface font-mono"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>Rack / Shelf</span>
+                      <input
+                        type="text"
+                        placeholder="e.g. A-02"
+                        value={li.rackLocation || ''}
+                        onChange={(e) => updateLineItem(idx, { rackLocation: e.target.value })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface font-mono"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    <label className="flex flex-col gap-0.5">
+                      <span>Qty</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={li.qty}
+                        onChange={(e) => updateLineItem(idx, { qty: Math.max(0, Number(e.target.value)) })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>Free Qty</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={li.freeQty}
+                        onChange={(e) => updateLineItem(idx, { freeQty: Math.max(0, Number(e.target.value)) })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>MRP</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={li.mrp}
+                        onChange={(e) => updateLineItem(idx, { mrp: Math.max(0, Number(e.target.value)) })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>Pur Rate</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={li.purchaseRate}
+                        onChange={(e) => updateLineItem(idx, { purchaseRate: Math.max(0, Number(e.target.value)) })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>Disc %</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        value={li.discountPercent || 0}
+                        onChange={(e) =>
+                          updateLineItem(idx, { discountPercent: Math.max(0, Math.min(100, Number(e.target.value))) })
+                        }
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span>GST %</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={28}
+                        value={li.gstPercent}
+                        onChange={(e) => updateLineItem(idx, { gstPercent: Math.max(0, Number(e.target.value)) })}
+                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                      />
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </LayoutShell>
   );

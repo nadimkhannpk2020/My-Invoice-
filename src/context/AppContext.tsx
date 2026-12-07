@@ -74,6 +74,7 @@ interface AppContextValue {
   savePurchaseEntry: (pur: Omit<PurchaseEntryRecord, 'id'>) => PurchaseEntryRecord;
   saveMedicine: (med: Omit<MedicineItem, 'id'>, existingId?: string | null) => MedicineItem;
   adjustBatchStock: (batchId: string, delta: number, reason: string) => void;
+  updateBatchRack: (batchId: string, rackLocation: string) => void;
   addCustomer: (cust: Omit<Customer, 'id' | 'currentBalance'>) => Customer;
   addSupplier: (sup: Omit<Supplier, 'id' | 'currentBalance'>) => Supplier;
   recordCustomerPayment: (customerId: string, amount: number, mode: PaymentMode, refNo?: string) => void;
@@ -179,26 +180,28 @@ function createEmptyWorkspace(
 function normalizeAndMigrateState(parsed: PersistedState): PersistedState {
   const seedWorkspaces = createInitialWorkspaces();
   const existingFirms = parsed.firms.map((f, idx): FirmProfile => {
-    const slot = (f.slotNumber || idx + 1) as 1 | 2 | 3 | 4 | 5;
+    const slot = (f.slotNumber || idx + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
     const inferredType: FirmIndustryType =
-      f.firmType || (slot === 1 ? 'pharmacy' : slot === 4 ? 'autoparts' : 'general');
+      f.firmType ||
+      (slot === 1 || slot === 6 ? 'pharmacy' : slot === 4 || slot === 8 ? 'autoparts' : 'general');
     return {
       ...f,
       slotNumber: slot,
       firmType: inferredType,
       drugLicence: inferredType === 'pharmacy' ? f.drugLicence || '' : '',
+      printBankDetails: typeof f.printBankDetails === 'boolean' ? f.printBankDetails : true,
     };
   });
 
   const mergedFirms: FirmProfile[] = [...existingFirms];
   const mergedWorkspaces: Record<string, FirmWorkspaceData> = { ...parsed.workspaces };
 
-  // Ensure all 5 firm slots exist (migrating older 2-firm or 3-firm localStorage data seamlessly)
+  // Ensure all 8 firm slots exist (migrating older 2-firm, 3-firm, or 5-firm localStorage seamlessly)
   for (const seedFirm of INITIAL_FIRMS) {
     const slotTaken = mergedFirms.some(
       (f) => f.id === seedFirm.id || f.slotNumber === seedFirm.slotNumber
     );
-    if (!slotTaken && mergedFirms.length < 5) {
+    if (!slotTaken && mergedFirms.length < 8) {
       mergedFirms.push(seedFirm);
       if (!mergedWorkspaces[seedFirm.id]) {
         mergedWorkspaces[seedFirm.id] = seedWorkspaces[seedFirm.id];
@@ -206,9 +209,15 @@ function normalizeAndMigrateState(parsed: PersistedState): PersistedState {
     }
   }
 
-  // Ensure every firm has a workspace and up-to-date purchase columns (pack, drugSchedule)
+  // Ensure every firm has a workspace and up-to-date purchase columns (pack, rackLocation, drugSchedule)
   for (const f of mergedFirms) {
-    const fType: FirmIndustryType = f.firmType || (f.slotNumber === 1 ? 'pharmacy' : 'general');
+    const fType: FirmIndustryType =
+      f.firmType ||
+      (f.slotNumber === 1 || f.slotNumber === 6
+        ? 'pharmacy'
+        : f.slotNumber === 4 || f.slotNumber === 8
+          ? 'autoparts'
+          : 'general');
     if (!mergedWorkspaces[f.id]) {
       mergedWorkspaces[f.id] =
         seedWorkspaces[f.id] || createEmptyWorkspace(f.name, f.drugLicence, fType);
@@ -216,8 +225,9 @@ function normalizeAndMigrateState(parsed: PersistedState): PersistedState {
       const ws = mergedWorkspaces[f.id];
       const purCols = ws.columnProfiles?.purchase || [];
       const hasPack = purCols.some((c) => c.id === 'pack');
+      const hasRack = purCols.some((c) => c.id === 'rackLocation');
       const hasSchedule = purCols.some((c) => c.id === 'drugSchedule');
-      if (!hasPack || !hasSchedule) {
+      if (!hasPack || !hasRack || !hasSchedule) {
         const updatedPurCols = purCols.map((c) =>
           c.id === 'batchExpiry' ? { ...c, mandatory: false } : c
         );
@@ -226,6 +236,15 @@ function normalizeAndMigrateState(parsed: PersistedState): PersistedState {
             id: 'pack',
             label: fType === 'pharmacy' ? 'Pack' : 'Pack / Unit',
             subtitle: 'Optional · Strip / Box',
+            visible: true,
+          });
+        }
+        if (!hasRack) {
+          const insertIdx = Math.min(3, updatedPurCols.length);
+          updatedPurCols.splice(insertIdx, 0, {
+            id: 'rackLocation',
+            label: 'Rack / Shelf',
+            subtitle: 'Optional · Storage Bin',
             visible: true,
           });
         }
@@ -448,11 +467,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveFirmProfile = (firm: FirmProfile) => {
     const resolvedType: FirmIndustryType =
-      firm.firmType || (firm.slotNumber === 1 ? 'pharmacy' : firm.slotNumber === 4 ? 'autoparts' : 'general');
+      firm.firmType ||
+      (firm.slotNumber === 1 || firm.slotNumber === 6
+        ? 'pharmacy'
+        : firm.slotNumber === 4 || firm.slotNumber === 8
+          ? 'autoparts'
+          : 'general');
     const normalizedFirm: FirmProfile = {
       ...firm,
       firmType: resolvedType,
       drugLicence: resolvedType === 'pharmacy' ? firm.drugLicence : '',
+      bankName: firm.bankName?.trim() || '',
+      bankAccount: firm.bankAccount?.trim() || '',
+      bankIfsc: firm.bankIfsc?.trim().toUpperCase() || '',
+      bankBranch: firm.bankBranch?.trim() || '',
+      printBankDetails: typeof firm.printBankDetails === 'boolean' ? firm.printBankDetails : true,
     };
     setFirms((prev) => {
       const exists = prev.some((f) => f.id === normalizedFirm.id);
@@ -589,6 +618,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const totalIn = item.qty + item.freeQty;
 
         // 1. Sync Medicine / Product Master (update existing or auto-create new item)
+        const cleanRack = (item.rackLocation || '').trim().toUpperCase();
         let medIdx = updatedMedicines.findIndex(
           (m) =>
             m.id === item.medicineId ||
@@ -605,6 +635,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             gstPercent: item.gstPercent ?? existingMed.gstPercent,
             manufacturer: item.mfg || existingMed.manufacturer,
             pack: item.pack || existingMed.pack,
+            rackLocation: cleanRack || existingMed.rackLocation || '',
             schedule:
               isPharmacy && item.schedule
                 ? item.schedule
@@ -639,6 +670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             saleRate: Math.round(item.purRate * 1.15 * 100) / 100,
             schedule: isPharmacy && item.schedule ? item.schedule : 'OTC',
             barcode: '',
+            rackLocation: cleanRack,
             minStock: 20,
             reorderLevel: 50,
             rxRequired: isPharmacy && (item.schedule === 'H' || item.schedule === 'H1' || item.schedule === 'X'),
@@ -648,9 +680,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedMedicines.unshift(resolvedMed);
         }
 
-        // 2. Sync Stock (Batch/Expiry are optional!)
+        // 2. Sync Stock (Batch/Expiry & Rack/Shelf are optional!)
         const cleanBatch = (item.batchNo || '').trim();
         const cleanExpiry = (item.expiry || '').trim();
+        const resolvedRack = cleanRack || resolvedMed.rackLocation || '';
         const bIdx = updatedBatches.findIndex(
           (b) =>
             (b.batchNo || '').toLowerCase() === cleanBatch.toLowerCase() &&
@@ -667,6 +700,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             mrp: item.mrp || existing.mrp,
             ptr: item.purRate || existing.ptr,
             expiry: cleanExpiry || existing.expiry,
+            rackLocation: resolvedRack || existing.rackLocation || '',
           };
         } else {
           updatedBatches.unshift({
@@ -676,6 +710,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             manufacturer: item.mfg || resolvedMed.manufacturer || '',
             batchNo: cleanBatch,
             expiry: cleanExpiry,
+            rackLocation: resolvedRack,
             openPur: totalIn,
             soldFree: 0,
             returnsAdj: 0,
@@ -757,50 +792,88 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const saveMedicine = (med: Omit<MedicineItem, 'id'>, existingId?: string | null): MedicineItem => {
+    const cleanRack = (med.rackLocation || '').trim().toUpperCase();
     const saved: MedicineItem = {
       ...med,
+      rackLocation: cleanRack,
       id: existingId || `med-${Date.now()}`,
     };
     updateWorkspace((prev) => {
       const exists = prev.medicines.some((m) => m.id === saved.id);
+      const updatedBatches = prev.batches.map((b) =>
+        b.medicineId === saved.id
+          ? {
+              ...b,
+              medicineName: saved.name,
+              manufacturer: saved.manufacturer || b.manufacturer,
+              rackLocation: cleanRack || b.rackLocation || '',
+            }
+          : b
+      );
       return {
         ...prev,
         medicines: exists
           ? prev.medicines.map((m) => (m.id === saved.id ? saved : m))
           : [saved, ...prev.medicines],
+        batches: updatedBatches,
       };
     });
     setEditingMedicineId(null);
-    showToast(`Saved ${saved.name} to Medicine Master`);
+    showToast(`Saved ${saved.name} to ${itemLabel} Master`);
     return saved;
   };
 
   const adjustBatchStock = (batchId: string, delta: number, reason: string) => {
+    if (!delta || Number.isNaN(delta)) return;
+    const unitLabel = isPharmacy ? 'Strips' : 'Units';
     updateWorkspace((prev) => {
       const batch = prev.batches.find((b) => b.id === batchId);
       if (!batch) return prev;
       const nextAvail = Math.max(0, batch.avail + delta);
+      const appliedDelta = nextAvail - batch.avail;
       return {
         ...prev,
         batches: prev.batches.map((b) =>
           b.id === batchId
-            ? { ...b, returnsAdj: b.returnsAdj + delta, avail: nextAvail }
+            ? { ...b, returnsAdj: b.returnsAdj + appliedDelta, avail: nextAvail }
             : b
         ),
         stockMovements: [
           {
             id: `mov-${Date.now()}`,
-            title: `Stock Adj (${reason})`,
-            deltaText: `${delta >= 0 ? '+' : ''}${delta} Strips`,
-            isPositive: delta >= 0,
-            detail: `${batch.medicineName} (${batch.batchNo}) · Just now`,
+            title: `${delta > 0 ? 'Add Stock' : 'Reduce Stock'} (${reason.trim() || 'Manual Adjustment'})`,
+            deltaText: `${appliedDelta >= 0 ? '+' : ''}${appliedDelta} ${unitLabel}`,
+            isPositive: appliedDelta >= 0,
+            detail: `${batch.medicineName}${batch.batchNo ? ` (${batch.batchNo})` : ''} · Avail now ${nextAvail}`,
             timestamp: 'Just now',
           },
-          ...prev.stockMovements,
+          ...prev.stockMovements.slice(0, 29),
         ],
       };
     });
-    showToast('Batch stock adjusted');
+    showToast(
+      delta > 0
+        ? `Added +${delta} ${unitLabel} to batch stock`
+        : `Reduced ${Math.abs(delta)} ${unitLabel} from batch stock`
+    );
+  };
+
+  const updateBatchRack = (batchId: string, rackLocation: string) => {
+    const cleanRack = rackLocation.trim().toUpperCase();
+    updateWorkspace((prev) => {
+      const batch = prev.batches.find((b) => b.id === batchId);
+      if (!batch) return prev;
+      return {
+        ...prev,
+        batches: prev.batches.map((b) =>
+          b.id === batchId ? { ...b, rackLocation: cleanRack } : b
+        ),
+        medicines: prev.medicines.map((m) =>
+          m.id === batch.medicineId ? { ...m, rackLocation: cleanRack } : m
+        ),
+      };
+    });
+    showToast(cleanRack ? `Assigned Rack / Shelf ${cleanRack}` : 'Cleared Rack / Shelf location');
   };
 
   const addCustomer = (cust: Omit<Customer, 'id' | 'currentBalance'>): Customer => {
@@ -1291,6 +1364,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         savePurchaseEntry,
         saveMedicine,
         adjustBatchStock,
+        updateBatchRack,
         addCustomer,
         addSupplier,
         recordCustomerPayment,

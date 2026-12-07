@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
+import { VoiceCommandModal } from '../components/VoiceCommandModal';
 import { FormMode, InvoiceLineItem, PaymentMode, SupplyType, TaxMode } from '../types';
 import { formatINR, numberToIndianWords } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
+import { parseSalesVoiceCommand } from '../utils/voiceCommandUtils';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 
@@ -44,12 +46,13 @@ export const SalesInvoiceView: React.FC = () => {
     toggleQuickColumn,
     addCustomColumn,
     addCustomer,
+    language,
     showToast,
   } = useApp();
 
   const initialSeedInv = workspace.salesInvoices[0];
 
-  const [formMode, setFormMode] = useState<FormMode>(isPharmacy ? 'pharma' : 'general');
+  const formMode: FormMode = isPharmacy ? 'pharma' : 'general';
   const [invoiceNo, setInvoiceNo] = useState<string>(
     `${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`
   );
@@ -68,11 +71,15 @@ export const SalesInvoiceView: React.FC = () => {
   const [customerPhone, setCustomerPhone] = useState<string>(initialCustomer?.phone || '');
   const [customerEmail, setCustomerEmail] = useState<string>(initialCustomer?.email || '');
   const [prescriber, setPrescriber] = useState<string>(isPharmacy ? 'Dr. S. Nair' : '');
+  const [orderNo, setOrderNo] = useState<string>('');
+  const [orderDate, setOrderDate] = useState<string>('');
+  const [remarks, setRemarks] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('Credit');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showQuickColBar, setShowQuickColBar] = useState<boolean>(false);
   const [customerModalOpen, setCustomerModalOpen] = useState<boolean>(false);
   const [newCustModalOpen, setNewCustModalOpen] = useState<boolean>(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState<boolean>(false);
   const [customFieldName, setCustomFieldName] = useState<string>('');
   const [showAddCustomCol, setShowAddCustomCol] = useState<boolean>(false);
   const [challanModalOpen, setChallanModalOpen] = useState<boolean>(false);
@@ -88,12 +95,14 @@ export const SalesInvoiceView: React.FC = () => {
   // Sync firm-isolated state whenever user switches active firm
   useEffect(() => {
     const firstCust = workspace.customers[0];
-    setFormMode(isPharmacy ? 'pharma' : 'general');
     setInvoiceNo(`${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`);
     setCustomerId(firstCust?.id || '');
     setCustomerPhone(firstCust?.phone || '');
     setCustomerEmail(firstCust?.email || '');
     setPrescriber(isPharmacy ? 'Dr. S. Nair' : '');
+    setOrderNo('');
+    setOrderDate('');
+    setRemarks('');
     const seed = workspace.salesInvoices[0];
     setItems(seed?.items ? structuredClone(seed.items) : []);
   }, [activeFirm.id]);
@@ -295,6 +304,9 @@ export const SalesInvoiceView: React.FC = () => {
     customerPhone: customerPhone.trim() || undefined,
     customerEmail: customerEmail.trim() || undefined,
     prescriber: isPharmacy ? prescriber : '',
+    orderNo: orderNo.trim() || undefined,
+    orderDate: orderDate.trim() || undefined,
+    remarks: remarks.trim() || undefined,
     paymentMode,
     items: items.map((it, idx) => ({
       ...it,
@@ -310,6 +322,38 @@ export const SalesInvoiceView: React.FC = () => {
     roundOff: totals.roundOff,
     grandTotal: totals.grandTotal,
   });
+
+  const handleVoiceBillingApply = (transcript: string) => {
+    const parsed = parseSalesVoiceCommand(
+      transcript,
+      workspace.customers,
+      workspace.medicines,
+      workspace.batches,
+      isPharmacy,
+      selectedCustomer?.specialDisc ?? 0
+    );
+
+    if (parsed.matchedCustomer) {
+      setCustomerId(parsed.matchedCustomer.id);
+      setCustomerPhone(parsed.matchedCustomer.phone || '');
+      setCustomerEmail(parsed.matchedCustomer.email || '');
+    }
+
+    if (parsed.items.length > 0) {
+      setItems((prev) => [...prev, ...parsed.items]);
+    }
+
+    setVoiceModalOpen(false);
+    if (parsed.matchedCustomer && parsed.items.length > 0) {
+      showToast(`Selected ${parsed.matchedCustomer.name} & added ${parsed.items.length} item(s)`);
+    } else if (parsed.items.length > 0) {
+      showToast(`Voice added ${parsed.items.length} item(s) to invoice`);
+    } else if (parsed.matchedCustomer) {
+      showToast(`Selected customer ${parsed.matchedCustomer.name}`);
+    } else {
+      showToast('No matching customer or items detected from speech');
+    }
+  };
 
   const handleSave = (openPreview: boolean) => {
     if (items.length === 0) {
@@ -344,13 +388,6 @@ export const SalesInvoiceView: React.FC = () => {
     });
     setChallanModalOpen(false);
   };
-
-  const formHintText =
-    formMode === 'pharma'
-      ? 'Active: Pharmacy / Medicine Invoice (Batch, Expiry, Mfg, HSN, Schedule)'
-      : formMode === 'surgical'
-        ? 'Active: Surgical & Non-Pharma Supply (Product / Item, Pack, HSN, GST)'
-        : 'Active: General Sales / Custom Invoice (Product / Item, Qty, Rate, GST)';
 
   return (
     <LayoutShell
@@ -416,49 +453,31 @@ export const SalesInvoiceView: React.FC = () => {
         </div>
       }
     >
-      {/* Billing Docs Link */}
-      <div className="flex items-center justify-between px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+      {/* Billing Docs & Voice Quick Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
         <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
           Need Quote, Challan, CN/DN or Letter Pad?
         </span>
-        <button
-          type="button"
-          onClick={() => navigate('billing-docs')}
-          className="text-label-sm text-light-primary dark:text-dark-primary font-semibold underline shrink-0"
-        >
-          Billing Docs
-        </button>
-      </div>
-
-      {/* Multipurpose 3-Form Architecture Selector */}
-      <section aria-label="Invoice Form Type" className="flex flex-col gap-1.5">
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
-          {[
-            { id: 'pharma' as FormMode, label: 'Form 1: Pharmacy' },
-            { id: 'surgical' as FormMode, label: 'Form 2: Supply' },
-            { id: 'general' as FormMode, label: 'Form 3: General' },
-          ].map((tab) => {
-            const active = formMode === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFormMode(tab.id)}
-                className={`py-1.5 px-2 rounded-sm text-label-sm font-body text-center transition-colors ${
-                  active
-                    ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
-                    : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setVoiceModalOpen(true)}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-sm font-semibold hover:opacity-90"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              mic
+            </span>
+            <span>Voice Bill</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('billing-docs')}
+            className="text-label-sm text-light-primary dark:text-dark-primary font-semibold underline shrink-0"
+          >
+            Billing Docs
+          </button>
         </div>
-        <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          {formHintText}
-        </p>
-      </section>
+      </div>
 
       {/* Metadata + Buyer 2-Column Split on Desktop */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -686,6 +705,17 @@ export const SalesInvoiceView: React.FC = () => {
           </div>
           <button
             type="button"
+            onClick={() => setVoiceModalOpen(true)}
+            title="Speak customer & items to add"
+            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-md border border-light-primary/40 bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary font-body text-label-md shrink-0 hover:bg-light-surface-container"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              mic
+            </span>
+            <span className="hidden sm:inline">Voice</span>
+          </button>
+          <button
+            type="button"
             onClick={() => addMedicineRow(undefined, searchQuery.trim())}
             className="inline-flex items-center gap-1 px-3 py-2 rounded-md bg-light-secondary text-light-on-secondary font-body text-label-md shrink-0 font-semibold"
           >
@@ -736,11 +766,7 @@ export const SalesInvoiceView: React.FC = () => {
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <span className="font-body text-label-md text-light-on-surface dark:text-dark-on-surface">
-            {formMode === 'pharma'
-              ? `Medicine Items (${items.length})`
-              : formMode === 'surgical'
-                ? `Supply Items (${items.length})`
-                : `Line Items (${items.length})`}
+            {isPharmacy ? `Medicine Items (${items.length})` : `Product Items (${items.length})`}
           </span>
           <div className="flex items-center gap-1.5">
             <button
@@ -1105,6 +1131,56 @@ export const SalesInvoiceView: React.FC = () => {
         </button>
       </section>
 
+      {/* Optional Remarks / Order Reference Section */}
+      <section className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-body text-label-md text-light-primary dark:text-dark-primary">
+            Remarks / Order Reference <span className="text-[11px] font-normal text-light-on-surface-variant">(Optional)</span>
+          </span>
+          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Printed on invoice only if filled
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Order No.
+            </span>
+            <input
+              type="text"
+              value={orderNo}
+              onChange={(e) => setOrderNo(e.target.value)}
+              placeholder="e.g. PO-2026-104"
+              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Order Date
+            </span>
+            <input
+              type="text"
+              value={orderDate}
+              onChange={(e) => setOrderDate(e.target.value)}
+              placeholder="DD/MM/YYYY"
+              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Remarks / Specific Note
+            </span>
+            <input
+              type="text"
+              value={remarks}
+              onChange={(e) => setRemarks(e.target.value)}
+              placeholder="e.g. Urgent dispatch / Cold chain"
+              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm"
+            />
+          </label>
+        </div>
+      </section>
+
       {/* Live Discount & GST Calculation Summary */}
       <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
         <div className="flex items-center justify-between pb-2 border-b border-light-outline-variant dark:border-dark-outline-variant">
@@ -1413,6 +1489,28 @@ export const SalesInvoiceView: React.FC = () => {
           </button>
         </form>
       </Modal>
+      {/* Continuous Voice Command Billing Modal */}
+      <VoiceCommandModal
+        open={voiceModalOpen}
+        title="Voice Sales Billing"
+        subtitle="Speak customer name and multiple items with quantities to auto-match from stock."
+        placeholder='e.g. "Add Dolo 650 2 strips, Azithral 500 1 strip"'
+        submitLabel="Match & Add to Invoice"
+        defaultLang={language === 'hi' ? 'hi-IN' : 'en-IN'}
+        examplePhrases={
+          isPharmacy
+            ? [
+                'Add Dolo 650 2 strips, Azithral 500 1 strip',
+                'Customer City Care, add Pan 40 5 strips and Augmentin 625 3 strips',
+              ]
+            : [
+                'Add Brake Pad 2 pcs, Engine Oil 3 units',
+                'Add Oil Filter 4 pcs and Spark Plug 6 pcs',
+              ]
+        }
+        onClose={() => setVoiceModalOpen(false)}
+        onApply={handleVoiceBillingApply}
+      />
     </LayoutShell>
   );
 };

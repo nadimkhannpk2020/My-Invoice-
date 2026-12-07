@@ -47,7 +47,7 @@ function getSidebarGroups(isPharmacy: boolean): Array<{
       heading: 'Overview',
       items: [
         { id: 'dashboard', label: 'Dashboard', hiLabel: 'डैशबोर्ड', icon: 'home' },
-        { id: 'business-selection', label: '5-Firm Switcher', hiLabel: '5-फर्म बदलें', icon: 'storefront' },
+        { id: 'business-selection', label: '8-Firm Switcher', hiLabel: '8-फर्म बदलें', icon: 'storefront' },
       ],
     },
     {

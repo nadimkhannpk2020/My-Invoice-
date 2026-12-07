@@ -21,14 +21,18 @@ export const BusinessSelectionView: React.FC = () => {
   const [editingFirm, setEditingFirm] = useState<FirmProfile | null>(null);
 
   const openAddNextFirm = () => {
-    const nextSlot = Math.min(5, firms.length + 1) as 1 | 2 | 3 | 4 | 5;
+    const nextSlot = Math.min(8, firms.length + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
     const defaultType: FirmIndustryType =
-      nextSlot === 1 ? 'pharmacy' : nextSlot === 4 ? 'autoparts' : 'general';
+      nextSlot === 1 || nextSlot === 6
+        ? 'pharmacy'
+        : nextSlot === 4 || nextSlot === 8
+          ? 'autoparts'
+          : 'general';
     setEditingFirm({
       id: `firm-${Date.now()}`,
       slotNumber: nextSlot,
       firmType: defaultType,
-      initials: defaultType === 'autoparts' ? 'AP' : 'GS',
+      initials: defaultType === 'pharmacy' ? 'RX' : defaultType === 'autoparts' ? 'AP' : 'GS',
       name: '',
       businessType:
         defaultType === 'pharmacy'
@@ -41,8 +45,11 @@ export const BusinessSelectionView: React.FC = () => {
       gstin: '',
       drugLicence: '',
       invoicePrefix: `FRM${nextSlot}/26-27/`,
-      bankName: 'SBI Bank',
-      bankAccount: 'SBI · ••1024',
+      bankName: '',
+      bankAccount: '',
+      bankIfsc: '',
+      bankBranch: '',
+      printBankDetails: true,
       address: '',
       jurisdiction: 'Subject to Local Jurisdiction',
       phone: '',
@@ -110,11 +117,11 @@ export const BusinessSelectionView: React.FC = () => {
               {t('Select Business Profile', 'व्यापार प्रोफ़ाइल चुनें')}
             </h2>
             <span className="text-label-sm text-light-secondary dark:text-dark-secondary font-medium">
-              {firms.length} of 5 Firms Configured
+              {firms.length} of 8 Firms Configured
             </span>
           </div>
           <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty max-w-2xl">
-            Manage up to five completely isolated businesses: Firm 1 (Pharmacy / Medicine), Firms 2, 3 &amp; 5 (General Suppliers), and Firm 4 (Auto Parts Supplier). Each firm keeps its own stock, items, parties, invoices, and reports strictly separated.
+            Manage up to eight completely isolated businesses (Firm 1 through Firm 8) across Pharmacy / Medicine, General Suppliers, and Auto Parts. Every firm keeps its own stock, items, parties, invoices, challans, notes, and reports strictly separated.
           </p>
         </section>
 
@@ -200,10 +207,12 @@ export const BusinessSelectionView: React.FC = () => {
                     </div>
                     <div>
                       <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        Bank A/C
+                        Bank Details
                       </span>
-                      <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
-                        {firm.bankAccount}
+                      <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface truncate block">
+                        {firm.bankName?.trim() || firm.bankAccount?.trim()
+                          ? `${firm.bankName || 'Bank'}${firm.bankAccount ? ` · ••${firm.bankAccount.slice(-4)}` : ''}`
+                          : 'Not Set (Optional)'}
                       </span>
                     </div>
                     {(firm.phone || firm.email) && (
@@ -258,7 +267,7 @@ export const BusinessSelectionView: React.FC = () => {
             );
           })}
 
-          {firms.length < 5 && (
+          {firms.length < 8 && (
             <button
               type="button"
               onClick={openAddNextFirm}
@@ -275,7 +284,7 @@ export const BusinessSelectionView: React.FC = () => {
                     Add Firm {firms.length + 1}
                   </h3>
                   <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    General Supplier or Auto Parts Supplier
+                    Pharmacy, General Supplier, or Auto Parts
                   </p>
                 </div>
               </div>
@@ -389,14 +398,90 @@ export const BusinessSelectionView: React.FC = () => {
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Bank A/C Label</span>
+                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Jurisdiction</span>
                 <input
                   type="text"
-                  value={editingFirm.bankAccount}
-                  onChange={(e) => setEditingFirm({ ...editingFirm, bankAccount: e.target.value })}
+                  value={editingFirm.jurisdiction}
+                  onChange={(e) => setEditingFirm({ ...editingFirm, jurisdiction: e.target.value })}
+                  placeholder="Subject to Mumbai Jurisdiction"
                   className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
                 />
               </label>
+            </div>
+
+            {/* 4 Separate Optional Bank Account Fields + Conditional Invoice Print Toggle */}
+            <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-label-md font-semibold text-light-primary dark:text-dark-primary">
+                  Bank Account Details <span className="font-normal opacity-75">(Optional)</span>
+                </span>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-label-sm text-light-on-surface dark:text-dark-on-surface">
+                  <input
+                    type="checkbox"
+                    checked={editingFirm.printBankDetails !== false}
+                    onChange={(e) =>
+                      setEditingFirm({ ...editingFirm, printBankDetails: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded accent-light-primary"
+                  />
+                  <span>Print Bank Details on Invoice</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex flex-col gap-1">
+                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    1. Bank Name
+                  </span>
+                  <input
+                    type="text"
+                    value={editingFirm.bankName || ''}
+                    onChange={(e) => setEditingFirm({ ...editingFirm, bankName: e.target.value })}
+                    placeholder="e.g. HDFC Bank"
+                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-md"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    2. Account Number
+                  </span>
+                  <input
+                    type="text"
+                    value={editingFirm.bankAccount || ''}
+                    onChange={(e) => setEditingFirm({ ...editingFirm, bankAccount: e.target.value })}
+                    placeholder="e.g. 50200048219901"
+                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-mono-sm"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    3. IFSC Code
+                  </span>
+                  <input
+                    type="text"
+                    value={editingFirm.bankIfsc || ''}
+                    onChange={(e) =>
+                      setEditingFirm({ ...editingFirm, bankIfsc: e.target.value.toUpperCase() })
+                    }
+                    placeholder="e.g. HDFC0000142"
+                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-mono-sm uppercase"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    4. Bank Branch
+                  </span>
+                  <input
+                    type="text"
+                    value={editingFirm.bankBranch || ''}
+                    onChange={(e) => setEditingFirm({ ...editingFirm, bankBranch: e.target.value })}
+                    placeholder="e.g. Andheri East, Mumbai"
+                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-md"
+                  />
+                </label>
+              </div>
+              <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                If unchecked or all 4 fields are left blank, the Bank Account section is completely hidden from printed &amp; PDF invoices.
+              </p>
             </div>
             <label className="flex flex-col gap-1">
               <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Address</span>

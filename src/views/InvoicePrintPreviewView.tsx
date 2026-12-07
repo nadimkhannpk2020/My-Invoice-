@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { BrandLogo, LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
+import { formatBankDetailsParts, hasAnyBankDetails, shouldPrintBankDetails } from '../types';
 import { formatINR, numberToIndianWords } from '../utils/formatters';
 import {
   downloadPDFBlob,
@@ -147,13 +148,21 @@ export const InvoicePrintPreviewView: React.FC = () => {
   });
 
   const [showLogo, setShowLogo] = useState(true);
-  const [showBank, setShowBank] = useState(true);
+  const [showBank, setShowBank] = useState(activeFirm.printBankDetails !== false);
   const [showSignatory, setShowSignatory] = useState(true);
   const [showDrugLicence, setShowDrugLicence] = useState(isPharmacy);
 
   useEffect(() => {
     setShowDrugLicence(isPharmacy);
   }, [isPharmacy]);
+
+  useEffect(() => {
+    setShowBank(activeFirm.printBankDetails !== false);
+  }, [activeFirm.id, activeFirm.printBankDetails]);
+
+  const firmHasBank = hasAnyBankDetails(activeFirm);
+  const canShowBank = shouldPrintBankDetails(activeFirm, showBank);
+  const bankParts = formatBankDetailsParts(activeFirm);
 
   const activeTheme = useMemo(
     () => INVOICE_THEMES.find((th) => th.id === printThemeId) || INVOICE_THEMES[0],
@@ -227,7 +236,11 @@ export const InvoicePrintPreviewView: React.FC = () => {
     if (invoice) {
       return {
         filename: `${invoice.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`,
-        blob: generateInvoicePDFBlob(activeFirm, invoice, columnAnalysis.profile),
+        blob: generateInvoicePDFBlob(activeFirm, invoice, columnAnalysis.profile, {
+          showBank: canShowBank,
+          showSignatory,
+          showDrugLicence,
+        }),
         title: `Tax Invoice ${invoice.invoiceNo}`,
       };
     }
@@ -291,7 +304,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
 
   const toggleItems = [
     { label: 'Header Logo', val: showLogo, set: setShowLogo },
-    { label: 'Bank Details', val: showBank, set: setShowBank },
+    { label: firmHasBank ? 'Bank Details' : 'Bank Details (Not Set)', val: showBank, set: setShowBank },
     { label: 'Signatory', val: showSignatory, set: setShowSignatory },
     ...(isPharmacy ? [{ label: 'Drug Licence', val: showDrugLicence, set: setShowDrugLicence }] : []),
   ];
@@ -626,6 +639,32 @@ export const InvoicePrintPreviewView: React.FC = () => {
             </div>
           </div>
 
+          {/* Optional Remarks / Order Reference Row (only rendered when filled) */}
+          {docType === 'invoice' &&
+            invoice &&
+            Boolean(invoice.orderNo?.trim() || invoice.orderDate?.trim() || invoice.remarks?.trim()) && (
+              <div className="px-2 py-1.5 rounded-sm bg-light-surface-container-low border border-light-outline-variant/60 text-[10px] text-light-on-surface flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                {invoice.orderNo?.trim() && (
+                  <span>
+                    <strong className="text-light-on-surface-variant">Order No:</strong>{' '}
+                    <span className="font-mono">{invoice.orderNo.trim()}</span>
+                  </span>
+                )}
+                {invoice.orderDate?.trim() && (
+                  <span>
+                    <strong className="text-light-on-surface-variant">Order Date:</strong>{' '}
+                    <span className="font-mono">{invoice.orderDate.trim()}</span>
+                  </span>
+                )}
+                {invoice.remarks?.trim() && (
+                  <span>
+                    <strong className="text-light-on-surface-variant">Remarks:</strong>{' '}
+                    {invoice.remarks.trim()}
+                  </span>
+                )}
+              </div>
+            )}
+
           {/* Dynamic Auto-Fitted Print Table */}
           <div className="overflow-x-auto">
             {docType === 'invoice' && invoice && (
@@ -790,9 +829,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
           {/* Footer Totals & Signatory */}
           <div className="pt-2 border-t border-light-outline-variant flex items-end justify-between gap-2 text-[10px]">
             <div>
-              {showBank && (
+              {canShowBank && bankParts.length > 0 && (
                 <p className="font-semibold" style={{ color: activeTheme.swatchColor }}>
-                  Bank: {activeFirm.bankName} · A/C {activeFirm.bankAccount}
+                  {bankParts.join(' · ')}
                 </p>
               )}
               <p className="text-light-on-surface-variant">{activeFirm.jurisdiction}</p>
@@ -857,6 +896,11 @@ export const InvoicePrintPreviewView: React.FC = () => {
             </button>
           ))}
         </div>
+        {!firmHasBank && (
+          <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            No bank details saved for this business. Add Bank Name, Account No, IFSC, or Branch in Edit Business Profile to print them on invoices.
+          </p>
+        )}
       </section>
 
       {/* All 30 Themes Modal */}

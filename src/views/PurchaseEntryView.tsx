@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
+import { VoiceCommandModal } from '../components/VoiceCommandModal';
 import { DrugSchedule, FormMode, PurchaseLineItem, TaxMode } from '../types';
 import { formatINR } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
+import { parsePurchaseVoiceItems } from '../utils/voiceCommandUtils';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 const DRUG_SCHEDULE_OPTIONS: Array<{ value: DrugSchedule | ''; label: string }> = [
@@ -16,7 +18,9 @@ const DRUG_SCHEDULE_OPTIONS: Array<{ value: DrugSchedule | ''; label: string }> 
 ];
 
 function computePurchaseLineTotals(item: PurchaseLineItem, taxMode: TaxMode) {
-  const raw = Math.max(0, item.qty) * Math.max(0, item.purRate);
+  const gross = Math.max(0, item.qty) * Math.max(0, item.purRate);
+  const discPct = Math.min(100, Math.max(0, item.discountPercent || 0));
+  const raw = gross * (1 - discPct / 100);
   const rate = Math.max(0, item.gstPercent);
   if (taxMode === 'incl') {
     const totalVal = raw;
@@ -28,52 +32,6 @@ function computePurchaseLineTotals(item: PurchaseLineItem, taxMode: TaxMode) {
   const gstAmt = taxableVal * (rate / 100);
   const totalVal = taxableVal + gstAmt;
   return { taxableVal, gstAmt, totalVal };
-}
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  length: number;
-  [index: number]: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: SpeechRecognitionResultLike;
-  };
-}
-
-interface SpeechRecognitionErrorEventLike {
-  error: string;
-}
-
-interface SpeechRecognitionInstance {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onstart: (() => void) | null;
-  onend: (() => void) | null;
-  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
-  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
 export const PurchaseEntryView: React.FC = () => {
@@ -95,7 +53,7 @@ export const PurchaseEntryView: React.FC = () => {
     showToast,
   } = useApp();
 
-  const [formMode, setFormMode] = useState<FormMode>(isPharmacy ? 'pharma' : 'general');
+  const formMode: FormMode = isPharmacy ? 'pharma' : 'general';
   const [taxMode, setTaxMode] = useState<TaxMode>('excl');
   const [supplierId, setSupplierId] = useState<string>(
     selectedSupplierId || workspace.suppliers[0]?.id || ''
@@ -110,136 +68,32 @@ export const PurchaseEntryView: React.FC = () => {
   const [supPickerOpen, setSupPickerOpen] = useState<boolean>(false);
   const [barcodeModalOpen, setBarcodeModalOpen] = useState<boolean>(false);
   const [barcodeInput, setBarcodeInput] = useState<string>('');
-
-  // Live Voice Capture State
   const [voiceModalOpen, setVoiceModalOpen] = useState<boolean>(false);
-  const [voiceCommand, setVoiceCommand] = useState<string>('');
-  const [interimTranscript, setInterimTranscript] = useState<string>('');
-  const [isListening, setIsListening] = useState<boolean>(false);
-  const [voiceLang, setVoiceLang] = useState<'en-IN' | 'hi-IN'>(language === 'hi' ? 'hi-IN' : 'en-IN');
-  const [voiceError, setVoiceError] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
-  const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
 
   const [items, setItems] = useState<PurchaseLineItem[]>(() => {
     const seed = workspace.purchaseEntries[0];
     return seed ? structuredClone(seed.items) : [];
   });
 
+  const existingRackSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    workspace.medicines.forEach((m) => {
+      if (m.rackLocation?.trim()) set.add(m.rackLocation.trim());
+    });
+    workspace.batches.forEach((b) => {
+      if (b.rackLocation?.trim()) set.add(b.rackLocation.trim());
+    });
+    return Array.from(set).sort();
+  }, [workspace.medicines, workspace.batches]);
+
   // Sync firm-isolated state whenever user switches active firm
   useEffect(() => {
-    setFormMode(isPharmacy ? 'pharma' : 'general');
     setSupplierId(workspace.suppliers[0]?.id || '');
     setPurchaseNo(`PUR-${2092 + workspace.purchaseEntries.length}`);
     setSupplierInvNo(workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`);
     const seed = workspace.purchaseEntries[0];
     setItems(seed ? structuredClone(seed.items) : []);
   }, [activeFirm.id]);
-
-  const stopVoiceListening = () => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {
-        // ignore already stopped
-      }
-      recognitionRef.current = null;
-    }
-    setIsListening(false);
-    setInterimTranscript('');
-  };
-
-  useEffect(() => {
-    return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {
-          // ignore
-        }
-        recognitionRef.current = null;
-      }
-    };
-  }, []);
-
-  const startVoiceListening = (langOverride?: 'en-IN' | 'hi-IN') => {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setVoiceError('Live browser voice recognition is not available on this device. Type your phrase below to parse.');
-      return;
-    }
-
-    stopVoiceListening();
-    setVoiceError(null);
-    setInterimTranscript('');
-
-    try {
-      const recognition = new Ctor();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = langOverride || voiceLang;
-
-      recognition.onstart = () => {
-        setIsListening(true);
-      };
-
-      recognition.onresult = (event: SpeechRecognitionEventLike) => {
-        let finalText = '';
-        let interimText = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const res = event.results[i];
-          const text = res[0]?.transcript || '';
-          if (res.isFinal) {
-            finalText += text + ' ';
-          } else {
-            interimText += text;
-          }
-        }
-        if (finalText.trim()) {
-          setVoiceCommand((prev) => `${prev ? `${prev.trim()} ` : ''}${finalText.trim()}`);
-        }
-        setInterimTranscript(interimText);
-      };
-
-      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setVoiceError('Microphone permission denied. Please allow microphone access or type your entry below.');
-        } else if (event.error === 'no-speech') {
-          setVoiceError('No speech detected — tap the microphone again and speak clearly.');
-        } else if (event.error !== 'aborted') {
-          setVoiceError(`Voice capture error (${event.error}). You can retry or type below.`);
-        }
-        setIsListening(false);
-        setInterimTranscript('');
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-        setInterimTranscript('');
-        recognitionRef.current = null;
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
-    } catch {
-      setVoiceError('Unable to start microphone capture. Please type your phrase below.');
-      setIsListening(false);
-    }
-  };
-
-  const openVoiceEntry = () => {
-    setVoiceModalOpen(true);
-    setVoiceError(null);
-    if (speechSupported) {
-      startVoiceListening(voiceLang);
-    }
-  };
-
-  const closeVoiceEntry = () => {
-    stopVoiceListening();
-    setVoiceModalOpen(false);
-  };
 
   // Load AI scanned draft if arriving from AI Document Scanner
   useEffect(() => {
@@ -252,25 +106,29 @@ export const PurchaseEntryView: React.FC = () => {
       if (matchedSup) setSupplierId(matchedSup.id);
 
       setItems(
-        scannedDraft.lineItems.map((li, i) => ({
-          id: `scan-${Date.now()}-${i}`,
-          medicineId:
-            workspace.medicines.find((m) =>
-              m.name.toLowerCase().includes(li.medicineName.toLowerCase().split(' ')[0] || '')
-            )?.id || `med-scan-${i}`,
-          medicineName: li.medicineName,
-          mfg: li.manufacturer || (isPharmacy ? 'Pharma' : 'Supplier'),
-          pack: li.pack || (isPharmacy ? '1x10' : '1 Pc'),
-          batchNo: li.batchNo || '',
-          expiry: li.expiry || '',
-          hsn: li.hsnCode || (isPharmacy ? '30049099' : ''),
-          mrp: li.mrp || 0,
-          purRate: li.purchaseRate || 0,
-          qty: li.qty || 1,
-          freeQty: li.freeQty || 0,
-          gstPercent: li.gstPercent || (isPharmacy ? 12 : 18),
-          schedule: '',
-        }))
+        scannedDraft.lineItems.map((li, i) => {
+          const matchedMed = workspace.medicines.find((m) =>
+            m.name.toLowerCase().includes(li.medicineName.toLowerCase().split(' ')[0] || '')
+          );
+          return {
+            id: `scan-${Date.now()}-${i}`,
+            medicineId: matchedMed?.id || `med-scan-${i}`,
+            medicineName: li.medicineName,
+            mfg: li.manufacturer || matchedMed?.manufacturer || (isPharmacy ? 'Pharma' : 'Supplier'),
+            pack: li.pack || matchedMed?.pack || (isPharmacy ? '1x10' : '1 Pc'),
+            batchNo: li.batchNo || '',
+            expiry: li.expiry || '',
+            hsn: li.hsnCode || matchedMed?.hsn || (isPharmacy ? '30049099' : ''),
+            mrp: li.mrp || matchedMed?.mrp || 0,
+            purRate: li.purchaseRate || 0,
+            discountPercent: li.discountPercent || 0,
+            qty: li.qty || 1,
+            freeQty: li.freeQty || 0,
+            gstPercent: li.gstPercent ?? matchedMed?.gstPercent ?? (isPharmacy ? 12 : 18),
+            schedule: isPharmacy ? matchedMed?.schedule || '' : '',
+            rackLocation: li.rackLocation || matchedMed?.rackLocation || '',
+          };
+        })
       );
       setScannedDraft(null);
       showToast('Verified AI scan loaded into Purchase Entry');
@@ -321,15 +179,17 @@ export const PurchaseEntryView: React.FC = () => {
           hsn: med.hsn,
           mrp: med.mrp,
           purRate: med.purRate,
+          discountPercent: 0,
           qty: 50,
           freeQty: 0,
           gstPercent: med.gstPercent,
           schedule: isPharmacy ? med.schedule : '',
+          rackLocation: med.rackLocation || '',
         },
       ]);
       return;
     }
-    // Add a clean manual/hybrid editable row (Batch & Expiry optional)
+    // Add a clean manual/hybrid editable row (Batch, Expiry & Rack optional)
     setItems((prev) => [
       ...prev,
       {
@@ -343,10 +203,12 @@ export const PurchaseEntryView: React.FC = () => {
         hsn: isPharmacy ? '30049099' : '',
         mrp: 0,
         purRate: 0,
+        discountPercent: 0,
         qty: 1,
         freeQty: 0,
-        gstPercent: formMode === 'pharma' ? 5 : 18,
+        gstPercent: isPharmacy ? 5 : 18,
         schedule: '',
+        rackLocation: '',
       },
     ]);
   };
@@ -370,6 +232,7 @@ export const PurchaseEntryView: React.FC = () => {
             purRate: matched.purRate,
             gstPercent: matched.gstPercent,
             schedule: isPharmacy ? matched.schedule : x.schedule,
+            rackLocation: x.rackLocation || matched.rackLocation || '',
           };
         }
         return { ...x, medicineName: rawName };
@@ -392,74 +255,19 @@ export const PurchaseEntryView: React.FC = () => {
     }
   };
 
-  const handleVoiceParse = (e: React.FormEvent) => {
-    e.preventDefault();
-    stopVoiceListening();
-    const combined = `${voiceCommand} ${interimTranscript}`.trim();
-    if (!combined) {
-      showToast('Speak or type a medicine phrase first');
+  const handleVoiceApply = (transcript: string) => {
+    const parsedItems = parsePurchaseVoiceItems(transcript, workspace.medicines, isPharmacy);
+    if (parsedItems.length === 0) {
+      showToast('Could not detect any items from speech — try speaking item name & qty');
       return;
     }
-
-    const lower = combined.toLowerCase();
-    const matchedMed = workspace.medicines.find((m) => {
-      const firstWord = m.name.toLowerCase().split(' ')[0];
-      return firstWord.length >= 3 && lower.includes(firstWord);
-    });
-
-    const batchMatch = combined.match(/batch\s*(?:no\.?|number)?\s*[:#-]?\s*([A-Z0-9-]+)/i);
-    const freeMatch = combined.match(/(?:free\s+(\d+)|(\d+)\s+free)/i);
-    const rateMatch = combined.match(/(?:rate|ptr|at|rs\.?|₹)\s*[:#-]?\s*(\d+(?:\.\d{1,2})?)/i);
-    const mrpMatch = combined.match(/mrp\s*[:#-]?\s*(\d+(?:\.\d{1,2})?)/i);
-    const qtyExplicit = combined.match(/(?:qty|quantity)\s*[:#-]?\s*(\d+)|(\d+)\s*(?:strips?|boxes?|packs?|tabs?|units?|pcs?|bottles?)/i);
-    const fallbackNum = combined.replace(/batch\s+[A-Z0-9-]+/gi, '').match(/\b(\d{1,4})\b/);
-
-    const qty = Math.max(
-      1,
-      parseInt(qtyExplicit?.[1] || qtyExplicit?.[2] || fallbackNum?.[1] || '10', 10) || 10
-    );
-    const freeQty = parseInt(freeMatch?.[1] || freeMatch?.[2] || '0', 10) || 0;
-    const parsedRate = rateMatch ? parseFloat(rateMatch[1]) : undefined;
-    const parsedMrp = mrpMatch ? parseFloat(mrpMatch[1]) : undefined;
-    const batchNo = batchMatch ? batchMatch[1].toUpperCase() : '';
-
-    // Derive spoken item name if not matched in master
-    const cleanedName = combined
-      .replace(/^(?:add|purchase|buy|enter)\s+/i, '')
-      .replace(/batch\s*(?:no\.?|number)?\s*[:#-]?\s*[A-Z0-9-]+/gi, '')
-      .replace(/(?:free\s+\d+|\d+\s+free)/gi, '')
-      .replace(/(?:rate|ptr|mrp|at)\s*[:#-]?\s*\d+(?:\.\d{1,2})?/gi, '')
-      .replace(/(?:qty|quantity)\s*[:#-]?\s*\d+/gi, '')
-      .replace(/\b\d+\s*(?:strips?|boxes?|packs?|tabs?|units?|pcs?|bottles?)\b/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    const itemName = matchedMed?.name || (cleanedName.length >= 2 ? cleanedName : 'Voice Entry Item');
-    const purRate = parsedRate ?? matchedMed?.purRate ?? 80;
-    const mrp = parsedMrp ?? matchedMed?.mrp ?? Math.round(purRate * 1.3 * 100) / 100;
-
-    setItems((prev) => [
-      ...prev,
-      {
-        id: `vli-${Date.now()}`,
-        medicineId: matchedMed?.id || `med-voice-${Date.now()}`,
-        medicineName: itemName,
-        mfg: matchedMed?.manufacturer || (isPharmacy ? 'Pharma Mfg' : 'General Mfg'),
-        pack: matchedMed?.pack || (isPharmacy ? '1x10' : '1 Pc'),
-        batchNo,
-        expiry: '',
-        hsn: matchedMed?.hsn || (isPharmacy ? '30049099' : ''),
-        mrp,
-        purRate,
-        qty,
-        freeQty,
-        gstPercent: matchedMed?.gstPercent ?? (isPharmacy ? 12 : 18),
-        schedule: isPharmacy ? matchedMed?.schedule || '' : '',
-      },
-    ]);
-    setVoiceCommand('');
+    setItems((prev) => [...prev, ...parsedItems]);
     setVoiceModalOpen(false);
-    showToast(`Voice entry added ${qty}${freeQty > 0 ? `+${freeQty}` : ''} × ${itemName}`);
+    showToast(
+      parsedItems.length === 1
+        ? `Voice added ${parsedItems[0].qty} × ${parsedItems[0].medicineName}`
+        : `Voice added ${parsedItems.length} items to Purchase Entry`
+    );
   };
 
   const handleSavePurchase = () => {
@@ -474,6 +282,7 @@ export const PurchaseEntryView: React.FC = () => {
       pack: it.pack.trim() || (isPharmacy ? '1x10' : '1 Pc'),
       batchNo: it.batchNo.trim(),
       expiry: it.expiry.trim(),
+      rackLocation: it.rackLocation?.trim() || undefined,
     }));
     savePurchaseEntry({
       purchaseNo,
@@ -529,67 +338,48 @@ export const PurchaseEntryView: React.FC = () => {
         <button
           type="button"
           onClick={() => navigate('ai-scanner')}
-          className="p-2.5 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex flex-col items-center gap-1 hover:opacity-90"
+          className="p-3 rounded-lg bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex flex-col items-center gap-1 hover:opacity-90"
         >
           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
             document_scanner
           </span>
-          <span className="text-label-sm">AI Scan Bill</span>
+          <span className="text-label-sm font-semibold">AI Scan Bill</span>
         </button>
         <button
           type="button"
-          onClick={openVoiceEntry}
-          className={`p-2.5 rounded-md border flex flex-col items-center gap-1 transition-colors ${
-            isListening
-              ? 'bg-light-error-container border-light-error text-light-on-error-container'
-              : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container'
-          }`}
+          onClick={() => setVoiceModalOpen(true)}
+          className="p-3 rounded-lg border bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container flex flex-col items-center gap-1 transition-colors"
         >
           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-            {isListening ? 'graphic_eq' : 'mic'}
+            mic
           </span>
-          <span className="text-label-sm">{isListening ? 'Listening…' : 'Live Voice'}</span>
+          <span className="text-label-sm font-semibold">Voice Command</span>
         </button>
         <button
           type="button"
           onClick={() => setBarcodeModalOpen(true)}
-          className="p-2.5 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container"
+          className="p-3 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container"
         >
           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
             qr_code_scanner
           </span>
-          <span className="text-label-sm">Barcode</span>
+          <span className="text-label-sm font-semibold">Barcode</span>
         </button>
       </section>
 
-      {/* Multipurpose 3-Form Architecture & GST Tax Mode Selector */}
-      <section aria-label="Purchase Form Type & GST Mode" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
-          {[
-            { id: 'pharma' as FormMode, label: 'Form 1: Pharmacy' },
-            { id: 'surgical' as FormMode, label: 'Form 2: Supply' },
-            { id: 'general' as FormMode, label: 'Form 3: General' },
-          ].map((tab) => {
-            const active = formMode === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFormMode(tab.id)}
-                className={`py-1.5 px-1 rounded-sm text-label-sm font-body text-center ${
-                  active
-                    ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
-                    : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      {/* Clean GST Tax Mode Selector */}
+      <section aria-label="GST Tax Mode" className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
+        <div className="min-w-0">
+          <p className="text-label-md font-semibold text-light-on-surface dark:text-dark-on-surface">
+            GST Tax Calculation Mode
+          </p>
+          <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {taxMode === 'incl'
+              ? 'Purchase rates already include GST (reverse tax split)'
+              : 'GST is added on top of net purchase rate'}
+          </p>
         </div>
-
-        {/* GST Tax Mode Selector: Excluding GST vs Including GST */}
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0">
           {(
             [
               { id: 'excl' as TaxMode, label: 'Excluding GST' },
@@ -602,7 +392,7 @@ export const PurchaseEntryView: React.FC = () => {
                 key={mode.id}
                 type="button"
                 onClick={() => setTaxMode(mode.id)}
-                className={`py-1.5 px-2 rounded-sm text-label-sm font-body font-semibold text-center transition-colors ${
+                className={`py-1.5 px-3 rounded-sm text-label-sm font-body font-semibold text-center transition-colors ${
                   active
                     ? 'bg-light-secondary text-light-on-secondary dark:bg-dark-secondary dark:text-dark-on-secondary'
                     : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
@@ -688,8 +478,13 @@ export const PurchaseEntryView: React.FC = () => {
       <datalist id="purchase-med-suggestions">
         {workspace.medicines.map((m) => (
           <option key={m.id} value={m.name}>
-            {m.manufacturer} · {m.pack} · GST {m.gstPercent}%
+            {m.manufacturer} · {m.pack} · GST {m.gstPercent}%{m.rackLocation ? ` · Rack ${m.rackLocation}` : ''}
           </option>
+        ))}
+      </datalist>
+      <datalist id="purchase-rack-suggestions">
+        {existingRackSuggestions.map((rack) => (
+          <option key={rack} value={rack} />
         ))}
       </datalist>
 
@@ -775,11 +570,13 @@ export const PurchaseEntryView: React.FC = () => {
                   <th className="px-2.5 py-2 whitespace-nowrap">Drug Sch (Opt)</th>
                 )}
                 {isColVisible('hsn') && <th className="px-2.5 py-2 whitespace-nowrap">HSN Code</th>}
+                {isColVisible('rackLocation') && <th className="px-2.5 py-2 whitespace-nowrap">Rack / Shelf (Opt)</th>}
                 {isColVisible('serialNo') && <th className="px-2.5 py-2 whitespace-nowrap">Serial No</th>}
                 {isColVisible('mrp') && <th className="px-2.5 py-2 whitespace-nowrap text-right">MRP</th>}
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">
                   {taxMode === 'incl' ? 'Pur Rate (Incl)' : 'Pur Rate'}
                 </th>
+                <th className="px-2.5 py-2 whitespace-nowrap text-right">Disc%</th>
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">Qty</th>
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">Free</th>
                 <th className="px-2.5 py-2 whitespace-nowrap text-right">GST%</th>
@@ -899,6 +696,24 @@ export const PurchaseEntryView: React.FC = () => {
                         />
                       </td>
                     )}
+                    {isColVisible('rackLocation') && (
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        <input
+                          type="text"
+                          list="purchase-rack-suggestions"
+                          value={it.rackLocation || ''}
+                          onChange={(e) =>
+                            setItems((prev) =>
+                              prev.map((x) =>
+                                x.id === it.id ? { ...x, rackLocation: e.target.value.toUpperCase() } : x
+                              )
+                            )
+                          }
+                          placeholder="e.g. R1-A"
+                          className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent font-mono text-mono-sm uppercase"
+                        />
+                      </td>
+                    )}
                     {isColVisible('serialNo') && (
                       <td className="px-2 py-2">
                         <input
@@ -942,6 +757,25 @@ export const PurchaseEntryView: React.FC = () => {
                           )
                         }
                         className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
+                      />
+                    </td>
+                    <td className="px-2 py-2 text-right whitespace-nowrap">
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        max={100}
+                        value={it.discountPercent ?? 0}
+                        onChange={(e) =>
+                          setItems((prev) =>
+                            prev.map((x) =>
+                              x.id === it.id
+                                ? { ...x, discountPercent: Math.min(100, Math.max(0, Number(e.target.value))) }
+                                : x
+                            )
+                          )
+                        }
+                        className="w-14 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
                       />
                     </td>
                     <td className="px-2 py-2 text-right whitespace-nowrap">
@@ -1100,109 +934,28 @@ export const PurchaseEntryView: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Live Voice Capture & Dictation Modal */}
-      <Modal open={voiceModalOpen} title="Live Voice Purchase Entry" onClose={closeVoiceEntry}>
-        <form onSubmit={handleVoiceParse} className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Speak medicine name, qty, batch, and rate.
-            </span>
-            <div className="inline-flex p-0.5 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0">
-              {(['en-IN', 'hi-IN'] as const).map((langOpt) => (
-                <button
-                  key={langOpt}
-                  type="button"
-                  onClick={() => {
-                    setVoiceLang(langOpt);
-                    if (isListening) startVoiceListening(langOpt);
-                  }}
-                  className={`px-2 py-0.5 rounded-sm text-[11px] ${
-                    voiceLang === langOpt
-                      ? 'bg-light-primary text-light-on-primary'
-                      : 'text-light-on-surface-variant'
-                  }`}
-                >
-                  {langOpt === 'en-IN' ? 'English' : 'हिन्दी'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="p-3.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span
-                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                  isListening
-                    ? 'bg-light-error text-white animate-pulse'
-                    : 'bg-light-secondary-container text-light-on-secondary-container'
-                }`}
-              >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  {isListening ? 'mic' : 'mic_none'}
-                </span>
-              </span>
-              <div className="min-w-0">
-                <p className="text-label-md font-semibold">
-                  {isListening ? 'Listening Live…' : speechSupported ? 'Microphone Ready' : 'Type Fallback Mode'}
-                </p>
-                <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                  {interimTranscript
-                    ? `"${interimTranscript}"`
-                    : isListening
-                    ? 'Say: "Azithral 500mg 100 strips batch AZ9910 rate 89"'
-                    : 'Tap Start Mic to capture live speech'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => (isListening ? stopVoiceListening() : startVoiceListening(voiceLang))}
-              className={`px-3.5 py-2 rounded-md text-label-md shrink-0 font-semibold ${
-                isListening
-                  ? 'bg-light-error text-white'
-                  : 'bg-light-primary text-light-on-primary'
-              }`}
-            >
-              {isListening ? 'Stop Mic' : 'Start Mic'}
-            </button>
-          </div>
-
-          {voiceError && (
-            <p className="text-body-sm text-light-error bg-light-error-container/50 px-3 py-2 rounded-md">
-              {voiceError}
-            </p>
-          )}
-
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Captured Transcript (Editable before adding)
-            </span>
-            <textarea
-              rows={2}
-              value={voiceCommand}
-              onChange={(e) => setVoiceCommand(e.target.value)}
-              placeholder='e.g. "Azithral 500mg 100 strips free 10 batch AZ9910 rate 89.40"'
-              className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-body-md bg-white dark:bg-dark-surface"
-            />
-          </label>
-
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setVoiceCommand('')}
-              className="px-4 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-md"
-            >
-              Clear
-            </button>
-            <button
-              type="submit"
-              className="flex-1 py-2.5 rounded-md bg-light-secondary text-light-on-secondary text-label-lg"
-            >
-              Parse &amp; Add to Purchase Bill
-            </button>
-          </div>
-        </form>
-      </Modal>
+      {/* Continuous Multi-Item Voice Command Modal */}
+      <VoiceCommandModal
+        open={voiceModalOpen}
+        title="Voice Purchase Entry"
+        subtitle="Speak one or multiple items continuously with batch, expiry, qty, rate & rack."
+        placeholder='e.g. "Paracetamol 500 batch A12 expiry 08/28 qty 10 rate 45 rack R2"'
+        submitLabel="Parse & Add Items to Purchase"
+        defaultLang={language === 'hi' ? 'hi-IN' : 'en-IN'}
+        examplePhrases={
+          isPharmacy
+            ? [
+                'Paracetamol 500 batch A12 expiry 08/28 qty 10 rate 45 rack R2',
+                'Azithral 500 batch AZ99 expiry 09/28 qty 50 free 5 rate 89 rack A1, next Pan 40 qty 30 rate 74 rack B2',
+              ]
+            : [
+                'Bosch Brake Pad qty 15 rate 480 rack S1-A',
+                'Engine Oil 5W30 qty 20 rate 620 rack A3, next Oil Filter qty 30 rate 140 rack B1',
+              ]
+        }
+        onClose={() => setVoiceModalOpen(false)}
+        onApply={handleVoiceApply}
+      />
     </LayoutShell>
   );
 };

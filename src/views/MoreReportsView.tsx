@@ -843,7 +843,7 @@ export const MoreReportsView: React.FC = () => {
     },
     {
       screen: 'business-selection',
-      title: '5-Firm Switcher',
+      title: '8-Firm Switcher',
       subtitle: `Active: ${activeFirm.name}`,
       icon: 'storefront',
     },
@@ -1367,7 +1367,7 @@ export const MoreReportsView: React.FC = () => {
             <div className="min-w-0">
               <p className="text-label-md font-semibold truncate">Download JSON Backup</p>
               <p className="text-[11px] text-light-on-surface-variant truncate">
-                All 5 isolated firms snapshot
+                All 8 isolated firms snapshot
               </p>
             </div>
           </button>
@@ -1440,7 +1440,7 @@ export const MoreReportsView: React.FC = () => {
                   <span className="material-symbols-outlined text-body-md" aria-hidden="true">
                     backup
                   </span>
-                  <span>Back Up All 5 Firms (.json) to Drive</span>
+                  <span>Back Up All 8 Firms (.json) to Drive</span>
                 </button>
               </div>
 
