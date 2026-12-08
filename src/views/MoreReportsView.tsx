@@ -1105,9 +1105,9 @@ export const MoreReportsView: React.FC = () => {
 
         {/* Searchable Filter Bar for Sales Report */}
         {activeReport === 'sales' && (
-          <div className="p-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex flex-wrap items-center gap-2">
-            <div className="flex-1 min-w-[150px] relative">
-              <span className="material-symbols-outlined text-body-md text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true">
+          <div className="p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="relative">
+              <span className="material-symbols-outlined text-title-md text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true">
                 search
               </span>
               <input
@@ -1115,7 +1115,7 @@ export const MoreReportsView: React.FC = () => {
                 value={salesQuery}
                 onChange={(e) => setSalesQuery(e.target.value)}
                 placeholder="Search Invoice No / Item..."
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+                className="w-full min-h-[48px] pl-10 pr-3 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
               />
             </div>
             <input
@@ -1123,36 +1123,38 @@ export const MoreReportsView: React.FC = () => {
               value={salesDateFilter}
               onChange={(e) => setSalesDateFilter(e.target.value)}
               placeholder="Date (e.g. 05/12/2026)"
-              className="w-36 px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+              className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
             />
-            <input
-              type="text"
-              value={salesCustomerFilter}
-              onChange={(e) => setSalesCustomerFilter(e.target.value)}
-              placeholder="Customer Name..."
-              className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
-            />
-            {(salesQuery || salesDateFilter || salesCustomerFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSalesQuery('');
-                  setSalesDateFilter('');
-                  setSalesCustomerFilter('');
-                }}
-                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant text-label-sm text-light-error"
-              >
-                Clear
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={salesCustomerFilter}
+                onChange={(e) => setSalesCustomerFilter(e.target.value)}
+                placeholder="Customer Name..."
+                className="flex-1 min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
+              />
+              {(salesQuery || salesDateFilter || salesCustomerFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSalesQuery('');
+                    setSalesDateFilter('');
+                    setSalesCustomerFilter('');
+                  }}
+                  className="min-h-[48px] px-3.5 rounded-xl border border-light-outline-variant text-label-md text-light-error font-semibold shrink-0"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
         )}
 
         {/* Searchable Filter Bar for Purchase Report */}
         {activeReport === 'purchase' && (
-          <div className="p-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex flex-wrap items-center gap-2">
-            <div className="flex-1 min-w-[150px] relative">
-              <span className="material-symbols-outlined text-body-md text-light-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true">
+          <div className="p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="relative">
+              <span className="material-symbols-outlined text-title-md text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true">
                 search
               </span>
               <input
@@ -1160,7 +1162,7 @@ export const MoreReportsView: React.FC = () => {
                 value={purchaseQuery}
                 onChange={(e) => setPurchaseQuery(e.target.value)}
                 placeholder="Search Purchase / Bill No..."
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+                className="w-full min-h-[48px] pl-10 pr-3 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
               />
             </div>
             <input
@@ -1168,28 +1170,30 @@ export const MoreReportsView: React.FC = () => {
               value={purchaseDateFilter}
               onChange={(e) => setPurchaseDateFilter(e.target.value)}
               placeholder="Date (e.g. 05/12/2026)"
-              className="w-36 px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
+              className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
             />
-            <input
-              type="text"
-              value={purchaseSupplierFilter}
-              onChange={(e) => setPurchaseSupplierFilter(e.target.value)}
-              placeholder="Supplier / Party Name..."
-              className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-sm"
-            />
-            {(purchaseQuery || purchaseDateFilter || purchaseSupplierFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPurchaseQuery('');
-                  setPurchaseDateFilter('');
-                  setPurchaseSupplierFilter('');
-                }}
-                className="px-2.5 py-1.5 rounded-md border border-light-outline-variant text-label-sm text-light-error"
-              >
-                Clear
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={purchaseSupplierFilter}
+                onChange={(e) => setPurchaseSupplierFilter(e.target.value)}
+                placeholder="Supplier / Party Name..."
+                className="flex-1 min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
+              />
+              {(purchaseQuery || purchaseDateFilter || purchaseSupplierFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPurchaseQuery('');
+                    setPurchaseDateFilter('');
+                    setPurchaseSupplierFilter('');
+                  }}
+                  className="min-h-[48px] px-3.5 rounded-xl border border-light-outline-variant text-label-md text-light-error font-semibold shrink-0"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1576,7 +1580,8 @@ export const MoreReportsView: React.FC = () => {
                   {selectedInvoiceForModal.items.map((item, idx) => {
                     const base = item.qty * item.rate;
                     const afterGen = base * (1 - (item.genDiscPercent || 0) / 100);
-                    const afterDisc = afterGen * (1 - (item.splDiscPercent || 0) / 100);
+                    const splPct = Math.max(0, item.splDiscPercent || 0);
+                    const afterDisc = splPct > 0 ? afterGen * (1 - splPct / 100) : afterGen;
                     const taxable =
                       selectedInvoiceForModal.taxMode === 'incl'
                         ? afterDisc / (1 + (item.gstPercent || 0) / 100)
@@ -1618,6 +1623,16 @@ export const MoreReportsView: React.FC = () => {
 
             <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container flex flex-wrap items-center justify-between gap-2 text-body-sm">
               <div className="flex flex-wrap gap-4">
+                {(selectedInvoiceForModal.genDiscountAmt || 0) > 0 && (
+                  <span className="text-light-secondary">
+                    Gen Disc: <strong>-{formatINR(selectedInvoiceForModal.genDiscountAmt)}</strong>
+                  </span>
+                )}
+                {(selectedInvoiceForModal.splDiscountAmt || 0) > 0 && (
+                  <span className="text-light-secondary">
+                    Special Disc: <strong>-{formatINR(selectedInvoiceForModal.splDiscountAmt)}</strong>
+                  </span>
+                )}
                 <span>
                   Taxable: <strong>{formatINR(selectedInvoiceForModal.taxableValue)}</strong>
                 </span>
@@ -1739,7 +1754,10 @@ export const MoreReportsView: React.FC = () => {
                 <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
                   {selectedPurchaseForModal.items.map((item, idx) => {
                     const mode = selectedPurchaseForModal.taxMode || 'excl';
-                    const lineBase = item.qty * item.purRate;
+                    const grossBase = item.qty * item.purRate;
+                    const afterGen = grossBase * (1 - (item.discountPercent || 0) / 100);
+                    const splPct = Math.max(0, item.specialDiscPercent || 0);
+                    const lineBase = splPct > 0 ? afterGen * (1 - splPct / 100) : afterGen;
                     const taxable =
                       mode === 'incl' ? lineBase / (1 + (item.gstPercent || 0) / 100) : lineBase;
                     const gstAmt =
@@ -1777,6 +1795,16 @@ export const MoreReportsView: React.FC = () => {
 
             <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container flex flex-wrap items-center justify-between gap-2 text-body-sm">
               <div className="flex flex-wrap gap-4">
+                {(selectedPurchaseForModal.genDiscountAmt || 0) > 0 && (
+                  <span className="text-light-secondary">
+                    Gen Disc: <strong>-{formatINR(selectedPurchaseForModal.genDiscountAmt!)}</strong>
+                  </span>
+                )}
+                {(selectedPurchaseForModal.splDiscountAmt || 0) > 0 && (
+                  <span className="text-light-secondary">
+                    Special Disc: <strong>-{formatINR(selectedPurchaseForModal.splDiscountAmt!)}</strong>
+                  </span>
+                )}
                 <span>
                   Input GST (ITC): <strong>{formatINR(selectedPurchaseForModal.gstInput)}</strong>
                 </span>

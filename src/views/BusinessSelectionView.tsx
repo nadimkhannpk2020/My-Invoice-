@@ -1,8 +1,39 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { BrandLogo } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { FirmIndustryType, FirmProfile, isPharmacyFirm } from '../types';
+
+function resizeLogoToDataUrl(file: File, maxDim = 320): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected image'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round((img.width || 1) * scale));
+        const h = Math.max(1, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const keepAlpha = file.type === 'image/png' || file.type === 'image/webp' || file.type === 'image/svg+xml';
+        resolve(keepAlpha ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.86));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export const BusinessSelectionView: React.FC = () => {
   const {
@@ -19,6 +50,25 @@ export const BusinessSelectionView: React.FC = () => {
   } = useApp();
 
   const [editingFirm, setEditingFirm] = useState<FirmProfile | null>(null);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editingFirm) return;
+    if (!file.type.startsWith('image/')) {
+      setLogoError('Please choose a PNG, JPG, or WebP image file.');
+      return;
+    }
+    try {
+      setLogoError(null);
+      const dataUrl = await resizeLogoToDataUrl(file, 320);
+      setEditingFirm({ ...editingFirm, logoDataUrl: dataUrl });
+    } catch {
+      setLogoError('Could not process that logo image. Please try another file.');
+    }
+  };
 
   const openAddNextFirm = () => {
     const nextSlot = Math.min(8, firms.length + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -89,6 +139,7 @@ export const BusinessSelectionView: React.FC = () => {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={toggleDarkMode}
@@ -141,15 +192,25 @@ export const BusinessSelectionView: React.FC = () => {
                 <div className="flex flex-col gap-3">
                   <header className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-11 h-11 rounded-md flex items-center justify-center font-headline text-title-lg shrink-0 ${
-                          isActive
-                            ? 'bg-light-primary text-light-on-primary'
-                            : 'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
-                        }`}
-                      >
-                        {firm.initials}
-                      </div>
+                      {firm.logoDataUrl ? (
+                        <div className="w-11 h-11 rounded-md bg-white border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center p-1 shrink-0 overflow-hidden">
+                          <img
+                            src={firm.logoDataUrl}
+                            alt={`${firm.name} logo`}
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <div
+                          className={`w-11 h-11 rounded-md flex items-center justify-center font-headline text-title-lg shrink-0 ${
+                            isActive
+                              ? 'bg-light-primary text-light-on-primary'
+                              : 'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
+                          }`}
+                        >
+                          {firm.initials}
+                        </div>
+                      )}
                       <div className="min-w-0">
                         <span className="font-body text-label-sm text-light-secondary dark:text-dark-secondary">
                           Firm {firm.slotNumber} · {firm.businessType}
@@ -309,24 +370,98 @@ export const BusinessSelectionView: React.FC = () => {
       <Modal
         open={Boolean(editingFirm)}
         title={editingFirm && firms.some((f) => f.id === editingFirm.id) ? 'Edit Business Profile' : 'Add Business Profile'}
-        onClose={() => setEditingFirm(null)}
+        onClose={() => {
+          setLogoError(null);
+          setEditingFirm(null);
+        }}
       >
         {editingFirm && (
-          <form onSubmit={handleSaveFirm} className="flex flex-col gap-3">
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Business / Firm Name *</span>
+          <form onSubmit={handleSaveFirm} className="flex flex-col gap-3.5">
+            {/* Per-Firm Business Logo Upload (Optional) */}
+            <div className="p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-label-md font-semibold text-light-primary dark:text-dark-primary">
+                  Business Firm Logo <span className="font-normal opacity-75">(Optional)</span>
+                </span>
+                {editingFirm.logoDataUrl && (
+                  <span className="text-[11px] font-medium text-light-secondary dark:text-dark-secondary">
+                    Uploaded · Prints on Docs
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-3">
+                {editingFirm.logoDataUrl ? (
+                  <div className="w-16 h-16 rounded-lg bg-white border border-light-outline-variant dark:border-dark-outline-variant p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
+                    <img
+                      src={editingFirm.logoDataUrl}
+                      alt="Business firm logo preview"
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-16 h-16 rounded-lg border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      add_photo_alternate
+                    </span>
+                    <span className="text-[10px]">No Logo</span>
+                  </div>
+                )}
+                <div className="flex-1 min-w-0 flex flex-col gap-2">
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleLogoFileChange}
+                    className="hidden"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => logoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-light-primary text-light-on-primary text-label-md hover:opacity-95"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        upload
+                      </span>
+                      <span>{editingFirm.logoDataUrl ? 'Change Logo' : 'Upload Logo'}</span>
+                    </button>
+                    {editingFirm.logoDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingFirm({ ...editingFirm, logoDataUrl: undefined })}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-light-error/40 text-light-error dark:text-dark-error text-label-md hover:bg-light-error-container/30"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          delete
+                        </span>
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-snug">
+                    Stored per firm. Prints cleanly on Invoices, Quotations, Challans, Credit/Debit Notes &amp; Letterhead. When blank, no placeholder box is printed.
+                  </p>
+                </div>
+              </div>
+              {logoError && (
+                <p className="text-label-sm text-light-error dark:text-dark-error">{logoError}</p>
+              )}
+            </div>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Business / Firm Name *</span>
               <input
                 required
                 type="text"
                 value={editingFirm.name}
                 onChange={(e) => setEditingFirm({ ...editingFirm, name: e.target.value })}
                 placeholder="e.g. Sahyadri Surgical Supplies"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
               />
             </label>
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Type</span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Type</span>
                 <select
                   value={editingFirm.businessType}
                   onChange={(e) => {
@@ -345,7 +480,7 @@ export const BusinessSelectionView: React.FC = () => {
                       firmType: nextFirmType,
                     });
                   }}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
                 >
                   <option value="Pharmacy / Medicine">Pharmacy / Medicine</option>
                   <option value="General Supplier">General Supplier</option>
@@ -355,63 +490,63 @@ export const BusinessSelectionView: React.FC = () => {
                   <option value="General Trade">General Trade</option>
                 </select>
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Owner Name</span>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Owner Name</span>
                 <input
                   type="text"
                   value={editingFirm.owner}
                   onChange={(e) => setEditingFirm({ ...editingFirm, owner: e.target.value })}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
                 />
               </label>
             </div>
-            <div className={`grid ${isPharmacyFirm(editingFirm) ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">GSTIN</span>
+            <div className={`grid ${isPharmacyFirm(editingFirm) ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'} gap-3`}>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">GSTIN</span>
                 <input
                   type="text"
                   value={editingFirm.gstin}
                   onChange={(e) => setEditingFirm({ ...editingFirm, gstin: e.target.value.toUpperCase() })}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
                 />
               </label>
               {isPharmacyFirm(editingFirm) && (
-                <label className="flex flex-col gap-1">
-                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Drug Licence No</span>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Drug Licence No</span>
                   <input
                     type="text"
                     value={editingFirm.drugLicence}
                     onChange={(e) => setEditingFirm({ ...editingFirm, drugLicence: e.target.value.toUpperCase() })}
-                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
                   />
                 </label>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Invoice Prefix</span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Invoice Prefix</span>
                 <input
                   type="text"
                   value={editingFirm.invoicePrefix}
                   onChange={(e) => setEditingFirm({ ...editingFirm, invoicePrefix: e.target.value })}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Jurisdiction</span>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Jurisdiction</span>
                 <input
                   type="text"
                   value={editingFirm.jurisdiction}
                   onChange={(e) => setEditingFirm({ ...editingFirm, jurisdiction: e.target.value })}
                   placeholder="Subject to Mumbai Jurisdiction"
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
                 />
               </label>
             </div>
 
             {/* 4 Separate Optional Bank Account Fields + Conditional Invoice Print Toggle */}
-            <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
-              <div className="flex items-center justify-between gap-2">
+            <div className="p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-label-md font-semibold text-light-primary dark:text-dark-primary">
                   Bank Account Details <span className="font-normal opacity-75">(Optional)</span>
                 </span>
@@ -427,9 +562,9 @@ export const BusinessSelectionView: React.FC = () => {
                   <span>Print Bank Details on Invoice</span>
                 </label>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <label className="flex flex-col gap-1">
-                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     1. Bank Name
                   </span>
                   <input
@@ -437,11 +572,11 @@ export const BusinessSelectionView: React.FC = () => {
                     value={editingFirm.bankName || ''}
                     onChange={(e) => setEditingFirm({ ...editingFirm, bankName: e.target.value })}
                     placeholder="e.g. HDFC Bank"
-                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-md"
+                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-md"
                   />
                 </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     2. Account Number
                   </span>
                   <input
@@ -449,11 +584,11 @@ export const BusinessSelectionView: React.FC = () => {
                     value={editingFirm.bankAccount || ''}
                     onChange={(e) => setEditingFirm({ ...editingFirm, bankAccount: e.target.value })}
                     placeholder="e.g. 50200048219901"
-                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-mono-sm"
+                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-mono-sm"
                   />
                 </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     3. IFSC Code
                   </span>
                   <input
@@ -463,11 +598,11 @@ export const BusinessSelectionView: React.FC = () => {
                       setEditingFirm({ ...editingFirm, bankIfsc: e.target.value.toUpperCase() })
                     }
                     placeholder="e.g. HDFC0000142"
-                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-mono-sm uppercase"
+                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-mono-sm uppercase"
                   />
                 </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     4. Bank Branch
                   </span>
                   <input
@@ -475,7 +610,7 @@ export const BusinessSelectionView: React.FC = () => {
                     value={editingFirm.bankBranch || ''}
                     onChange={(e) => setEditingFirm({ ...editingFirm, bankBranch: e.target.value })}
                     placeholder="e.g. Andheri East, Mumbai"
-                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-md"
+                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-md"
                   />
                 </label>
               </div>
@@ -483,18 +618,18 @@ export const BusinessSelectionView: React.FC = () => {
                 If unchecked or all 4 fields are left blank, the Bank Account section is completely hidden from printed &amp; PDF invoices.
               </p>
             </div>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Address</span>
+            <label className="flex flex-col gap-1.5">
+              <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Address</span>
               <input
                 type="text"
                 value={editingFirm.address}
                 onChange={(e) => setEditingFirm({ ...editingFirm, address: e.target.value })}
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
               />
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   Phone Number <span className="opacity-70">(Optional)</span>
                 </span>
                 <input
@@ -502,11 +637,11 @@ export const BusinessSelectionView: React.FC = () => {
                   value={editingFirm.phone || ''}
                   onChange={(e) => setEditingFirm({ ...editingFirm, phone: e.target.value })}
                   placeholder="e.g. +91 98201 44510"
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   Email <span className="opacity-70">(Optional)</span>
                 </span>
                 <input
@@ -514,21 +649,24 @@ export const BusinessSelectionView: React.FC = () => {
                   value={editingFirm.email || ''}
                   onChange={(e) => setEditingFirm({ ...editingFirm, email: e.target.value })}
                   placeholder="e.g. billing@yourfirm.com"
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
                 />
               </label>
             </div>
-            <div className="flex gap-2 pt-2">
+            <div className="flex gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setEditingFirm(null)}
-                className="flex-1 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-md"
+                onClick={() => {
+                  setLogoError(null);
+                  setEditingFirm(null);
+                }}
+                className="flex-1 min-h-[44px] py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-label-md"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg"
+                className="flex-1 min-h-[44px] py-2.5 rounded-lg bg-light-primary text-light-on-primary text-label-lg"
               >
                 Save Firm
               </button>

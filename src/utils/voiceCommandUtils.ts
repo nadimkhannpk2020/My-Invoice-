@@ -399,7 +399,7 @@ export function parseSalesVoiceCommand(
     }
   }
 
-  const specialDisc = matchedCustomer?.specialDisc ?? activeSpecialDisc;
+  const specialDisc = activeSpecialDisc > 0 ? activeSpecialDisc : 0;
   const segments = splitMultiItemTranscript(working);
   const now = Date.now();
   const items: InvoiceLineItem[] = [];

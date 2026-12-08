@@ -1,8 +1,9 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
 import { ScreenId } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
-export const LOGO_SRC = '/src/assets/images/my_invoice_icon.png';
+export const LOGO_SRC = '/pwa-192x192.png';
 
 export const BrandLogo: React.FC<{ className?: string }> = ({ className = 'w-8 h-8 rounded-sm' }) => {
   const [failed, setFailed] = React.useState(false);
@@ -19,7 +20,7 @@ export const BrandLogo: React.FC<{ className?: string }> = ({ className = 'w-8 h
       alt="My Invoice"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`${className} object-cover shrink-0 bg-white`}
+      className={`${className} object-cover shrink-0 bg-[#021A46]`}
     />
   );
 };
@@ -287,12 +288,13 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           ))}
         </nav>
 
-        {/* Bottom Theme Toggle */}
-        <div className="p-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
+        {/* Bottom Install & Theme Toggle */}
+        <div className="p-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
+          <PWAInstallButton className="w-full" />
           <button
             type="button"
             onClick={toggleDarkMode}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high transition-colors"
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high transition-colors"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               {darkMode ? 'light_mode' : 'dark_mode'}
@@ -352,6 +354,9 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                     All FYs
                   </option>
                 </select>
+                <div className="md:hidden">
+                  <PWAInstallButton compact />
+                </div>
                 <button
                   type="button"
                   onClick={toggleLanguage}

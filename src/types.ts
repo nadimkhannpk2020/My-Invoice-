@@ -68,6 +68,7 @@ export interface FirmProfile {
   jurisdiction: string;
   phone?: string;
   email?: string;
+  logoDataUrl?: string;
 }
 
 export function isPharmacyFirm(firm?: FirmProfile | null): boolean {
@@ -253,11 +254,13 @@ export interface PurchaseLineItem {
   mrp: number;
   purRate: number;
   discountPercent?: number;
+  specialDiscPercent?: number;
   qty: number;
   freeQty: number;
   gstPercent: number;
   schedule?: DrugSchedule | '';
   serialNo?: string;
+  customValues?: Record<string, string>;
 }
 
 export interface PurchaseEntryRecord {
@@ -272,6 +275,8 @@ export interface PurchaseEntryRecord {
   supplierGstin: string;
   supplierDl: string;
   items: PurchaseLineItem[];
+  genDiscountAmt?: number;
+  splDiscountAmt?: number;
   taxableValue?: number;
   gstInput: number;
   netTotal: number;

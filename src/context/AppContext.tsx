@@ -76,6 +76,8 @@ interface AppContextValue {
   adjustBatchStock: (batchId: string, delta: number, reason: string) => void;
   updateBatchRack: (batchId: string, rackLocation: string) => void;
   addCustomer: (cust: Omit<Customer, 'id' | 'currentBalance'>) => Customer;
+  updateCustomer: (id: string, patch: Omit<Customer, 'id' | 'currentBalance'>) => Customer | null;
+  deleteCustomer: (id: string) => void;
   addSupplier: (sup: Omit<Supplier, 'id' | 'currentBalance'>) => Supplier;
   recordCustomerPayment: (customerId: string, amount: number, mode: PaymentMode, refNo?: string) => void;
   recordSupplierPayment: (supplierId: string, amount: number, mode: string, refNo?: string) => void;
@@ -890,6 +892,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return created;
   };
 
+  const updateCustomer = (
+    id: string,
+    patch: Omit<Customer, 'id' | 'currentBalance'>
+  ): Customer | null => {
+    const existing = workspace.customers.find((c) => c.id === id);
+    if (!existing) return null;
+    const balDelta = patch.openingBalance - existing.openingBalance;
+    const nextBalance = Math.max(0, existing.currentBalance + balDelta);
+    const updated: Customer = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      currentBalance: nextBalance,
+      status: patch.creditLimit > 0 && nextBalance > patch.creditLimit ? 'Overdue' : 'Active',
+    };
+    updateWorkspace((prev) => ({
+      ...prev,
+      customers: prev.customers.map((c) => (c.id === id ? updated : c)),
+    }));
+    showToast(`Updated customer ${updated.name}`);
+    return updated;
+  };
+
+  const deleteCustomer = (id: string) => {
+    const existing = workspace.customers.find((c) => c.id === id);
+    if (!existing) return;
+    updateWorkspace((prev) => ({
+      ...prev,
+      customers: prev.customers.filter((c) => c.id !== id),
+    }));
+    if (selectedCustomerId === id) {
+      const remaining = workspace.customers.filter((c) => c.id !== id);
+      setSelectedCustomerId(remaining[0]?.id ?? '');
+    }
+    showToast(`Deleted customer ${existing.name}`);
+  };
+
   const addSupplier = (sup: Omit<Supplier, 'id' | 'currentBalance'>): Supplier => {
     const created: Supplier = {
       ...sup,
@@ -1366,6 +1405,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adjustBatchStock,
         updateBatchRack,
         addCustomer,
+        updateCustomer,
+        deleteCustomer,
         addSupplier,
         recordCustomerPayment,
         recordSupplierPayment,

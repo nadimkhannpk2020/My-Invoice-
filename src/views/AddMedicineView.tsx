@@ -5,8 +5,22 @@ import { VoiceCommandModal } from '../components/VoiceCommandModal';
 import { DrugSchedule } from '../types';
 import { parseItemMasterVoiceCommand } from '../utils/voiceCommandUtils';
 
+const INPUT_CLS =
+  'w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35';
+const LABEL_CLS =
+  'text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant';
+
 export const AddMedicineView: React.FC = () => {
-  const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, navigate, language, showToast } = useApp();
+  const {
+    workspace,
+    isPharmacy,
+    itemLabel,
+    editingMedicineId,
+    saveMedicine,
+    navigate,
+    language,
+    showToast,
+  } = useApp();
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
 
   const existing = useMemo(
@@ -15,19 +29,27 @@ export const AddMedicineView: React.FC = () => {
   );
 
   const [name, setName] = useState(existing?.name ?? (isPharmacy ? 'Telma 40mg Tablet' : ''));
-  const [genericSalt, setGenericSalt] = useState(existing?.genericSalt ?? (isPharmacy ? 'Telmisartan IP 40mg' : ''));
+  const [genericSalt, setGenericSalt] = useState(
+    existing?.genericSalt ?? (isPharmacy ? 'Telmisartan IP 40mg' : '')
+  );
   const [code, setCode] = useState(
     existing?.code ?? `${isPharmacy ? 'MED' : 'PRD'}${149 + workspace.medicines.length}`
   );
   const [pack, setPack] = useState(existing?.pack ?? (isPharmacy ? '1x15 Tab' : '1 Pc'));
   const [manufacturer, setManufacturer] = useState(existing?.manufacturer ?? '');
-  const [category, setCategory] = useState(existing?.category ?? (isPharmacy ? 'Tablet / Cardiac' : 'General Supply'));
+  const [category, setCategory] = useState(
+    existing?.category ?? (isPharmacy ? 'Tablet / Cardiac' : 'General Supply')
+  );
   const [hsn, setHsn] = useState(existing?.hsn ?? (isPharmacy ? '30049099' : ''));
-  const [gstPercent, setGstPercent] = useState<number>(existing?.gstPercent ?? (isPharmacy ? 12 : 18));
+  const [gstPercent, setGstPercent] = useState<number>(
+    existing?.gstPercent ?? (isPharmacy ? 12 : 18)
+  );
   const [mrp, setMrp] = useState<number>(existing?.mrp ?? (isPharmacy ? 224.0 : 0));
   const [purRate, setPurRate] = useState<number>(existing?.purRate ?? (isPharmacy ? 152.0 : 0));
   const [saleRate, setSaleRate] = useState<number>(existing?.saleRate ?? (isPharmacy ? 168.0 : 0));
-  const [schedule, setSchedule] = useState<DrugSchedule>(existing?.schedule ?? (isPharmacy ? 'H' : 'OTC'));
+  const [schedule, setSchedule] = useState<DrugSchedule>(
+    existing?.schedule ?? (isPharmacy ? 'H' : 'OTC')
+  );
   const [barcode, setBarcode] = useState(existing?.barcode ?? '');
   const [rackLocation, setRackLocation] = useState(existing?.rackLocation ?? '');
   const [minStock, setMinStock] = useState<number>(existing?.minStock ?? 20);
@@ -126,7 +148,7 @@ export const AddMedicineView: React.FC = () => {
         <button
           type="submit"
           form="add-medicine-form"
-          className="w-full py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg"
+          className="w-full min-h-[52px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-title-sm font-bold shadow-sm"
         >
           {existing ? `Update ${itemLabel}` : `Save ${itemLabel}`}
         </button>
@@ -134,12 +156,12 @@ export const AddMedicineView: React.FC = () => {
     >
       <form id="add-medicine-form" onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Core Identification */}
-        <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-          <h2 className="font-body text-label-md text-light-primary dark:text-dark-primary">
+        <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4">
+          <h2 className="font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary">
             {isPharmacy ? 'Identification & Composition' : 'Product Identification'}
           </h2>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>
               {isPharmacy ? 'Medicine / Brand Name *' : 'Product Name *'}
             </span>
             <input
@@ -148,58 +170,58 @@ export const AddMedicineView: React.FC = () => {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={isPharmacy ? 'e.g. Azithral 500mg' : 'e.g. Bosch Brake Pad Set'}
-              className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
+              className={`${INPUT_CLS} font-semibold`}
             />
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>
               {isPharmacy ? 'Generic / Salt Name' : 'Specs / Part No / Description'}
             </span>
             <input
               type="text"
               value={genericSalt}
               onChange={(e) => setGenericSalt(e.target.value)}
-              className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
+              className={INPUT_CLS}
             />
           </label>
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">Item Code</span>
+          <div className="grid grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Item Code</span>
               <input
                 type="text"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-mono text-mono-sm"
+                className={`${INPUT_CLS} font-mono`}
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">Pack / Unit</span>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Pack / Unit</span>
               <input
                 type="text"
                 value={pack}
                 onChange={(e) => setPack(e.target.value)}
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
+                className={INPUT_CLS}
               />
             </label>
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>
                 {isPharmacy ? 'Manufacturer' : 'Brand / Manufacturer'}
               </span>
               <input
                 type="text"
                 value={manufacturer}
                 onChange={(e) => setManufacturer(e.target.value)}
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
+                className={INPUT_CLS}
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">Category</span>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Category</span>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
+                className={INPUT_CLS}
               >
                 {isPharmacy ? (
                   <>
@@ -228,26 +250,26 @@ export const AddMedicineView: React.FC = () => {
 
         <div className="flex flex-col gap-4">
           {/* Tax & Pricing */}
-          <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-            <h2 className="font-body text-label-md text-light-primary dark:text-dark-primary">
+          <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4">
+            <h2 className="font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary">
               GST &amp; Pricing
             </h2>
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">HSN Code</span>
+            <div className="grid grid-cols-2 gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>HSN Code</span>
                 <input
                   type="text"
                   value={hsn}
                   onChange={(e) => setHsn(e.target.value)}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-mono text-mono-sm"
+                  className={`${INPUT_CLS} font-mono`}
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">GST %</span>
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>GST %</span>
                 <select
                   value={gstPercent}
                   onChange={(e) => setGstPercent(Number(e.target.value))}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
+                  className={`${INPUT_CLS} font-semibold`}
                 >
                   <option value={12}>12%</option>
                   <option value={5}>5%</option>
@@ -257,53 +279,53 @@ export const AddMedicineView: React.FC = () => {
                 </select>
               </label>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">MRP (₹)</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={mrp}
-                  onChange={(e) => setMrp(Number(e.target.value))}
-                  className="px-2.5 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md tabular-nums"
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">Pur Rate</span>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>MRP (₹)</span>
+              <input
+                type="number"
+                step="0.01"
+                value={mrp}
+                onChange={(e) => setMrp(Number(e.target.value))}
+                className={`${INPUT_CLS} font-semibold tabular-nums`}
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Purchase Rate (₹)</span>
                 <input
                   type="number"
                   step="0.01"
                   value={purRate}
                   onChange={(e) => setPurRate(Number(e.target.value))}
-                  className="px-2.5 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md tabular-nums"
+                  className={`${INPUT_CLS} tabular-nums`}
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">Sale Rate</span>
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Sale Rate (₹)</span>
                 <input
                   type="number"
                   step="0.01"
                   value={saleRate}
                   onChange={(e) => setSaleRate(Number(e.target.value))}
-                  className="px-2.5 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md tabular-nums"
+                  className={`${INPUT_CLS} font-semibold tabular-nums`}
                 />
               </label>
             </div>
           </section>
 
           {/* Drug Schedule & Stock Rules */}
-          <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-            <h2 className="font-body text-label-md text-light-primary dark:text-dark-primary">
+          <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4">
+            <h2 className="font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary">
               {isPharmacy ? 'Drug Schedule & Stock Control' : 'Stock Control & Barcode'}
             </h2>
-            <div className={`grid gap-2.5 ${isPharmacy ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            <div className={`grid gap-3.5 ${isPharmacy ? 'grid-cols-2' : 'grid-cols-1'}`}>
               {isPharmacy && (
-                <label className="flex flex-col gap-1">
-                  <span className="text-label-sm text-light-on-surface-variant">Drug Schedule</span>
+                <label className="flex flex-col gap-1.5">
+                  <span className={LABEL_CLS}>Drug Schedule</span>
                   <select
                     value={schedule}
                     onChange={(e) => setSchedule(e.target.value as DrugSchedule)}
-                    className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md"
+                    className={INPUT_CLS}
                   >
                     <option value="H">Schedule H</option>
                     <option value="H1">Schedule H1</option>
@@ -312,51 +334,52 @@ export const AddMedicineView: React.FC = () => {
                   </select>
                 </label>
               )}
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">Barcode</span>
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Barcode</span>
                 <input
                   type="text"
                   value={barcode}
                   onChange={(e) => setBarcode(e.target.value)}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-mono text-mono-sm"
+                  className={`${INPUT_CLS} font-mono`}
                 />
               </label>
             </div>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">
-                Rack / Shelf Location <span className="opacity-70">(Optional · Syncs with Stock)</span>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>
+                Rack / Shelf Location{' '}
+                <span className="opacity-70 font-normal">(Optional · Syncs with Stock)</span>
               </span>
               <input
                 type="text"
                 value={rackLocation}
                 onChange={(e) => setRackLocation(e.target.value.toUpperCase())}
                 placeholder="e.g. R1-A, Shelf 3, Cold-2"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-mono text-mono-sm uppercase"
+                className={`${INPUT_CLS} font-mono uppercase`}
               />
             </label>
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">Min Stock Level</span>
+            <div className="grid grid-cols-2 gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Min Stock Level</span>
                 <input
                   type="number"
                   value={minStock}
                   onChange={(e) => setMinStock(Number(e.target.value))}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md tabular-nums"
+                  className={`${INPUT_CLS} tabular-nums`}
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant">Reorder Level</span>
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Reorder Level</span>
                 <input
                   type="number"
                   value={reorderLevel}
                   onChange={(e) => setReorderLevel(Number(e.target.value))}
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-white dark:bg-dark-surface font-body text-body-md tabular-nums"
+                  className={`${INPUT_CLS} tabular-nums`}
                 />
               </label>
             </div>
             {isPharmacy && (
-              <label className="flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant cursor-pointer">
-                <span className="text-body-md font-medium">Prescription Required</span>
+              <label className="flex items-center justify-between pt-2.5 border-t border-light-outline-variant dark:border-dark-outline-variant cursor-pointer min-h-[44px]">
+                <span className="text-[15px] font-medium">Prescription Required</span>
                 <input
                   type="checkbox"
                   checked={rxRequired}
@@ -365,8 +388,8 @@ export const AddMedicineView: React.FC = () => {
                 />
               </label>
             )}
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-body-md font-medium">Active SKU</span>
+            <label className="flex items-center justify-between cursor-pointer min-h-[44px]">
+              <span className="text-[15px] font-medium">Active SKU</span>
               <input
                 type="checkbox"
                 checked={active}

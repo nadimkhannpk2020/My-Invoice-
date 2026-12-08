@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BrandLogo, LayoutShell } from '../components/LayoutShell';
+import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
 import { formatBankDetailsParts, hasAnyBankDetails, shouldPrintBankDetails } from '../types';
@@ -160,6 +160,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
     setShowBank(activeFirm.printBankDetails !== false);
   }, [activeFirm.id, activeFirm.printBankDetails]);
 
+  const firmHasLogo = Boolean(activeFirm.logoDataUrl?.trim());
+  const canShowLogo = showLogo && firmHasLogo;
   const firmHasBank = hasAnyBankDetails(activeFirm);
   const canShowBank = shouldPrintBankDetails(activeFirm, showBank);
   const bankParts = formatBankDetailsParts(activeFirm);
@@ -193,22 +195,26 @@ export const InvoicePrintPreviewView: React.FC = () => {
     const hasOldMrp = enabled.has('oldMrp') && invoice.items.some((i) => i.oldMrp > 0);
     if (!hasOldMrp) hiddenNotices.push('Old MRP');
 
-    const hasSplDisc = enabled.has('splDisc') && invoice.items.some((i) => i.splDiscPercent > 0);
+    const hasSplDisc = invoice.items.some((i) => (i.splDiscPercent || 0) > 0);
     if (!hasSplDisc) hiddenNotices.push('Special Disc%');
 
-    const hasGenDisc = enabled.has('genDisc') && invoice.items.some((i) => i.genDiscPercent > 0);
+    const hasGenDisc = enabled.has('genDisc') && invoice.items.some((i) => (i.genDiscPercent || 0) > 0);
     if (!enabled.has('genDisc') || !hasGenDisc) {
       if (!hasGenDisc) hiddenNotices.push('Gen Disc%');
     }
 
     const visibleIds = new Set<string>();
     profile.forEach((c) => {
+      if (c.id === 'splDisc') {
+        if (hasSplDisc) visibleIds.add('splDisc');
+        return;
+      }
       if (!c.visible) return;
       if (c.id === 'oldMrp' && !hasOldMrp) return;
-      if (c.id === 'splDisc' && !hasSplDisc) return;
       if (c.id === 'genDisc' && !hasGenDisc) return;
       visibleIds.add(c.id);
     });
+    if (hasSplDisc) visibleIds.add('splDisc');
 
     const visibleCustomCols = profile.filter((c) => c.visible && c.isCustom);
 
@@ -222,14 +228,20 @@ export const InvoicePrintPreviewView: React.FC = () => {
     if (docType === 'quotation' && activeQuote) {
       return {
         filename: `${activeQuote.quoteNo.replace(/[^\w-]/g, '_')}.pdf`,
-        blob: generateQuotationPDFBlob(activeFirm, activeQuote),
+        blob: generateQuotationPDFBlob(activeFirm, activeQuote, {
+          showLogo: canShowLogo,
+          showDrugLicence,
+        }),
         title: `Quotation ${activeQuote.quoteNo}`,
       };
     }
     if (docType === 'challan' && activeChallan) {
       return {
         filename: `${activeChallan.challanNo.replace(/[^\w-]/g, '_')}.pdf`,
-        blob: generateChallanPDFBlob(activeFirm, activeChallan),
+        blob: generateChallanPDFBlob(activeFirm, activeChallan, {
+          showLogo: canShowLogo,
+          showDrugLicence,
+        }),
         title: `Delivery Challan ${activeChallan.challanNo}`,
       };
     }
@@ -240,6 +252,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
           showBank: canShowBank,
           showSignatory,
           showDrugLicence,
+          showLogo: canShowLogo,
         }),
         title: `Tax Invoice ${invoice.invoiceNo}`,
       };
@@ -303,7 +316,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
   };
 
   const toggleItems = [
-    { label: 'Header Logo', val: showLogo, set: setShowLogo },
+    { label: firmHasLogo ? 'Firm Logo' : 'Firm Logo (Not Uploaded)', val: showLogo, set: setShowLogo },
     { label: firmHasBank ? 'Bank Details' : 'Bank Details (Not Set)', val: showBank, set: setShowBank },
     { label: 'Signatory', val: showSignatory, set: setShowSignatory },
     ...(isPharmacy ? [{ label: 'Drug Licence', val: showDrugLicence, set: setShowDrugLicence }] : []),
@@ -554,7 +567,13 @@ export const InvoicePrintPreviewView: React.FC = () => {
             style={{ borderColor: activeTheme.borderColor }}
           >
             <div className="flex items-start gap-2.5">
-              {showLogo && <BrandLogo className="w-10 h-10 rounded-sm border border-black/15" />}
+              {canShowLogo && activeFirm.logoDataUrl && (
+                <img
+                  src={activeFirm.logoDataUrl}
+                  alt={`${activeFirm.name} logo`}
+                  className="w-11 h-11 rounded-sm object-contain bg-white border border-black/10 p-0.5 shrink-0"
+                />
+              )}
               <div>
                 <h3
                   className="font-headline text-title-md uppercase leading-tight"
@@ -625,6 +644,12 @@ export const InvoicePrintPreviewView: React.FC = () => {
               {(invoice?.customerPhone || invoice?.customerEmail) && (
                 <p className="text-[10px] text-light-on-surface-variant">
                   {[invoice.customerPhone, invoice.customerEmail].filter(Boolean).join(' · ')}
+                </p>
+              )}
+              {docType === 'invoice' && Boolean(invoice?.prescriber?.trim()) && (
+                <p className="text-[10px] text-light-on-surface">
+                  <strong className="text-light-on-surface-variant">Prescribed By:</strong>{' '}
+                  {invoice!.prescriber!.trim()}
                 </p>
               )}
             </div>
@@ -702,8 +727,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 <tbody className="divide-y divide-light-outline-variant/50">
                   {invoice.items.map((item) => {
                     const base = item.qty * item.rate;
-                    const afterGen = base * (1 - item.genDiscPercent / 100);
-                    const afterDisc = afterGen * (1 - item.splDiscPercent / 100);
+                    const afterGen = base * (1 - (item.genDiscPercent || 0) / 100);
+                    const splPct = Math.max(0, item.splDiscPercent || 0);
+                    const afterDisc = splPct > 0 ? afterGen * (1 - splPct / 100) : afterGen;
                     const taxable =
                       invoice.taxMode === 'incl'
                         ? afterDisc / (1 + item.gstPercent / 100)
@@ -838,11 +864,27 @@ export const InvoicePrintPreviewView: React.FC = () => {
             </div>
             <div className="text-right">
               {docType === 'invoice' && invoice && (
-                <p className="text-light-on-surface-variant tabular-nums">
-                  {invoice.supplyType === 'inter'
-                    ? `IGST ${formatINR(invoice.igstAmt)}`
-                    : `CGST ${formatINR(invoice.cgstAmt)} · SGST ${formatINR(invoice.sgstAmt)}`}
-                </p>
+                <>
+                  {((invoice.genDiscountAmt || 0) > 0 || (invoice.splDiscountAmt || 0) > 0) && (
+                    <p className="text-light-secondary tabular-nums">
+                      {[
+                        (invoice.genDiscountAmt || 0) > 0
+                          ? `Gen Disc -${formatINR(invoice.genDiscountAmt)}`
+                          : null,
+                        (invoice.splDiscountAmt || 0) > 0
+                          ? `Special Disc -${formatINR(invoice.splDiscountAmt)}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
+                  <p className="text-light-on-surface-variant tabular-nums">
+                    {invoice.supplyType === 'inter'
+                      ? `IGST ${formatINR(invoice.igstAmt)}`
+                      : `CGST ${formatINR(invoice.cgstAmt)} · SGST ${formatINR(invoice.sgstAmt)}`}
+                  </p>
+                </>
               )}
               <p
                 className="font-headline text-title-md tabular-nums"
@@ -896,10 +938,19 @@ export const InvoicePrintPreviewView: React.FC = () => {
             </button>
           ))}
         </div>
-        {!firmHasBank && (
-          <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            No bank details saved for this business. Add Bank Name, Account No, IFSC, or Branch in Edit Business Profile to print them on invoices.
-          </p>
+        {(!firmHasBank || !firmHasLogo) && (
+          <div className="flex flex-col gap-1 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {!firmHasLogo && (
+              <p>
+                No business logo uploaded for this firm. Upload a logo in Edit Business Profile to print it in the document header (hidden cleanly when blank).
+              </p>
+            )}
+            {!firmHasBank && (
+              <p>
+                No bank details saved for this business. Add Bank Name, Account No, IFSC, or Branch in Edit Business Profile to print them on invoices.
+              </p>
+            )}
+          </div>
         )}
       </section>
 
@@ -949,62 +1000,71 @@ export const InvoicePrintPreviewView: React.FC = () => {
       {/* Generate Delivery Challan Directly from Tax Invoice */}
       <Modal
         open={challanModalOpen}
-        title="Generate Delivery Challan from Invoice"
+        title="Generate Delivery Challan"
+        subtitle={invoice ? `Linked to ${invoice.invoiceNo} · ${invoice.items.length} item(s)` : undefined}
         onClose={() => setChallanModalOpen(false)}
+        fullScreenMobile
+        stickyFooter={
+          <button
+            type="submit"
+            form="preview-challan-form"
+            className="w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-title-sm font-bold shadow-sm"
+          >
+            Create Delivery Challan
+          </button>
+        }
       >
-        <form onSubmit={handleConfirmChallanFromPreview} className="flex flex-col gap-3">
-          <p className="text-body-sm text-light-on-surface-variant">
-            Creates a Delivery Challan linked to <strong className="font-mono">{invoice?.invoiceNo}</strong> with all{' '}
-            <strong>{invoice?.items.length ?? 0}</strong> item(s).
-          </p>
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">Challan No</span>
+        <form id="preview-challan-form" onSubmit={handleConfirmChallanFromPreview} className="flex flex-col gap-4">
+          <div className="grid grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Challan No
+              </span>
               <input
                 required
                 type="text"
                 value={challanForm.challanNo}
                 onChange={(e) => setChallanForm((f) => ({ ...f, challanNo: e.target.value }))}
-                className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent font-mono text-body-sm"
+                className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">Dispatch Date</span>
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Dispatch Date
+              </span>
               <input
                 required
                 type="text"
                 value={challanForm.date}
                 onChange={(e) => setChallanForm((f) => ({ ...f, date: e.target.value }))}
-                className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent text-body-sm"
+                className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
               />
             </label>
           </div>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">Vehicle / Transport Number *</span>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Vehicle / Transport Number *
+            </span>
             <input
               required
               type="text"
               value={challanForm.vehicleNo}
               onChange={(e) => setChallanForm((f) => ({ ...f, vehicleNo: e.target.value }))}
-              className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent font-mono text-body-sm"
+              className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
             />
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">Receiver Name *</span>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Receiver Name *
+            </span>
             <input
               required
               type="text"
               value={challanForm.receiverName}
               onChange={(e) => setChallanForm((f) => ({ ...f, receiverName: e.target.value }))}
-              className="px-3 py-2 rounded-md border border-light-outline-variant bg-transparent text-body-sm"
+              className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
             />
           </label>
-          <button
-            type="submit"
-            className="py-2.5 rounded-md bg-light-secondary text-light-on-secondary text-label-lg font-semibold"
-          >
-            Create Delivery Challan
-          </button>
         </form>
       </Modal>
     </LayoutShell>

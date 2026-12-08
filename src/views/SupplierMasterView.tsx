@@ -4,6 +4,11 @@ import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
 import { formatINR, formatLakhs } from '../utils/formatters';
 
+const INPUT_CLS =
+  'w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35';
+const LABEL_CLS =
+  'text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant';
+
 export const SupplierMasterView: React.FC = () => {
   const { workspace, isPharmacy, navigate, addSupplier, t } = useApp();
   const [search, setSearch] = useState('');
@@ -92,7 +97,7 @@ export const SupplierMasterView: React.FC = () => {
       {/* Search Bar */}
       <div className="relative">
         <span
-          className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-light-on-surface-variant dark:text-dark-on-surface-variant text-title-md"
+          className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant dark:text-dark-on-surface-variant text-title-md"
           aria-hidden="true"
         >
           search
@@ -102,14 +107,14 @@ export const SupplierMasterView: React.FC = () => {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={t('Search stockist, depot, GSTIN...', 'स्टॉकिस्ट, डिपो, GSTIN खोजें...')}
-          className="w-full pl-9 pr-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-body-md focus:outline-none focus:ring-2 focus:ring-light-primary/30"
+          className="w-full min-h-[48px] pl-11 pr-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/30"
         />
       </div>
 
       {/* Supplier Cards */}
       <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {filteredSuppliers.length === 0 ? (
-          <div className="col-span-full p-6 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          <div className="col-span-full p-6 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
             No suppliers match your search.
           </div>
         ) : (
@@ -118,11 +123,11 @@ export const SupplierMasterView: React.FC = () => {
               key={sup.id}
               type="button"
               onClick={() => navigate('supplier-ledger', { supplierId: sup.id })}
-              className="text-left p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary transition-colors flex flex-col gap-2"
+              className="text-left p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary transition-colors flex flex-col gap-2"
             >
               <div className="flex items-start justify-between gap-2 w-full">
                 <div className="min-w-0">
-                  <h2 className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                  <h2 className="font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
                     {sup.name}
                   </h2>
                   <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
@@ -153,15 +158,36 @@ export const SupplierMasterView: React.FC = () => {
         )}
       </section>
 
-      {/* Add Supplier Modal */}
+      {/* Spacious Full-Screen / Bottom-Sheet Add Supplier Modal */}
       <Modal
         open={showAddModal}
         title={t('Add Supplier / Stockist', 'नया सप्लायर जोड़ें')}
+        subtitle="Add a new vendor or stockist to this firm"
         onClose={() => setShowAddModal(false)}
+        fullScreenMobile
+        maxWidthClass="max-w-xl"
+        stickyFooter={
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={() => setShowAddModal(false)}
+              className="min-h-[50px] px-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-title-sm font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="add-supplier-form"
+              className="flex-1 min-h-[50px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-title-sm font-bold shadow-sm"
+            >
+              Save Supplier
+            </button>
+          </div>
+        }
       >
-        <form onSubmit={handleAddSupplier} className="flex flex-col gap-3">
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        <form id="add-supplier-form" onSubmit={handleAddSupplier} className="flex flex-col gap-4 pb-2">
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>
               {isPharmacy ? 'Stockist / Depot Name *' : 'Supplier / Vendor Name *'}
             </span>
             <input
@@ -170,146 +196,113 @@ export const SupplierMasterView: React.FC = () => {
               value={form.name}
               onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
               placeholder={isPharmacy ? 'e.g. Lupin C&F Depot' : 'e.g. Bharat Spares Wholesale'}
-              className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+              className={`${INPUT_CLS} font-semibold`}
             />
           </label>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Location
-              </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Location</span>
               <input
                 type="text"
                 value={form.location}
                 onChange={(e) => setForm((f) => ({ ...f, location: e.target.value }))}
                 placeholder="Bhiwandi, Thane"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                className={INPUT_CLS}
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Category
-              </span>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Category</span>
               <input
                 type="text"
                 value={form.category}
                 onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
                 placeholder={isPharmacy ? 'C&F Stockist' : 'Distributor'}
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                className={INPUT_CLS}
               />
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Phone Number (Optional)
-              </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Phone Number (Optional)</span>
               <input
                 type="tel"
                 value={form.phone}
                 onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
                 placeholder="+91 98XXXXXXXX"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                className={INPUT_CLS}
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Email (Optional)
-              </span>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Email (Optional)</span>
               <input
                 type="email"
                 value={form.email}
                 onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
                 placeholder="vendor@example.com"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                className={INPUT_CLS}
               />
             </label>
           </div>
 
-          <div className={`grid gap-2.5 ${isPharmacy ? 'grid-cols-2' : 'grid-cols-1'}`}>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                GSTIN
-              </span>
+          <div className={`grid gap-3.5 ${isPharmacy ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>GSTIN</span>
               <input
                 type="text"
                 value={form.gstin}
                 onChange={(e) => setForm((f) => ({ ...f, gstin: e.target.value }))}
                 placeholder="27AAACC1450K1Z8"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm uppercase"
+                className={`${INPUT_CLS} font-mono uppercase`}
               />
             </label>
             {isPharmacy && (
-              <label className="flex flex-col gap-1">
-                <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Drug Licence (20B/21B)
-                </span>
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Drug Licence (20B/21B)</span>
                 <input
                   type="text"
                   value={form.drugLicence}
                   onChange={(e) => setForm((f) => ({ ...f, drugLicence: e.target.value }))}
                   placeholder="MH-TH1-20B-112"
-                  className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm uppercase"
+                  className={`${INPUT_CLS} font-mono uppercase`}
                 />
               </label>
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Terms (Days)
-              </span>
+          <div className="grid grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Credit Terms (Days)</span>
               <input
                 type="number"
                 min={0}
                 value={form.termsDays}
                 onChange={(e) => setForm((f) => ({ ...f, termsDays: e.target.value }))}
-                className="px-2.5 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md tabular-nums"
+                className={`${INPUT_CLS} tabular-nums`}
               />
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Modes
-              </span>
-              <input
-                type="text"
-                value={form.paymentModes}
-                onChange={(e) => setForm((f) => ({ ...f, paymentModes: e.target.value }))}
-                className="px-2.5 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-sm"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Opening Cr ₹
-              </span>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Opening Cr (₹)</span>
               <input
                 type="number"
                 min={0}
                 value={form.openingBalance}
                 onChange={(e) => setForm((f) => ({ ...f, openingBalance: e.target.value }))}
-                className="px-2.5 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md tabular-nums"
+                className={`${INPUT_CLS} tabular-nums`}
               />
             </label>
           </div>
 
-          <div className="flex gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setShowAddModal(false)}
-              className="flex-1 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-lg"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-lg"
-            >
-              Save Supplier
-            </button>
-          </div>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>Payment Modes</span>
+            <input
+              type="text"
+              value={form.paymentModes}
+              onChange={(e) => setForm((f) => ({ ...f, paymentModes: e.target.value }))}
+              className={INPUT_CLS}
+            />
+          </label>
         </form>
       </Modal>
     </LayoutShell>

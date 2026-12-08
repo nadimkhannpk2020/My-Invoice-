@@ -17,21 +17,30 @@ const DRUG_SCHEDULE_OPTIONS: Array<{ value: DrugSchedule | ''; label: string }> 
   { value: 'X', label: 'Sch X' },
 ];
 
+const INPUT_CLS =
+  'w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35';
+const LABEL_CLS =
+  'text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant';
+
 function computePurchaseLineTotals(item: PurchaseLineItem, taxMode: TaxMode) {
   const gross = Math.max(0, item.qty) * Math.max(0, item.purRate);
-  const discPct = Math.min(100, Math.max(0, item.discountPercent || 0));
-  const raw = gross * (1 - discPct / 100);
-  const rate = Math.max(0, item.gstPercent);
+  const genPct = Math.min(100, Math.max(0, item.discountPercent || 0));
+  const gDisc = gross * (genPct / 100);
+  const afterGen = gross - gDisc;
+  const splPct = Math.min(100, Math.max(0, item.specialDiscPercent || 0));
+  const sDisc = splPct > 0 ? afterGen * (splPct / 100) : 0;
+  const afterDisc = afterGen - sDisc;
+  const rate = Math.max(0, item.gstPercent || 0);
   if (taxMode === 'incl') {
-    const totalVal = raw;
+    const totalVal = afterDisc;
     const taxableVal = rate > 0 ? totalVal / (1 + rate / 100) : totalVal;
     const gstAmt = totalVal - taxableVal;
-    return { taxableVal, gstAmt, totalVal };
+    return { gross, gDisc, sDisc, taxableVal, gstAmt, totalVal };
   }
-  const taxableVal = raw;
+  const taxableVal = afterDisc;
   const gstAmt = taxableVal * (rate / 100);
   const totalVal = taxableVal + gstAmt;
-  return { taxableVal, gstAmt, totalVal };
+  return { gross, gDisc, sDisc, taxableVal, gstAmt, totalVal };
 }
 
 export const PurchaseEntryView: React.FC = () => {
@@ -63,17 +72,29 @@ export const PurchaseEntryView: React.FC = () => {
     workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`
   );
   const [purchaseDate, setPurchaseDate] = useState<string>('05/12/2026');
-  const [entryFy, setEntryFy] = useState<string>(activeFy === 'ALL' ? getFinancialYearFromDate('05/12/2026') : activeFy);
+  const [entryFy, setEntryFy] = useState<string>(
+    activeFy === 'ALL' ? getFinancialYearFromDate('05/12/2026') : activeFy
+  );
   const [showPurColBar, setShowPurColBar] = useState<boolean>(false);
   const [supPickerOpen, setSupPickerOpen] = useState<boolean>(false);
   const [barcodeModalOpen, setBarcodeModalOpen] = useState<boolean>(false);
   const [barcodeInput, setBarcodeInput] = useState<string>('');
   const [voiceModalOpen, setVoiceModalOpen] = useState<boolean>(false);
+  const [orderNo, setOrderNo] = useState<string>('');
+  const [orderDate, setOrderDate] = useState<string>('');
+  const [remarks, setRemarks] = useState<string>('');
 
   const [items, setItems] = useState<PurchaseLineItem[]>(() => {
     const seed = workspace.purchaseEntries[0];
-    return seed ? structuredClone(seed.items) : [];
+    return seed
+      ? structuredClone(seed.items).map((x) => ({ ...x, specialDiscPercent: 0 }))
+      : [];
   });
+
+  // Spacious Add / Edit Item Bottom-Sheet Modal state
+  const [itemModalOpen, setItemModalOpen] = useState<boolean>(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [draftItem, setDraftItem] = useState<PurchaseLineItem | null>(null);
 
   const existingRackSuggestions = useMemo(() => {
     const set = new Set<string>();
@@ -91,8 +112,16 @@ export const PurchaseEntryView: React.FC = () => {
     setSupplierId(workspace.suppliers[0]?.id || '');
     setPurchaseNo(`PUR-${2092 + workspace.purchaseEntries.length}`);
     setSupplierInvNo(workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`);
+    setOrderNo('');
+    setOrderDate('');
+    setRemarks('');
     const seed = workspace.purchaseEntries[0];
-    setItems(seed ? structuredClone(seed.items) : []);
+    setItems(
+      seed ? structuredClone(seed.items).map((x) => ({ ...x, specialDiscPercent: 0 })) : []
+    );
+    setItemModalOpen(false);
+    setEditingItemId(null);
+    setDraftItem(null);
   }, [activeFirm.id]);
 
   // Load AI scanned draft if arriving from AI Document Scanner
@@ -122,6 +151,7 @@ export const PurchaseEntryView: React.FC = () => {
             mrp: li.mrp || matchedMed?.mrp || 0,
             purRate: li.purchaseRate || 0,
             discountPercent: li.discountPercent || 0,
+            specialDiscPercent: 0,
             qty: li.qty || 1,
             freeQty: li.freeQty || 0,
             gstPercent: li.gstPercent ?? matchedMed?.gstPercent ?? (isPharmacy ? 12 : 18),
@@ -141,6 +171,11 @@ export const PurchaseEntryView: React.FC = () => {
   );
 
   const purCols = workspace.columnProfiles.purchase || [];
+  const customPurchaseCols = useMemo(
+    () => purCols.filter((c) => c.visible && c.isCustom),
+    [purCols]
+  );
+
   const isColVisible = (colId: string) => {
     const col = purCols.find((c) => c.id === colId);
     if (col) return col.visible;
@@ -150,26 +185,37 @@ export const PurchaseEntryView: React.FC = () => {
 
   const summary = useMemo(() => {
     let totalUnits = 0;
+    let genDiscountAmt = 0;
+    let splDiscountAmt = 0;
     let taxableValue = 0;
     let totalGst = 0;
     let netTotal = 0;
     for (const it of items) {
       totalUnits += it.qty + it.freeQty;
       const line = computePurchaseLineTotals(it, taxMode);
+      genDiscountAmt += line.gDisc;
+      splDiscountAmt += line.sDisc;
       taxableValue += line.taxableVal;
       totalGst += line.gstAmt;
       netTotal += line.totalVal;
     }
-    return { totalUnits, taxableValue, totalGst, netTotal };
+    return { totalUnits, genDiscountAmt, splDiscountAmt, taxableValue, totalGst, netTotal };
   }, [items, taxMode]);
 
-  const addPurchaseRow = (medId?: string) => {
+  const draftTotals = useMemo(
+    () =>
+      draftItem
+        ? computePurchaseLineTotals(draftItem, taxMode)
+        : { gross: 0, gDisc: 0, sDisc: 0, taxableVal: 0, gstAmt: 0, totalVal: 0 },
+    [draftItem, taxMode]
+  );
+
+  const openAddItemModal = (medId?: string) => {
     const med = medId ? workspace.medicines.find((m) => m.id === medId) : undefined;
-    if (med) {
-      setItems((prev) => [
-        ...prev,
-        {
-          id: `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    const newId = `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const nextDraft: PurchaseLineItem = med
+      ? {
+          id: newId,
           medicineId: med.id,
           medicineName: med.name,
           mfg: med.manufacturer,
@@ -180,83 +226,135 @@ export const PurchaseEntryView: React.FC = () => {
           mrp: med.mrp,
           purRate: med.purRate,
           discountPercent: 0,
+          specialDiscPercent: 0,
           qty: 50,
           freeQty: 0,
           gstPercent: med.gstPercent,
           schedule: isPharmacy ? med.schedule : '',
           rackLocation: med.rackLocation || '',
-        },
-      ]);
-      return;
-    }
-    // Add a clean manual/hybrid editable row (Batch, Expiry & Rack optional)
-    setItems((prev) => [
-      ...prev,
-      {
-        id: `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        medicineId: `med-manual-${Date.now()}`,
-        medicineName: '',
-        mfg: '',
-        pack: isPharmacy ? '1x10' : '1 Pc',
-        batchNo: '',
-        expiry: '',
-        hsn: isPharmacy ? '30049099' : '',
-        mrp: 0,
-        purRate: 0,
-        discountPercent: 0,
-        qty: 1,
-        freeQty: 0,
-        gstPercent: isPharmacy ? 5 : 18,
-        schedule: '',
-        rackLocation: '',
-      },
-    ]);
+          customValues: {},
+        }
+      : {
+          id: newId,
+          medicineId: `med-manual-${Date.now()}`,
+          medicineName: '',
+          mfg: '',
+          pack: isPharmacy ? '1x10' : '1 Pc',
+          batchNo: '',
+          expiry: '',
+          hsn: isPharmacy ? '30049099' : '',
+          mrp: 0,
+          purRate: 0,
+          discountPercent: 0,
+          specialDiscPercent: 0,
+          qty: 1,
+          freeQty: 0,
+          gstPercent: isPharmacy ? 5 : 18,
+          schedule: '',
+          rackLocation: '',
+          customValues: {},
+        };
+
+    setEditingItemId(null);
+    setDraftItem(nextDraft);
+    setItemModalOpen(true);
   };
 
-  const handleMedicineNameChange = (rowId: string, rawName: string) => {
+  const openEditItemModal = (item: PurchaseLineItem) => {
+    setEditingItemId(item.id);
+    setDraftItem({
+      ...structuredClone(item),
+      specialDiscPercent: item.specialDiscPercent ?? 0,
+      customValues: { ...(item.customValues || {}) },
+    });
+    setItemModalOpen(true);
+  };
+
+  const closeItemModal = () => {
+    setItemModalOpen(false);
+    setEditingItemId(null);
+    setDraftItem(null);
+  };
+
+  const updateDraft = (patch: Partial<PurchaseLineItem>) => {
+    setDraftItem((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const handleDraftMedicineNameChange = (rawName: string) => {
     const matched = workspace.medicines.find(
       (m) => m.name.toLowerCase() === rawName.trim().toLowerCase()
     );
-    setItems((prev) =>
-      prev.map((x) => {
-        if (x.id !== rowId) return x;
-        if (matched) {
-          return {
-            ...x,
-            medicineId: matched.id,
-            medicineName: matched.name,
-            mfg: matched.manufacturer,
-            pack: matched.pack,
-            hsn: matched.hsn,
-            mrp: matched.mrp,
-            purRate: matched.purRate,
-            gstPercent: matched.gstPercent,
-            schedule: isPharmacy ? matched.schedule : x.schedule,
-            rackLocation: x.rackLocation || matched.rackLocation || '',
-          };
-        }
-        return { ...x, medicineName: rawName };
-      })
-    );
+    setDraftItem((prev) => {
+      if (!prev) return prev;
+      if (matched) {
+        return {
+          ...prev,
+          medicineId: matched.id,
+          medicineName: matched.name,
+          mfg: matched.manufacturer,
+          pack: matched.pack,
+          hsn: matched.hsn,
+          mrp: matched.mrp,
+          purRate: matched.purRate,
+          gstPercent: matched.gstPercent,
+          schedule: isPharmacy ? matched.schedule : prev.schedule,
+          rackLocation: prev.rackLocation || matched.rackLocation || '',
+        };
+      }
+      return { ...prev, medicineName: rawName };
+    });
+  };
+
+  const handleSaveDraftItem = () => {
+    if (!draftItem) return;
+    if (!draftItem.medicineName.trim()) {
+      showToast(`Please enter ${itemLabel.toLowerCase()} name`);
+      return;
+    }
+    const cleaned: PurchaseLineItem = {
+      ...draftItem,
+      medicineName: draftItem.medicineName.trim(),
+      mfg: draftItem.mfg.trim(),
+      pack: draftItem.pack.trim() || (isPharmacy ? '1x10' : '1 Pc'),
+      batchNo: draftItem.batchNo.trim(),
+      expiry: draftItem.expiry.trim(),
+      hsn: draftItem.hsn.trim(),
+      rackLocation: draftItem.rackLocation?.trim() || '',
+      discountPercent: Math.min(100, Math.max(0, draftItem.discountPercent || 0)),
+      specialDiscPercent: Math.min(100, Math.max(0, draftItem.specialDiscPercent || 0)),
+    };
+
+    if (editingItemId) {
+      setItems((prev) => prev.map((x) => (x.id === editingItemId ? cleaned : x)));
+      showToast(`Updated ${cleaned.medicineName}`);
+    } else {
+      setItems((prev) => [...prev, cleaned]);
+      showToast(`Added ${cleaned.medicineName}`);
+    }
+    closeItemModal();
   };
 
   const handleBarcodeLookup = (e: React.FormEvent) => {
     e.preventDefault();
     const med = workspace.medicines.find(
-      (m) => m.barcode === barcodeInput.trim() || m.code.toLowerCase() === barcodeInput.trim().toLowerCase()
+      (m) =>
+        m.barcode === barcodeInput.trim() ||
+        m.code.toLowerCase() === barcodeInput.trim().toLowerCase()
     );
     if (med) {
-      addPurchaseRow(med.id);
       setBarcodeInput('');
       setBarcodeModalOpen(false);
-      showToast(`Added ${med.name} via barcode`);
+      openAddItemModal(med.id);
+      showToast(`Loaded ${med.name} via barcode`);
     } else {
       showToast('Barcode not found in Medicine Master — try 8901234567890');
     }
   };
 
   const handleVoiceApply = (transcript: string) => {
-    const parsedItems = parsePurchaseVoiceItems(transcript, workspace.medicines, isPharmacy);
+    const parsedItems = parsePurchaseVoiceItems(transcript, workspace.medicines, isPharmacy).map(
+      (item) => ({ ...item, specialDiscPercent: 0 })
+    );
     if (parsedItems.length === 0) {
       showToast('Could not detect any items from speech — try speaking item name & qty');
       return;
@@ -283,6 +381,8 @@ export const PurchaseEntryView: React.FC = () => {
       batchNo: it.batchNo.trim(),
       expiry: it.expiry.trim(),
       rackLocation: it.rackLocation?.trim() || undefined,
+      discountPercent: Math.min(100, Math.max(0, it.discountPercent || 0)),
+      specialDiscPercent: Math.min(100, Math.max(0, it.specialDiscPercent || 0)),
     }));
     savePurchaseEntry({
       purchaseNo,
@@ -296,9 +396,14 @@ export const PurchaseEntryView: React.FC = () => {
       supplierGstin: supplier?.gstin || '',
       supplierDl: isPharmacy ? supplier?.drugLicence || '' : '',
       items: cleanedItems,
+      genDiscountAmt: summary.genDiscountAmt,
+      splDiscountAmt: summary.splDiscountAmt,
       taxableValue: summary.taxableValue,
       gstInput: summary.totalGst,
       netTotal: summary.netTotal,
+      orderNo: orderNo.trim() || undefined,
+      orderDate: orderDate.trim() || undefined,
+      remarks: remarks.trim() || undefined,
     });
     navigate('batch-stock');
   };
@@ -326,7 +431,7 @@ export const PurchaseEntryView: React.FC = () => {
           <button
             type="button"
             onClick={handleSavePurchase}
-            className="px-6 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-label-lg"
+            className="min-h-[48px] px-6 py-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-label-lg font-semibold shadow-sm"
           >
             Save &amp; Post Stock
           </button>
@@ -338,7 +443,7 @@ export const PurchaseEntryView: React.FC = () => {
         <button
           type="button"
           onClick={() => navigate('ai-scanner')}
-          className="p-3 rounded-lg bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex flex-col items-center gap-1 hover:opacity-90"
+          className="p-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex flex-col items-center gap-1 hover:opacity-90"
         >
           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
             document_scanner
@@ -348,7 +453,7 @@ export const PurchaseEntryView: React.FC = () => {
         <button
           type="button"
           onClick={() => setVoiceModalOpen(true)}
-          className="p-3 rounded-lg border bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container flex flex-col items-center gap-1 transition-colors"
+          className="p-3 rounded-xl border bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container flex flex-col items-center gap-1 transition-colors"
         >
           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
             mic
@@ -358,7 +463,7 @@ export const PurchaseEntryView: React.FC = () => {
         <button
           type="button"
           onClick={() => setBarcodeModalOpen(true)}
-          className="p-3 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container"
+          className="p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container"
         >
           <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
             qr_code_scanner
@@ -368,18 +473,21 @@ export const PurchaseEntryView: React.FC = () => {
       </section>
 
       {/* Clean GST Tax Mode Selector */}
-      <section aria-label="GST Tax Mode" className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
+      <section
+        aria-label="GST Tax Mode"
+        className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant"
+      >
         <div className="min-w-0">
           <p className="text-label-md font-semibold text-light-on-surface dark:text-dark-on-surface">
             GST Tax Calculation Mode
           </p>
-          <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
             {taxMode === 'incl'
               ? 'Purchase rates already include GST (reverse tax split)'
               : 'GST is added on top of net purchase rate'}
           </p>
         </div>
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0">
           {(
             [
               { id: 'excl' as TaxMode, label: 'Excluding GST' },
@@ -392,7 +500,7 @@ export const PurchaseEntryView: React.FC = () => {
                 key={mode.id}
                 type="button"
                 onClick={() => setTaxMode(mode.id)}
-                className={`py-1.5 px-3 rounded-sm text-label-sm font-body font-semibold text-center transition-colors ${
+                className={`py-2 px-3 rounded-md text-label-sm font-body font-semibold text-center transition-colors ${
                   active
                     ? 'bg-light-secondary text-light-on-secondary dark:bg-dark-secondary dark:text-dark-on-secondary'
                     : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
@@ -406,45 +514,40 @@ export const PurchaseEntryView: React.FC = () => {
       </section>
 
       {/* Supplier & Bill Metadata */}
-      <section className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+      <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4">
         <button
           type="button"
           onClick={() => setSupPickerOpen(true)}
-          className="flex items-center justify-between text-left"
+          className="flex items-center justify-between p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-left hover:border-light-primary transition-colors"
         >
-          <div>
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Supplier / Stockist
-            </span>
-            <p className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface">
+          <div className="min-w-0">
+            <span className={LABEL_CLS}>Supplier / Stockist</span>
+            <p className="font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate mt-0.5">
               {supplier?.name || 'Select Supplier'}
             </p>
-            <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
               GSTIN: {supplier?.gstin || 'URP'}
               {isPharmacy && supplier?.drugLicence ? ` · DL: ${supplier.drugLicence}` : ''}
             </p>
           </div>
-          <span className="material-symbols-outlined text-light-on-surface-variant" aria-hidden="true">
+          <span className="material-symbols-outlined text-light-on-surface-variant shrink-0" aria-hidden="true">
             expand_more
           </span>
         </button>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Supplier Inv No
-            </span>
-            <input
-              type="text"
-              value={supplierInvNo}
-              onChange={(e) => setSupplierInvNo(e.target.value)}
-              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Purchase Date
-            </span>
+        <label className="flex flex-col gap-1.5">
+          <span className={LABEL_CLS}>Supplier Invoice No</span>
+          <input
+            type="text"
+            value={supplierInvNo}
+            onChange={(e) => setSupplierInvNo(e.target.value)}
+            className={`${INPUT_CLS} font-mono`}
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-3.5">
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>Purchase Date</span>
             <input
               type="text"
               value={purchaseDate}
@@ -452,17 +555,15 @@ export const PurchaseEntryView: React.FC = () => {
                 setPurchaseDate(e.target.value);
                 setEntryFy(getFinancialYearFromDate(e.target.value));
               }}
-              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-body text-body-sm"
+              className={INPUT_CLS}
             />
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Financial Year
-            </span>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>Financial Year</span>
             <select
               value={entryFy}
               onChange={(e) => setEntryFy(e.target.value)}
-              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-body text-body-sm"
+              className={INPUT_CLS}
             >
               {availableFys.map((fy) => (
                 <option key={fy} value={fy}>
@@ -470,6 +571,45 @@ export const PurchaseEntryView: React.FC = () => {
                 </option>
               ))}
             </select>
+          </label>
+        </div>
+
+        {/* Optional Order Number, Order Date & Remarks */}
+        <div className="pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5">
+          <span className="text-[13px] font-semibold text-light-primary dark:text-dark-primary">
+            Order Reference &amp; Remarks <span className="font-normal opacity-75">(Optional)</span>
+          </span>
+          <div className="grid grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Order No.</span>
+              <input
+                type="text"
+                value={orderNo}
+                onChange={(e) => setOrderNo(e.target.value)}
+                placeholder="e.g. PO-2026-08"
+                className={`${INPUT_CLS} font-mono`}
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Order Date</span>
+              <input
+                type="text"
+                value={orderDate}
+                onChange={(e) => setOrderDate(e.target.value)}
+                placeholder="DD/MM/YYYY"
+                className={INPUT_CLS}
+              />
+            </label>
+          </div>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>Remarks</span>
+            <input
+              type="text"
+              value={remarks}
+              onChange={(e) => setRemarks(e.target.value)}
+              placeholder="Optional purchase / delivery note"
+              className={INPUT_CLS}
+            />
           </label>
         </div>
       </section>
@@ -488,32 +628,32 @@ export const PurchaseEntryView: React.FC = () => {
         ))}
       </datalist>
 
-      {/* Purchase Items Table */}
-      <section className="flex flex-col gap-2">
+      {/* Purchase Items List */}
+      <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="font-body text-label-md">
+            <h2 className="font-body text-title-sm font-semibold">
               {isPharmacy ? `Medicine Items (${items.length})` : `Product Items (${items.length})`}
             </h2>
-            <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Tax Mode: <strong>{taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}</strong> · Batch &amp; Expiry are optional
+            <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Tax Mode: <strong>{taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}</strong> · Tap any item to edit
             </p>
           </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => addPurchaseRow()}
-              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold shadow-sm hover:opacity-95"
+              onClick={() => openAddItemModal()}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold shadow-sm hover:opacity-95"
             >
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                 add_circle
               </span>
-              <span>+ Add Row</span>
+              <span>Add Item</span>
             </button>
             <button
               type="button"
               onClick={() => setShowPurColBar((s) => !s)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-body"
+              className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-sm font-body font-semibold"
             >
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                 add_box
@@ -523,7 +663,7 @@ export const PurchaseEntryView: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('column-manager')}
-              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary text-label-sm font-body"
+              className="min-h-[40px] px-2.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary text-label-sm font-body font-semibold"
             >
               Customize
             </button>
@@ -531,7 +671,7 @@ export const PurchaseEntryView: React.FC = () => {
         </div>
 
         {showPurColBar && (
-          <div className="p-2.5 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center gap-1.5">
+          <div className="p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center gap-1.5">
             <span className="text-label-sm text-light-on-surface-variant mr-1">Toggle (+/-):</span>
             {purCols
               .filter((c) => !c.mandatory)
@@ -540,7 +680,7 @@ export const PurchaseEntryView: React.FC = () => {
                   key={col.id}
                   type="button"
                   onClick={() => toggleQuickColumn('purchase', col.id)}
-                  className={`px-2 py-0.5 rounded-full text-label-sm ${
+                  className={`px-2.5 py-1 rounded-full text-label-sm ${
                     col.visible
                       ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
                       : 'bg-white dark:bg-dark-surface-container-high border border-dashed border-light-secondary text-light-secondary'
@@ -552,332 +692,176 @@ export const PurchaseEntryView: React.FC = () => {
           </div>
         )}
 
-        <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
-          <table className="w-full text-left border-collapse text-body-sm tabular-nums">
-            <thead className="bg-light-primary text-light-on-primary">
-              <tr>
-                <th className="px-2.5 py-2 whitespace-nowrap min-w-[170px]">
-                  {itemNameLabel}
-                </th>
-                {isColVisible('pack') && <th className="px-2.5 py-2 whitespace-nowrap">Pack</th>}
-                {isColVisible('batchExpiry') && (
-                  <>
-                    <th className="px-2.5 py-2 whitespace-nowrap">Batch (Opt)</th>
-                    <th className="px-2.5 py-2 whitespace-nowrap">Expiry (Opt)</th>
-                  </>
-                )}
-                {isColVisible('drugSchedule') && (
-                  <th className="px-2.5 py-2 whitespace-nowrap">Drug Sch (Opt)</th>
-                )}
-                {isColVisible('hsn') && <th className="px-2.5 py-2 whitespace-nowrap">HSN Code</th>}
-                {isColVisible('rackLocation') && <th className="px-2.5 py-2 whitespace-nowrap">Rack / Shelf (Opt)</th>}
-                {isColVisible('serialNo') && <th className="px-2.5 py-2 whitespace-nowrap">Serial No</th>}
-                {isColVisible('mrp') && <th className="px-2.5 py-2 whitespace-nowrap text-right">MRP</th>}
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">
-                  {taxMode === 'incl' ? 'Pur Rate (Incl)' : 'Pur Rate'}
-                </th>
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">Disc%</th>
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">Qty</th>
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">Free</th>
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">GST%</th>
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">GST Amt</th>
-                <th className="px-2.5 py-2 whitespace-nowrap text-right">Total Value</th>
-                <th className="px-2 py-2"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-              {items.map((it) => {
-                const { gstAmt, totalVal } = computePurchaseLineTotals(it, taxMode);
-                const hasCustomGst = !GST_RATE_OPTIONS.includes(it.gstPercent);
-                return (
-                  <tr key={it.id}>
-                    <td className="px-2 py-2 min-w-[175px]">
-                      <input
-                        type="text"
-                        list="purchase-med-suggestions"
-                        value={it.medicineName}
-                        onChange={(e) => handleMedicineNameChange(it.id, e.target.value)}
-                        placeholder={`Type or select ${itemLabel.toLowerCase()}...`}
-                        className="w-full px-2 py-1 rounded border border-light-outline-variant/80 bg-white/70 dark:bg-dark-surface font-medium text-body-sm"
-                      />
-                      <div className="flex items-center gap-1 mt-1">
-                        <input
-                          type="text"
-                          value={it.mfg}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x) => (x.id === it.id ? { ...x, mfg: e.target.value } : x))
-                            )
-                          }
-                          placeholder="Mfg / Brand"
-                          className="w-28 px-1.5 py-0.5 rounded border border-light-outline-variant/50 bg-transparent text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                        />
-                      </div>
-                    </td>
-                    {isColVisible('pack') && (
-                      <td className="px-2 py-2 whitespace-nowrap">
-                        <input
-                          type="text"
-                          value={it.pack}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x) => (x.id === it.id ? { ...x, pack: e.target.value } : x))
-                            )
-                          }
-                          placeholder={isPharmacy ? '1x10' : '1 Pc'}
-                          className="w-16 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-body-sm"
-                        />
-                      </td>
+        {/* Clean Readable Purchase Item Summary Cards */}
+        <div className="flex flex-col gap-3">
+          {items.map((it, idx) => {
+            const { gstAmt, totalVal } = computePurchaseLineTotals(it, taxMode);
+            const metaTags: string[] = [];
+            if (it.mfg) metaTags.push(it.mfg);
+            if (isColVisible('batchExpiry') && it.batchNo) metaTags.push(`Batch: ${it.batchNo}`);
+            if (isColVisible('batchExpiry') && it.expiry) metaTags.push(`Exp: ${it.expiry}`);
+            if (isColVisible('pack') && it.pack) metaTags.push(`Pack: ${it.pack}`);
+            if (isColVisible('rackLocation') && it.rackLocation) metaTags.push(`Rack: ${it.rackLocation}`);
+            if (isColVisible('hsn') && it.hsn) metaTags.push(`HSN: ${it.hsn}`);
+            if (isColVisible('drugSchedule') && it.schedule) metaTags.push(`Sch ${it.schedule}`);
+            if (isColVisible('serialNo') && it.serialNo) metaTags.push(`S/N: ${it.serialNo}`);
+            customPurchaseCols.forEach((cc) => {
+              const val = it.customValues?.[cc.id]?.trim();
+              if (val) metaTags.push(`${cc.label}: ${val}`);
+            });
+
+            return (
+              <article
+                key={it.id}
+                className="rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low hover:border-light-primary/60 transition-colors"
+              >
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openEditItemModal(it)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openEditItemModal(it);
+                    }
+                  }}
+                  className="p-4 flex items-start justify-between gap-3 cursor-pointer"
+                >
+                  <div className="min-w-0 flex-1 flex flex-col gap-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-light-primary/10 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary font-mono text-label-sm font-bold shrink-0">
+                        {idx + 1}
+                      </span>
+                      <h3 className="font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                        {it.medicineName || `Tap to enter ${itemLabel.toLowerCase()}...`}
+                      </h3>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                      <span>
+                        Qty: <strong className="text-light-on-surface dark:text-dark-on-surface">{it.qty}</strong>
+                        {it.freeQty > 0 ? `+${it.freeQty} Free` : ''}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        Rate:{' '}
+                        <strong className="text-light-on-surface dark:text-dark-on-surface">
+                          {formatINR(it.purRate)}
+                        </strong>
+                      </span>
+                      {isColVisible('mrp') && it.mrp > 0 && (
+                        <>
+                          <span>·</span>
+                          <span>MRP: {formatINR(it.mrp)}</span>
+                        </>
+                      )}
+                      {(it.discountPercent ?? 0) > 0 && (
+                        <>
+                          <span>·</span>
+                          <span className="text-light-secondary dark:text-dark-secondary font-medium">
+                            Gen {it.discountPercent}%
+                          </span>
+                        </>
+                      )}
+                      {(it.specialDiscPercent ?? 0) > 0 && (
+                        <>
+                          <span>·</span>
+                          <span className="text-light-secondary dark:text-dark-secondary font-medium">
+                            Spl {it.specialDiscPercent}%
+                          </span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span>GST {it.gstPercent}%</span>
+                    </div>
+
+                    {metaTags.length > 0 && (
+                      <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                        {metaTags.join(' · ')}
+                      </p>
                     )}
-                    {isColVisible('batchExpiry') && (
-                      <>
-                        <td className="px-2 py-2 font-mono text-mono-sm">
-                          <input
-                            type="text"
-                            value={it.batchNo}
-                            onChange={(e) =>
-                              setItems((prev) =>
-                                prev.map((x) => (x.id === it.id ? { ...x, batchNo: e.target.value } : x))
-                              )
-                            }
-                            placeholder="Optional"
-                            className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent font-mono text-mono-sm"
-                          />
-                        </td>
-                        <td className="px-2 py-2 whitespace-nowrap">
-                          <input
-                            type="text"
-                            value={it.expiry}
-                            onChange={(e) =>
-                              setItems((prev) =>
-                                prev.map((x) => (x.id === it.id ? { ...x, expiry: e.target.value } : x))
-                              )
-                            }
-                            placeholder="Optional"
-                            className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-body-sm"
-                          />
-                        </td>
-                      </>
-                    )}
-                    {isColVisible('drugSchedule') && (
-                      <td className="px-2 py-2 whitespace-nowrap">
-                        <select
-                          aria-label="Drug Schedule"
-                          value={it.schedule || ''}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x) =>
-                                x.id === it.id ? { ...x, schedule: e.target.value as DrugSchedule | '' } : x
-                              )
-                            )
-                          }
-                          className="w-20 px-1 py-1 rounded border border-light-outline-variant/80 bg-white dark:bg-dark-surface text-body-sm"
-                        >
-                          {DRUG_SCHEDULE_OPTIONS.map((opt) => (
-                            <option key={opt.label} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                    )}
-                    {isColVisible('hsn') && (
-                      <td className="px-2 py-2 font-mono text-mono-sm">
-                        <input
-                          type="text"
-                          value={it.hsn}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x) => (x.id === it.id ? { ...x, hsn: e.target.value } : x))
-                            )
-                          }
-                          placeholder="HSN"
-                          className="w-24 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent font-mono text-mono-sm"
-                        />
-                      </td>
-                    )}
-                    {isColVisible('rackLocation') && (
-                      <td className="px-2 py-2 whitespace-nowrap">
-                        <input
-                          type="text"
-                          list="purchase-rack-suggestions"
-                          value={it.rackLocation || ''}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x) =>
-                                x.id === it.id ? { ...x, rackLocation: e.target.value.toUpperCase() } : x
-                              )
-                            )
-                          }
-                          placeholder="e.g. R1-A"
-                          className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent font-mono text-mono-sm uppercase"
-                        />
-                      </td>
-                    )}
-                    {isColVisible('serialNo') && (
-                      <td className="px-2 py-2">
-                        <input
-                          type="text"
-                          value={it.serialNo || ''}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x) => (x.id === it.id ? { ...x, serialNo: e.target.value } : x))
-                            )
-                          }
-                          placeholder="S/N"
-                          className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-mono-sm"
-                        />
-                      </td>
-                    )}
-                    {isColVisible('mrp') && (
-                      <td className="px-2 py-2 text-right">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min={0}
-                          value={it.mrp}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x) => (x.id === it.id ? { ...x, mrp: Math.max(0, Number(e.target.value)) } : x))
-                            )
-                          }
-                          className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
-                        />
-                      </td>
-                    )}
-                    <td className="px-2 py-2 text-right">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        value={it.purRate}
-                        onChange={(e) =>
-                          setItems((prev) =>
-                            prev.map((x) => (x.id === it.id ? { ...x, purRate: Math.max(0, Number(e.target.value)) } : x))
-                          )
-                        }
-                        className="w-20 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
-                      />
-                    </td>
-                    <td className="px-2 py-2 text-right whitespace-nowrap">
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={0}
-                        max={100}
-                        value={it.discountPercent ?? 0}
-                        onChange={(e) =>
-                          setItems((prev) =>
-                            prev.map((x) =>
-                              x.id === it.id
-                                ? { ...x, discountPercent: Math.min(100, Math.max(0, Number(e.target.value))) }
-                                : x
-                            )
-                          )
-                        }
-                        className="w-14 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right"
-                      />
-                    </td>
-                    <td className="px-2 py-2 text-right whitespace-nowrap">
-                      <input
-                        type="number"
-                        min={0}
-                        value={it.qty}
-                        onChange={(e) =>
-                          setItems((prev) =>
-                            prev.map((x) => (x.id === it.id ? { ...x, qty: Math.max(0, Number(e.target.value)) } : x))
-                          )
-                        }
-                        className="w-16 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right font-semibold"
-                      />
-                    </td>
-                    <td className="px-2 py-2 text-right whitespace-nowrap">
-                      <input
-                        type="number"
-                        min={0}
-                        value={it.freeQty}
-                        onChange={(e) =>
-                          setItems((prev) =>
-                            prev.map((x) => (x.id === it.id ? { ...x, freeQty: Math.max(0, Number(e.target.value)) } : x))
-                          )
-                        }
-                        className="w-14 px-1.5 py-1 rounded border border-light-outline-variant/70 bg-transparent text-right text-light-secondary dark:text-dark-secondary"
-                      />
-                    </td>
-                    <td className="px-2 py-2 text-right whitespace-nowrap">
-                      <select
-                        aria-label="GST Rate"
-                        value={it.gstPercent}
-                        onChange={(e) =>
-                          setItems((prev) =>
-                            prev.map((x) => (x.id === it.id ? { ...x, gstPercent: Number(e.target.value) } : x))
-                          )
-                        }
-                        className="w-16 px-1 py-1 rounded border border-light-outline-variant/80 bg-white dark:bg-dark-surface text-right text-body-sm font-medium"
+                  </div>
+
+                  <div className="flex flex-col items-end gap-2 shrink-0 tabular-nums">
+                    <div className="text-right">
+                      <span className="block font-headline text-title-md text-light-primary dark:text-dark-primary">
+                        {formatINR(totalVal)}
+                      </span>
+                      <span className="block text-[11px] text-light-secondary dark:text-dark-secondary">
+                        GST {formatINR(gstAmt)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => openEditItemModal(it)}
+                        className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary text-label-sm font-semibold hover:opacity-90"
                       >
-                        {GST_RATE_OPTIONS.map((rate) => (
-                          <option key={rate} value={rate}>
-                            {rate}%
-                          </option>
-                        ))}
-                        {hasCustomGst && <option value={it.gstPercent}>{it.gstPercent}%</option>}
-                      </select>
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-medium text-light-secondary dark:text-dark-secondary whitespace-nowrap">
-                      {gstAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </td>
-                    <td className="px-2.5 py-2 text-right font-semibold whitespace-nowrap">
-                      {totalVal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </td>
-                    <td className="px-2 py-2">
+                        <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                          edit
+                        </span>
+                        <span>Edit</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setItems((prev) => prev.filter((x) => x.id !== it.id))}
-                        className="text-light-error"
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-light-error dark:text-dark-error hover:bg-light-error-container/30"
                         aria-label="Remove item"
                       >
                         <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                           delete
                         </span>
                       </button>
-                    </td>
-                  </tr>
-                );
-              })}
-              {items.length === 0 && (
-                <tr>
-                  <td colSpan={15} className="px-4 py-6 text-center text-light-on-surface-variant">
-                    No purchase rows yet. Tap <strong>+ Add Row</strong> below to enter an item manually or pick from suggestions.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+
+          {items.length === 0 && (
+            <div className="p-6 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              No purchase items yet. Tap <strong>+ Add {itemLabel}</strong> below to open the spacious entry sheet.
+            </div>
+          )}
         </div>
 
-        {/* Prominent Full-Width Bottom + Add Row Button */}
+        {/* Prominent Full-Width Bottom + Add Item Button */}
         <button
           type="button"
-          onClick={() => addPurchaseRow()}
-          className="w-full py-2.5 px-4 rounded-lg border-2 border-dashed border-light-secondary dark:border-dark-secondary bg-light-secondary-container/30 dark:bg-dark-secondary-container/20 text-light-primary dark:text-dark-primary font-body text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/60 transition-colors"
+          onClick={() => openAddItemModal()}
+          className="w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary dark:border-dark-secondary bg-light-secondary-container/30 dark:bg-dark-secondary-container/20 text-light-primary dark:text-dark-primary font-body text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/60 transition-colors"
         >
-          <span className="material-symbols-outlined text-title-lg text-light-secondary dark:text-dark-secondary" aria-hidden="true">
+          <span
+            className="material-symbols-outlined text-title-lg text-light-secondary dark:text-dark-secondary"
+            aria-hidden="true"
+          >
             add_circle
           </span>
-          <span>+ Add {itemLabel} Row</span>
+          <span>+ Add {itemLabel}</span>
         </button>
       </section>
 
       {/* Linked Database Sync Summary */}
-      <section className="p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-1.5">
+      <section className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
         <div className="flex items-center justify-between">
-          <span className="text-label-sm text-light-primary dark:text-dark-primary font-semibold">
+          <span className="text-label-md text-light-primary dark:text-dark-primary font-semibold">
             Linked ERP Posting ({taxMode === 'incl' ? 'Including GST' : 'Excluding GST'})
           </span>
-          <span className="text-label-sm text-light-on-surface-variant tabular-nums">
+          <span className="text-label-md text-light-on-surface-variant tabular-nums">
             Taxable: {formatINR(summary.taxableValue)}
           </span>
         </div>
+        {(summary.genDiscountAmt > 0 || summary.splDiscountAmt > 0) && (
+          <div className="flex flex-wrap gap-3 text-body-sm text-light-secondary dark:text-dark-secondary tabular-nums">
+            {summary.genDiscountAmt > 0 && (
+              <span>General Disc: -{formatINR(summary.genDiscountAmt)}</span>
+            )}
+            {summary.splDiscountAmt > 0 && (
+              <span>Special Disc: -{formatINR(summary.splDiscountAmt)}</span>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap gap-3 text-body-sm font-medium tabular-nums">
           <span className="text-success dark:text-dark-secondary">
             {isPharmacy ? 'Batch Stock' : 'Stock'} +{summary.totalUnits}
@@ -891,9 +875,331 @@ export const PurchaseEntryView: React.FC = () => {
         </div>
       </section>
 
+      {/* Spacious Full-Screen / Bottom-Sheet Add / Edit Purchase Item Modal */}
+      <Modal
+        open={itemModalOpen && Boolean(draftItem)}
+        title={editingItemId ? `Edit ${itemLabel}` : `Add ${itemLabel}`}
+        subtitle={`Purchase Entry · ${taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}`}
+        onClose={closeItemModal}
+        fullScreenMobile
+        maxWidthClass="max-w-xl"
+        stickyFooter={
+          draftItem && (
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0 tabular-nums">
+                <span className="block text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Amount
+                </span>
+                <span className="block font-headline text-headline-sm font-bold text-light-primary dark:text-dark-primary truncate">
+                  {formatINR(draftTotals.totalVal)}
+                </span>
+                <span className="block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                  Taxable {formatINR(draftTotals.taxableVal)} · GST {formatINR(draftTotals.gstAmt)}
+                  {draftTotals.sDisc > 0 ? ` · Spl -${formatINR(draftTotals.sDisc)}` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveDraftItem}
+                className="min-h-[50px] px-7 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-title-sm font-bold shadow-sm hover:opacity-95 shrink-0"
+              >
+                {editingItemId ? 'Save' : 'Add'}
+              </button>
+            </div>
+          )
+        }
+      >
+        {draftItem && (
+          <div className="flex flex-col gap-4 pb-2">
+            {/* Full-Width Medicine / Product Name */}
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>{itemNameLabel} *</span>
+              <input
+                type="text"
+                list="purchase-med-suggestions"
+                value={draftItem.medicineName}
+                onChange={(e) => handleDraftMedicineNameChange(e.target.value)}
+                placeholder={`Type or select ${itemLabel.toLowerCase()}...`}
+                className={`${INPUT_CLS} font-semibold`}
+                autoFocus={!editingItemId}
+              />
+            </label>
+
+            {/* Full-Width Manufacturer / Brand */}
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Manufacturer / Brand</span>
+              <input
+                type="text"
+                value={draftItem.mfg}
+                onChange={(e) => updateDraft({ mfg: e.target.value })}
+                placeholder={isPharmacy ? 'e.g. Micro Labs / Cipla' : 'e.g. Bosch / Stanley'}
+                className={INPUT_CLS}
+              />
+            </label>
+
+            {/* Batch No + Expiry Date */}
+            {isColVisible('batchExpiry') && (
+              <div className="grid grid-cols-2 gap-3.5">
+                <label className="flex flex-col gap-1.5">
+                  <span className={LABEL_CLS}>Batch No (Optional)</span>
+                  <input
+                    type="text"
+                    value={draftItem.batchNo}
+                    onChange={(e) => updateDraft({ batchNo: e.target.value })}
+                    placeholder="Optional"
+                    className={`${INPUT_CLS} font-mono`}
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className={LABEL_CLS}>Expiry Date (Optional)</span>
+                  <input
+                    type="text"
+                    value={draftItem.expiry}
+                    onChange={(e) => updateDraft({ expiry: e.target.value })}
+                    placeholder="MM/YYYY"
+                    className={INPUT_CLS}
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* Pack + HSN Code */}
+            {(isColVisible('pack') || isColVisible('hsn')) && (
+              <div className="grid grid-cols-2 gap-3.5">
+                {isColVisible('pack') && (
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLS}>Pack / Unit</span>
+                    <input
+                      type="text"
+                      value={draftItem.pack}
+                      onChange={(e) => updateDraft({ pack: e.target.value })}
+                      placeholder={isPharmacy ? '1x10' : '1 Pc'}
+                      className={INPUT_CLS}
+                    />
+                  </label>
+                )}
+                {isColVisible('hsn') && (
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLS}>HSN Code</span>
+                    <input
+                      type="text"
+                      value={draftItem.hsn}
+                      onChange={(e) => updateDraft({ hsn: e.target.value })}
+                      placeholder="HSN"
+                      className={`${INPUT_CLS} font-mono`}
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+
+            {/* Full-Width MRP */}
+            {isColVisible('mrp') && (
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>MRP (₹)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={draftItem.mrp || ''}
+                  onChange={(e) => updateDraft({ mrp: Math.max(0, Number(e.target.value) || 0) })}
+                  placeholder="0.00"
+                  className={`${INPUT_CLS} font-semibold tabular-nums`}
+                />
+              </label>
+            )}
+
+            {/* Full-Width Purchase Rate */}
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>
+                {taxMode === 'incl' ? 'Purchase Rate — Incl. GST (₹) *' : 'Purchase Rate (₹) *'}
+              </span>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={draftItem.purRate || ''}
+                onChange={(e) => updateDraft({ purRate: Math.max(0, Number(e.target.value) || 0) })}
+                placeholder="0.00"
+                className={`${INPUT_CLS} font-bold tabular-nums`}
+              />
+            </label>
+
+            {/* Qty + Free Qty */}
+            <div className="grid grid-cols-2 gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Qty *</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={draftItem.qty || ''}
+                  onChange={(e) => updateDraft({ qty: Math.max(0, Number(e.target.value) || 0) })}
+                  placeholder="1"
+                  className={`${INPUT_CLS} font-bold tabular-nums`}
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Free Qty</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={draftItem.freeQty || ''}
+                  onChange={(e) => updateDraft({ freeQty: Math.max(0, Number(e.target.value) || 0) })}
+                  placeholder="0"
+                  className={`${INPUT_CLS} text-light-secondary dark:text-dark-secondary tabular-nums`}
+                />
+              </label>
+            </div>
+
+            {/* Gen Disc % + Special Disc % (Optional, defaults blank/0) */}
+            <div className="grid grid-cols-2 gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Gen Disc %</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={100}
+                  value={draftItem.discountPercent || ''}
+                  onChange={(e) =>
+                    updateDraft({
+                      discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                    })
+                  }
+                  placeholder="0"
+                  className={`${INPUT_CLS} tabular-nums`}
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Special Disc % (Opt)</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={100}
+                  value={draftItem.specialDiscPercent || ''}
+                  onChange={(e) =>
+                    updateDraft({
+                      specialDiscPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                    })
+                  }
+                  placeholder="0"
+                  className={`${INPUT_CLS} tabular-nums`}
+                />
+              </label>
+            </div>
+
+            {/* GST % + Rack Location */}
+            <div className="grid grid-cols-2 gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>GST %</span>
+                <select
+                  aria-label="GST Rate"
+                  value={draftItem.gstPercent}
+                  onChange={(e) => updateDraft({ gstPercent: Number(e.target.value) })}
+                  className={`${INPUT_CLS} font-semibold`}
+                >
+                  {GST_RATE_OPTIONS.map((rate) => (
+                    <option key={rate} value={rate}>
+                      {rate}%
+                    </option>
+                  ))}
+                  {!GST_RATE_OPTIONS.includes(draftItem.gstPercent) && (
+                    <option value={draftItem.gstPercent}>{draftItem.gstPercent}%</option>
+                  )}
+                </select>
+              </label>
+              {isColVisible('rackLocation') && (
+                <label className="flex flex-col gap-1.5">
+                  <span className={LABEL_CLS}>Rack Location (Opt)</span>
+                  <input
+                    type="text"
+                    list="purchase-rack-suggestions"
+                    value={draftItem.rackLocation || ''}
+                    onChange={(e) => updateDraft({ rackLocation: e.target.value.toUpperCase() })}
+                    placeholder="e.g. R1-A"
+                    className={`${INPUT_CLS} font-mono uppercase`}
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* Optional Drug Schedule & Serial No */}
+            {(isColVisible('drugSchedule') || isColVisible('serialNo')) && (
+              <div className="grid grid-cols-2 gap-3.5">
+                {isColVisible('drugSchedule') && (
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLS}>Drug Schedule (Opt)</span>
+                    <select
+                      aria-label="Drug Schedule"
+                      value={draftItem.schedule || ''}
+                      onChange={(e) => updateDraft({ schedule: e.target.value as DrugSchedule | '' })}
+                      className={INPUT_CLS}
+                    >
+                      {DRUG_SCHEDULE_OPTIONS.map((opt) => (
+                        <option key={opt.label} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {isColVisible('serialNo') && (
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLS}>Serial No</span>
+                    <input
+                      type="text"
+                      value={draftItem.serialNo || ''}
+                      onChange={(e) => updateDraft({ serialNo: e.target.value })}
+                      placeholder="S/N"
+                      className={`${INPUT_CLS} font-mono`}
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+
+            {/* Custom Columns from Column Manager */}
+            {customPurchaseCols.length > 0 && (
+              <div className="pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+                <span className="text-[13px] font-semibold text-light-primary dark:text-dark-primary">
+                  Custom Fields
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {customPurchaseCols.map((cc) => (
+                    <label key={cc.id} className="flex flex-col gap-1.5">
+                      <span className={LABEL_CLS}>{cc.label}</span>
+                      <input
+                        type="text"
+                        value={draftItem.customValues?.[cc.id] || ''}
+                        onChange={(e) =>
+                          updateDraft({
+                            customValues: {
+                              ...(draftItem.customValues || {}),
+                              [cc.id]: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder={`Enter ${cc.label}`}
+                        className={INPUT_CLS}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
       {/* Supplier Picker Modal */}
-      <Modal open={supPickerOpen} title="Select Supplier / Stockist" onClose={() => setSupPickerOpen(false)}>
-        <div className="flex flex-col gap-2">
+      <Modal
+        open={supPickerOpen}
+        title="Select Supplier / Stockist"
+        onClose={() => setSupPickerOpen(false)}
+        fullScreenMobile
+      >
+        <div className="flex flex-col gap-2.5">
           {workspace.suppliers.map((s) => (
             <button
               key={s.id}
@@ -902,35 +1208,58 @@ export const PurchaseEntryView: React.FC = () => {
                 setSupplierId(s.id);
                 setSupPickerOpen(false);
               }}
-              className="p-3 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-left flex items-center justify-between"
+              className={`p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
+                s.id === supplierId
+                  ? 'border-2 border-light-primary dark:border-dark-primary bg-light-surface-container-low dark:bg-dark-surface-container'
+                  : 'border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary/50'
+              }`}
             >
-              <div>
-                <p className="text-title-md">{s.name}</p>
-                <p className="text-body-sm text-light-on-surface-variant">{s.location} · {s.termsDays}d</p>
+              <div className="min-w-0">
+                <p className="text-title-md font-semibold truncate">{s.name}</p>
+                <p className="text-body-sm text-light-on-surface-variant">
+                  {s.location} · {s.termsDays}d
+                </p>
                 <p className="font-mono text-mono-sm text-light-on-surface-variant">GSTIN: {s.gstin}</p>
               </div>
-              <span className="font-headline text-label-lg tabular-nums">{formatINR(s.currentBalance, false)}</span>
+              <span className="font-headline text-label-lg tabular-nums shrink-0">
+                {formatINR(s.currentBalance, false)}
+              </span>
             </button>
           ))}
         </div>
       </Modal>
 
       {/* Barcode Quick Lookup Modal */}
-      <Modal open={barcodeModalOpen} title="Barcode Quick Lookup" onClose={() => setBarcodeModalOpen(false)}>
-        <form onSubmit={handleBarcodeLookup} className="flex flex-col gap-3">
-          <p className="text-body-sm text-light-on-surface-variant">
-            Enter or scan medicine barcode / item code (e.g. <span className="font-mono">8901234567890</span> or <span className="font-mono">MED148</span>).
-          </p>
-          <input
-            type="text"
-            value={barcodeInput}
-            onChange={(e) => setBarcodeInput(e.target.value)}
-            placeholder="8901234567890"
-            className="px-3 py-2 rounded-md border border-light-outline-variant font-mono text-mono-md bg-white dark:bg-dark-surface"
-          />
-          <button type="submit" className="py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg">
-            Lookup &amp; Add Row
+      <Modal
+        open={barcodeModalOpen}
+        title="Barcode Quick Lookup"
+        onClose={() => setBarcodeModalOpen(false)}
+        stickyFooter={
+          <button
+            type="submit"
+            form="purchase-barcode-form"
+            className="w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-title-sm font-bold"
+          >
+            Lookup &amp; Add Item
           </button>
+        }
+      >
+        <form id="purchase-barcode-form" onSubmit={handleBarcodeLookup} className="flex flex-col gap-3.5">
+          <p className="text-body-sm text-light-on-surface-variant">
+            Enter or scan medicine barcode / item code (e.g. <span className="font-mono">8901234567890</span> or{' '}
+            <span className="font-mono">MED148</span>).
+          </p>
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>Barcode / Item Code</span>
+            <input
+              type="text"
+              value={barcodeInput}
+              onChange={(e) => setBarcodeInput(e.target.value)}
+              placeholder="8901234567890"
+              className={`${INPUT_CLS} font-mono`}
+              autoFocus
+            />
+          </label>
         </form>
       </Modal>
 

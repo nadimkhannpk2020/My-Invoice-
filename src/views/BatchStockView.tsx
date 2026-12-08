@@ -5,11 +5,22 @@ import { Modal } from '../components/Modal';
 import { BatchStockItem } from '../types';
 import { formatLakhs, isExpired, isNearExpiry } from '../utils/formatters';
 
-const ADD_REASON_PRESETS = ['Purchase Extra', 'Customer Return', 'Physical Audit Surplus', 'Opening Stock'];
+const ADD_REASON_PRESETS = [
+  'Purchase Extra',
+  'Customer Return',
+  'Physical Audit Surplus',
+  'Opening Stock',
+];
 const REDUCE_REASON_PRESETS = ['Damage', 'Expired', 'Leakage', 'Manual Correction'];
 
+const INPUT_CLS =
+  'w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35';
+const LABEL_CLS =
+  'text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant';
+
 export const BatchStockView: React.FC = () => {
-  const { workspace, isPharmacy, stockFilter, setStockFilter, adjustBatchStock, updateBatchRack } = useApp();
+  const { workspace, isPharmacy, stockFilter, setStockFilter, adjustBatchStock, updateBatchRack } =
+    useApp();
   const [search, setSearch] = useState('');
 
   // Separate Add vs Reduce Stock modal state
@@ -23,7 +34,8 @@ export const BatchStockView: React.FC = () => {
   const [rackInput, setRackInput] = useState<string>('');
 
   const stockCols = workspace.columnProfiles.stock || [];
-  const showBatchExpiry = isPharmacy || Boolean(stockCols.find((c) => c.id === 'batchExpiry')?.visible);
+  const showBatchExpiry =
+    isPharmacy || Boolean(stockCols.find((c) => c.id === 'batchExpiry')?.visible);
 
   const existingRacks = useMemo(() => {
     const set = new Set<string>();
@@ -89,6 +101,12 @@ export const BatchStockView: React.FC = () => {
     setRackInput(currentRack);
   };
 
+  const computedNewAvail = adjustingBatch
+    ? adjustMode === 'add'
+      ? adjustingBatch.avail + Math.max(0, Math.round(adjQty))
+      : Math.max(0, adjustingBatch.avail - Math.max(0, Math.round(adjQty)))
+    : 0;
+
   return (
     <LayoutShell
       title={isPharmacy ? 'Batch-Wise Stock' : 'Product Stock / Inventory'}
@@ -108,7 +126,7 @@ export const BatchStockView: React.FC = () => {
       {/* Search */}
       <div className="relative">
         <span
-          className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-title-md"
+          className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-title-md"
           aria-hidden="true"
         >
           search
@@ -122,7 +140,7 @@ export const BatchStockView: React.FC = () => {
               ? 'Search medicine, batch, rack/shelf, manufacturer...'
               : 'Search product name, brand, rack/shelf...'
           }
-          className="w-full pl-9 pr-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-body-md"
+          className="w-full min-h-[48px] pl-11 pr-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
         />
       </div>
 
@@ -130,14 +148,44 @@ export const BatchStockView: React.FC = () => {
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {(showBatchExpiry
           ? [
-              { id: 'all' as const, label: `All (${counts.all})`, activeCls: 'bg-light-primary text-light-on-primary', idleCls: 'bg-light-surface-container text-light-on-surface-variant' },
-              { id: 'near-expiry' as const, label: `Near Expiry (${counts.nearExpiry})`, activeCls: 'bg-warning text-on-warning', idleCls: 'bg-warning-container text-on-warning-container' },
-              { id: 'low-stock' as const, label: `Low Stock (${counts.lowStock})`, activeCls: 'bg-light-error text-light-on-error', idleCls: 'bg-light-error-container text-light-on-error-container' },
-              { id: 'expired' as const, label: `Expired (${counts.expired})`, activeCls: 'bg-light-inverse-surface text-light-inverse-on-surface', idleCls: 'bg-light-surface-container text-light-on-surface-variant' },
+              {
+                id: 'all' as const,
+                label: `All (${counts.all})`,
+                activeCls: 'bg-light-primary text-light-on-primary',
+                idleCls: 'bg-light-surface-container text-light-on-surface-variant',
+              },
+              {
+                id: 'near-expiry' as const,
+                label: `Near Expiry (${counts.nearExpiry})`,
+                activeCls: 'bg-warning text-on-warning',
+                idleCls: 'bg-warning-container text-on-warning-container',
+              },
+              {
+                id: 'low-stock' as const,
+                label: `Low Stock (${counts.lowStock})`,
+                activeCls: 'bg-light-error text-light-on-error',
+                idleCls: 'bg-light-error-container text-light-on-error-container',
+              },
+              {
+                id: 'expired' as const,
+                label: `Expired (${counts.expired})`,
+                activeCls: 'bg-light-inverse-surface text-light-inverse-on-surface',
+                idleCls: 'bg-light-surface-container text-light-on-surface-variant',
+              },
             ]
           : [
-              { id: 'all' as const, label: `All Products (${counts.all})`, activeCls: 'bg-light-primary text-light-on-primary', idleCls: 'bg-light-surface-container text-light-on-surface-variant' },
-              { id: 'low-stock' as const, label: `Low Stock (${counts.lowStock})`, activeCls: 'bg-light-error text-light-on-error', idleCls: 'bg-light-error-container text-light-on-error-container' },
+              {
+                id: 'all' as const,
+                label: `All Products (${counts.all})`,
+                activeCls: 'bg-light-primary text-light-on-primary',
+                idleCls: 'bg-light-surface-container text-light-on-surface-variant',
+              },
+              {
+                id: 'low-stock' as const,
+                label: `Low Stock (${counts.lowStock})`,
+                activeCls: 'bg-light-error text-light-on-error',
+                idleCls: 'bg-light-error-container text-light-on-error-container',
+              },
             ]
         ).map((f) => {
           const active = stockFilter === f.id;
@@ -146,7 +194,7 @@ export const BatchStockView: React.FC = () => {
               key={f.id}
               type="button"
               onClick={() => setStockFilter(f.id)}
-              className={`px-3 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${
+              className={`px-3.5 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${
                 active ? f.activeCls : f.idleCls
               }`}
             >
@@ -168,11 +216,11 @@ export const BatchStockView: React.FC = () => {
           return (
             <article
               key={b.id}
-              className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5"
+              className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <h2 className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                  <h2 className="font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
                     {b.medicineName}
                   </h2>
                   <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
@@ -180,7 +228,9 @@ export const BatchStockView: React.FC = () => {
                     {showBatchExpiry && b.batchNo && (
                       <>
                         {' · Batch '}
-                        <span className="font-mono text-light-primary dark:text-dark-primary">{b.batchNo}</span>
+                        <span className="font-mono text-light-primary dark:text-dark-primary">
+                          {b.batchNo}
+                        </span>
                       </>
                     )}
                   </p>
@@ -226,7 +276,7 @@ export const BatchStockView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-4 gap-1 p-2.5 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-center tabular-nums">
+              <div className="grid grid-cols-4 gap-1 p-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container text-center tabular-nums">
                 <div>
                   <span className="block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     Open+Pur
@@ -286,11 +336,11 @@ export const BatchStockView: React.FC = () => {
               </div>
 
               {/* Dedicated Separate + Add Stock & - Reduce Stock Action Buttons */}
-              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+              <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
                 <button
                   type="button"
                   onClick={() => openStockModal(b, 'add')}
-                  className="inline-flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-md bg-success-container text-on-success-container border border-success/30 text-label-sm font-semibold hover:opacity-90 transition-opacity"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-success-container text-on-success-container border border-success/30 text-label-md font-semibold hover:opacity-90 transition-opacity"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     add_circle
@@ -300,7 +350,7 @@ export const BatchStockView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => openStockModal(b, 'reduce')}
-                  className="inline-flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-md bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-sm font-semibold hover:opacity-90 transition-opacity"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold hover:opacity-90 transition-opacity"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                     remove_circle
@@ -328,7 +378,13 @@ export const BatchStockView: React.FC = () => {
             <div key={mov.id} className="pt-2 first:pt-0">
               <p className="text-body-sm font-medium">
                 {mov.title} ·{' '}
-                <span className={mov.isPositive ? 'text-success dark:text-dark-secondary' : 'text-light-error dark:text-dark-error'}>
+                <span
+                  className={
+                    mov.isPositive
+                      ? 'text-success dark:text-dark-secondary'
+                      : 'text-light-error dark:text-dark-error'
+                  }
+                >
                   {mov.deltaText}
                 </span>
               </p>
@@ -340,45 +396,84 @@ export const BatchStockView: React.FC = () => {
         </div>
       </section>
 
-      {/* Add Stock / Reduce Stock Modal */}
+      {/* Spacious Full-Screen / Bottom-Sheet Add Stock / Reduce Stock Modal */}
       <Modal
         open={Boolean(adjustingBatch)}
-        title={
-          adjustMode === 'add'
-            ? `+ Add Stock · ${adjustingBatch?.batchNo || adjustingBatch?.medicineName || ''}`
-            : `− Reduce Stock · ${adjustingBatch?.batchNo || adjustingBatch?.medicineName || ''}`
+        title={adjustMode === 'add' ? '+ Add Stock' : '− Reduce Stock'}
+        subtitle={
+          adjustingBatch
+            ? `${adjustingBatch.medicineName}${adjustingBatch.batchNo ? ` · Batch ${adjustingBatch.batchNo}` : ''}`
+            : undefined
         }
         onClose={() => setAdjustingBatch(null)}
+        fullScreenMobile
+        maxWidthClass="max-w-lg"
+        stickyFooter={
+          adjustingBatch && (
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0 tabular-nums">
+                <span className="block text-[12px] font-medium text-light-on-surface-variant">
+                  New Available Stock
+                </span>
+                <span
+                  className={`block font-headline text-headline-sm font-bold ${
+                    adjustMode === 'add' ? 'text-success' : 'text-light-error'
+                  }`}
+                >
+                  {computedNewAvail} Units
+                </span>
+                <span className="block text-[11px] text-light-on-surface-variant">
+                  Current: {adjustingBatch.avail} ({adjustMode === 'add' ? '+' : '−'}
+                  {Math.max(0, Math.round(adjQty))})
+                </span>
+              </div>
+              <button
+                type="submit"
+                form="stock-adjust-form"
+                className={`min-h-[50px] px-6 rounded-xl text-title-sm font-bold shadow-sm shrink-0 ${
+                  adjustMode === 'add'
+                    ? 'bg-success text-white'
+                    : 'bg-light-error text-light-on-error'
+                }`}
+              >
+                {adjustMode === 'add' ? 'Add Stock' : 'Reduce Stock'}
+              </button>
+            </div>
+          )
+        }
       >
         {adjustingBatch && (
           <form
+            id="stock-adjust-form"
             onSubmit={(e) => {
               e.preventDefault();
               const qty = Math.max(0, Math.round(adjQty));
               if (qty > 0) {
                 const delta = adjustMode === 'add' ? qty : -qty;
-                adjustBatchStock(adjustingBatch.id, delta, adjReason.trim() || (adjustMode === 'add' ? 'Stock Added' : 'Stock Reduced'));
+                adjustBatchStock(
+                  adjustingBatch.id,
+                  delta,
+                  adjReason.trim() || (adjustMode === 'add' ? 'Stock Added' : 'Stock Reduced')
+                );
               }
               setAdjustingBatch(null);
             }}
-            className="flex flex-col gap-3"
+            className="flex flex-col gap-4 pb-2"
           >
-            <div className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 text-body-sm flex items-center justify-between gap-2">
+            <div className="p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 text-body-sm flex items-center justify-between gap-2">
               <div>
                 <p className="font-semibold text-light-on-surface dark:text-dark-on-surface">
                   {adjustingBatch.medicineName}
                 </p>
-                <p className="text-[11px] text-light-on-surface-variant">
+                <p className="text-[12px] text-light-on-surface-variant mt-0.5 tabular-nums">
                   Current Avail: <strong>{adjustingBatch.avail}</strong> → New Avail:{' '}
                   <strong className={adjustMode === 'add' ? 'text-success' : 'text-light-error'}>
-                    {adjustMode === 'add'
-                      ? adjustingBatch.avail + Math.max(0, Math.round(adjQty))
-                      : Math.max(0, adjustingBatch.avail - Math.max(0, Math.round(adjQty)))}
+                    {computedNewAvail}
                   </strong>
                 </p>
               </div>
               <span
-                className={`px-2 py-0.5 rounded text-label-sm font-semibold ${
+                className={`px-2.5 py-1 rounded-lg text-label-sm font-semibold shrink-0 ${
                   adjustMode === 'add'
                     ? 'bg-success-container text-on-success-container'
                     : 'bg-light-error-container text-light-on-error-container'
@@ -388,8 +483,8 @@ export const BatchStockView: React.FC = () => {
               </span>
             </div>
 
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>
                 {adjustMode === 'add' ? 'Quantity to Add *' : 'Quantity to Reduce *'}
               </span>
               <input
@@ -399,116 +494,126 @@ export const BatchStockView: React.FC = () => {
                 required
                 value={adjQty}
                 onChange={(e) => setAdjQty(Math.max(1, Number(e.target.value)))}
-                className="px-3 py-2 rounded-md border border-light-outline-variant bg-white dark:bg-dark-surface text-body-md tabular-nums font-semibold"
+                className={`${INPUT_CLS} font-bold tabular-nums`}
               />
             </label>
 
-            <div className="flex flex-col gap-1.5">
-              <span className="text-label-sm text-light-on-surface-variant">Quick Reason</span>
-              <div className="flex flex-wrap gap-1.5">
-                {(adjustMode === 'add' ? ADD_REASON_PRESETS : REDUCE_REASON_PRESETS).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setAdjReason(preset)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
-                      adjReason === preset
-                        ? adjustMode === 'add'
-                          ? 'bg-success text-white border-success'
-                          : 'bg-light-error text-white border-light-error'
-                        : 'bg-light-surface-container dark:bg-dark-surface-container border-light-outline-variant text-light-on-surface-variant'
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                ))}
+            <div className="flex flex-col gap-2">
+              <span className={LABEL_CLS}>Reason</span>
+              <div className="flex flex-wrap gap-2">
+                {(adjustMode === 'add' ? ADD_REASON_PRESETS : REDUCE_REASON_PRESETS).map(
+                  (preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setAdjReason(preset)}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors ${
+                        adjReason === preset
+                          ? adjustMode === 'add'
+                            ? 'bg-success text-white border-success'
+                            : 'bg-light-error text-white border-light-error'
+                          : 'bg-light-surface-container dark:bg-dark-surface-container border-light-outline-variant text-light-on-surface-variant'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  )
+                )}
               </div>
               <input
                 type="text"
                 value={adjReason}
                 onChange={(e) => setAdjReason(e.target.value)}
                 placeholder="Enter custom reason..."
-                className="px-3 py-2 rounded-md border border-light-outline-variant bg-white dark:bg-dark-surface text-body-md"
+                className={INPUT_CLS}
               />
             </div>
-
-            <button
-              type="submit"
-              className={`py-2.5 rounded-md text-label-lg font-semibold ${
-                adjustMode === 'add'
-                  ? 'bg-success text-white'
-                  : 'bg-light-error text-light-on-error'
-              }`}
-            >
-              {adjustMode === 'add'
-                ? `Confirm + Add ${Math.max(0, Math.round(adjQty))} Stock`
-                : `Confirm − Reduce ${Math.max(0, Math.round(adjQty))} Stock`}
-            </button>
           </form>
         )}
       </Modal>
 
-      {/* Quick Rack / Shelf Assignment Modal */}
+      {/* Spacious Full-Screen / Bottom-Sheet Quick Rack / Shelf Assignment Modal */}
       <Modal
         open={Boolean(rackBatch)}
         title="Assign Rack / Shelf Location"
+        subtitle={
+          rackBatch
+            ? `${rackBatch.medicineName}${rackBatch.batchNo ? ` · Batch ${rackBatch.batchNo}` : ''}`
+            : undefined
+        }
         onClose={() => setRackBatch(null)}
-      >
-        {rackBatch && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              updateBatchRack(rackBatch.id, rackInput.trim().toUpperCase());
-              setRackBatch(null);
-            }}
-            className="flex flex-col gap-3"
-          >
-            <p className="text-body-sm text-light-on-surface-variant">
-              Assign or update optional rack / shelf location for <strong>{rackBatch.medicineName}</strong>
-              {rackBatch.batchNo ? ` (Batch ${rackBatch.batchNo})` : ''}. Syncs automatically with Item Master.
-            </p>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant">Rack / Shelf No.</span>
-              <input
-                type="text"
-                value={rackInput}
-                onChange={(e) => setRackInput(e.target.value.toUpperCase())}
-                placeholder="e.g. R1-A, Shelf 3, Cold-2"
-                className="px-3 py-2 rounded-md border border-light-outline-variant bg-white dark:bg-dark-surface font-mono text-body-md uppercase"
-              />
-            </label>
-            {existingRacks.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {existingRacks.slice(0, 12).map((rack) => (
-                  <button
-                    key={rack}
-                    type="button"
-                    onClick={() => setRackInput(rack)}
-                    className="px-2 py-0.5 rounded bg-light-surface-container dark:bg-dark-surface-container text-[11px] font-mono border border-light-outline-variant hover:border-light-primary"
-                  >
-                    {rack}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="flex gap-2">
+        fullScreenMobile
+        maxWidthClass="max-w-lg"
+        stickyFooter={
+          rackBatch && (
+            <div className="flex gap-3">
               <button
                 type="button"
                 onClick={() => {
                   updateBatchRack(rackBatch.id, '');
                   setRackBatch(null);
                 }}
-                className="px-4 py-2 rounded-md border border-light-outline-variant text-label-md"
+                className="min-h-[50px] px-5 rounded-xl border border-light-outline-variant text-title-sm font-semibold"
               >
                 Clear
               </button>
               <button
                 type="submit"
-                className="flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg font-semibold"
+                form="rack-assign-form"
+                className="flex-1 min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-title-sm font-bold shadow-sm"
               >
                 Save Rack Location
               </button>
             </div>
+          )
+        }
+      >
+        {rackBatch && (
+          <form
+            id="rack-assign-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateBatchRack(rackBatch.id, rackInput.trim().toUpperCase());
+              setRackBatch(null);
+            }}
+            className="flex flex-col gap-4 pb-2"
+          >
+            <p className="text-body-sm text-light-on-surface-variant">
+              Assign or update optional rack / shelf location for <strong>{rackBatch.medicineName}</strong>.
+              Syncs automatically with Item Master.
+            </p>
+            <label className="flex flex-col gap-1.5">
+              <span className={LABEL_CLS}>Rack / Shelf No.</span>
+              <input
+                type="text"
+                value={rackInput}
+                onChange={(e) => setRackInput(e.target.value.toUpperCase())}
+                placeholder="e.g. R1-A, Shelf 3, Cold-2"
+                className={`${INPUT_CLS} font-mono uppercase`}
+                autoFocus
+              />
+            </label>
+            {existingRacks.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <span className={LABEL_CLS}>Existing Racks</span>
+                <div className="flex flex-wrap gap-2">
+                  {existingRacks.slice(0, 12).map((rack) => (
+                    <button
+                      key={rack}
+                      type="button"
+                      onClick={() => setRackInput(rack)}
+                      className={`min-h-[36px] px-3 py-1 rounded-lg text-[13px] font-mono border transition-colors ${
+                        rackInput === rack
+                          ? 'bg-light-primary text-light-on-primary border-light-primary'
+                          : 'bg-light-surface-container dark:bg-dark-surface-container border-light-outline-variant hover:border-light-primary'
+                      }`}
+                    >
+                      {rack}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </form>
         )}
       </Modal>
