@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="badgeGradFg" x1="600" y1="610" x2="790" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22C55E"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Centered inside Android Adaptive Icon 66% safe zone (180..844) on transparent background -->
+  <g transform="translate(174, 174) scale(0.66)">
+    <!-- Subtle Shadow -->
+    <rect x="242" y="176" width="540" height="712" rx="52" fill="#020B24" opacity="0.28"/>
+
+    <!-- Crisp White Invoice Document Sheet -->
+    <rect x="232" y="152" width="544" height="720" rx="52" fill="#FFFFFF"/>
+
+    <!-- Top Document Header Lines -->
+    <rect x="300" y="228" width="408" height="32" rx="10" fill="#0B2A70"/>
+    <rect x="300" y="288" width="256" height="20" rx="8" fill="#1D4491" opacity="0.88"/>
+
+    <!-- Bold Unmistakable Teal Rupee Symbol (₹) -->
+    <path d="M392 392 H636 L614 432 H558 C566 444 570 456 572 470 H632 L610 510 H570 C558 556 520 590 464 600 L588 748 H510 L390 602 V556 H444 C486 556 512 536 518 510 H392 L414 470 H516 C508 446 484 432 444 432 H372 L392 392 Z" fill="#00897B"/>
+
+    <!-- Navy Ring Cutout -->
+    <circle cx="756" cy="768" r="154" fill="#0B2E78"/>
+
+    <!-- Emerald Verified Checkmark Badge -->
+    <circle cx="756" cy="768" r="136" fill="url(#badgeGradFg)"/>
+    <path d="M692 770 L736 814 L824 722" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -3,10 +3,16 @@ import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { VoiceCommandModal } from '../components/VoiceCommandModal';
-import { FormMode, InvoiceLineItem, PaymentMode, SupplyType, TaxMode } from '../types';
+import {
+  InlineModalVoiceBar,
+  VoiceItemFieldKey,
+  VoiceParsedUpdate,
+} from '../components/InlineModalVoiceBar';
+import { DrugSchedule, FormMode, InvoiceLineItem, PaymentMode, SupplyType, TaxMode } from '../types';
 import { formatINR, numberToIndianWords } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parseSalesVoiceCommand } from '../utils/voiceCommandUtils';
+import { triggerHaptic } from '../utils/haptics';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 
@@ -97,6 +103,10 @@ export const SalesInvoiceView: React.FC = () => {
   const [challanNoInput, setChallanNoInput] = useState<string>('');
   const [customFyModalOpen, setCustomFyModalOpen] = useState<boolean>(false);
   const [customFyInput, setCustomFyInput] = useState<string>('');
+  // Optional Freight / Transport Charges (Without GST by default; optional +GST auto-max-slab toggle)
+  const [freightInput, setFreightInput] = useState<string>('');
+  const [freightGstEnabled, setFreightGstEnabled] = useState<boolean>(false);
+  const [freightGstOverride, setFreightGstOverride] = useState<number | null>(null);
 
   const [items, setItems] = useState<InvoiceLineItem[]>(() =>
     initialSeedInv?.items
@@ -105,6 +115,14 @@ export const SalesInvoiceView: React.FC = () => {
   );
   const [itemModalDraft, setItemModalDraft] = useState<InvoiceLineItem | null>(null);
   const [itemModalMode, setItemModalMode] = useState<'add' | 'edit'>('add');
+  const [voiceHighlightFields, setVoiceHighlightFields] = useState<VoiceItemFieldKey[]>([]);
+
+  const fieldCls = (key: VoiceItemFieldKey, extra = '') =>
+    `${INPUT_CLS} ${extra} ${
+      voiceHighlightFields.includes(key)
+        ? '!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all'
+        : ''
+    }`;
 
   // Sync firm-isolated state whenever user switches active firm
   useEffect(() => {
@@ -117,6 +135,9 @@ export const SalesInvoiceView: React.FC = () => {
     setOrderNo('');
     setOrderDate('');
     setRemarks('');
+    setFreightInput('');
+    setFreightGstEnabled(false);
+    setFreightGstOverride(null);
     const seed = workspace.salesInvoices[0];
     setItems(
       seed?.items ? structuredClone(seed.items).map((it) => ({ ...it, splDiscPercent: 0 })) : []
@@ -282,6 +303,103 @@ export const SalesInvoiceView: React.FC = () => {
     }
   };
 
+  const handleInModalVoiceApply = (updates: VoiceParsedUpdate[]) => {
+    if (updates.length === 0) return;
+    const touchedFields: VoiceItemFieldKey[] = updates.map((u) => u.field);
+    setItemModalDraft((prev) => {
+      if (!prev) return prev;
+      let next: InvoiceLineItem = { ...prev };
+      for (const u of updates) {
+        switch (u.field) {
+          case 'name': {
+            const matched = workspace.medicines.find(
+              (m) => m.name.toLowerCase() === u.value.trim().toLowerCase()
+            );
+            if (matched) {
+              const fefoBatch = workspace.batches
+                .filter((b) => b.medicineId === matched.id && b.avail > 0)
+                .sort((a, b) => (a.fefoRank ?? 99) - (b.fefoRank ?? 99))[0];
+              next = {
+                ...next,
+                medicineId: matched.id,
+                medicineName: matched.name,
+                code: matched.code,
+                mfg: next.mfg || matched.manufacturer,
+                pack: next.pack || matched.pack,
+                batchNo: next.batchNo || (isPharmacy ? fefoBatch?.batchNo || '' : ''),
+                expiry: next.expiry || (isPharmacy ? fefoBatch?.expiry || '' : ''),
+                hsn: next.hsn || matched.hsn,
+                oldMrp: matched.oldMrp,
+                mrp: next.mrp || matched.mrp,
+                rate: next.rate || matched.saleRate,
+                gstPercent: matched.gstPercent,
+                schedule: isPharmacy ? matched.schedule || 'None' : 'None',
+              };
+            } else {
+              next.medicineName = u.value;
+            }
+            break;
+          }
+          case 'manufacturer':
+            next.mfg = u.value;
+            break;
+          case 'batch':
+            next.batchNo = u.value.toUpperCase();
+            break;
+          case 'expiry':
+            next.expiry = u.value;
+            break;
+          case 'pack':
+            next.pack = u.value;
+            break;
+          case 'hsn':
+            next.hsn = u.value;
+            break;
+          case 'mrp':
+            next.mrp = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'rate':
+            next.rate = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'qty':
+            next.qty = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'freeQty':
+            next.freeQty = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'discountPercent':
+            next.genDiscPercent = Math.min(100, Math.max(0, Number(u.value) || 0));
+            break;
+          case 'specialDiscountPercent':
+            next.splDiscPercent = Math.min(100, Math.max(0, Number(u.value) || 0));
+            break;
+          case 'gstPercent':
+            next.gstPercent = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'schedule': {
+            const mapped: DrugSchedule =
+              u.value === 'Sch H1'
+                ? 'H1'
+                : u.value === 'Sch H'
+                  ? 'H'
+                  : u.value === 'Sch X'
+                    ? 'X'
+                    : u.value === 'OTC'
+                      ? 'OTC'
+                      : 'None';
+            next.schedule = mapped;
+            break;
+          }
+        }
+      }
+      return next;
+    });
+    setVoiceHighlightFields(touchedFields);
+    window.setTimeout(() => {
+      setVoiceHighlightFields((curr) => curr.filter((k) => !touchedFields.includes(k)));
+    }, 2200);
+  };
+
   const handleCommitItemModal = () => {
     if (!itemModalDraft) return;
     if (!itemModalDraft.medicineName.trim()) {
@@ -315,9 +433,10 @@ export const SalesInvoiceView: React.FC = () => {
     let genDiscountAmt = 0;
     let splDiscountAmt = 0;
     let taxableValue = 0;
-    let totalGst = 0;
+    let itemsGst = 0;
     let totalQty = 0;
     let totalFree = 0;
+    let maxItemGstPercent = 0;
 
     for (const item of items) {
       totalQty += item.qty;
@@ -327,10 +446,24 @@ export const SalesInvoiceView: React.FC = () => {
       genDiscountAmt += calc.gDisc;
       splDiscountAmt += calc.sDisc;
       taxableValue += calc.taxable;
-      totalGst += calc.gstAmt;
+      itemsGst += calc.gstAmt;
+      const itemGstRate = Math.max(0, Number(item.gstPercent) || 0);
+      if (itemGstRate > maxItemGstPercent) maxItemGstPercent = itemGstRate;
     }
 
-    const rawTotal = taxableValue + totalGst;
+    const freightCharges = Math.max(0, parseFloat(freightInput) || 0);
+    const effectiveFreightGstPercent = freightGstEnabled
+      ? freightGstOverride !== null
+        ? freightGstOverride
+        : maxItemGstPercent
+      : 0;
+    const freightGstAmt =
+      freightCharges > 0 && freightGstEnabled && effectiveFreightGstPercent > 0
+        ? freightCharges * (effectiveFreightGstPercent / 100)
+        : 0;
+
+    const totalGst = itemsGst + freightGstAmt;
+    const rawTotal = taxableValue + itemsGst + freightCharges + freightGstAmt;
     const roundedTotal = Math.round(rawTotal);
     const roundOff = Number((roundedTotal - rawTotal).toFixed(2));
     const cgstAmt = supplyType === 'intra' ? totalGst / 2 : 0;
@@ -342,6 +475,11 @@ export const SalesInvoiceView: React.FC = () => {
       genDiscountAmt,
       splDiscountAmt,
       taxableValue,
+      itemsGst,
+      freightCharges,
+      maxItemGstPercent,
+      effectiveFreightGstPercent,
+      freightGstAmt,
       totalGst,
       cgstAmt,
       sgstAmt,
@@ -351,7 +489,7 @@ export const SalesInvoiceView: React.FC = () => {
       totalQty,
       totalFree,
     };
-  }, [items, supplyType, taxMode]);
+  }, [items, supplyType, taxMode, freightInput, freightGstEnabled, freightGstOverride]);
 
   const buildInvoicePayload = () => ({
     invoiceNo,
@@ -382,6 +520,11 @@ export const SalesInvoiceView: React.FC = () => {
     cgstAmt: totals.cgstAmt,
     sgstAmt: totals.sgstAmt,
     igstAmt: totals.igstAmt,
+    freightCharges: totals.freightCharges > 0 ? totals.freightCharges : undefined,
+    freightGstEnabled: totals.freightCharges > 0 && freightGstEnabled ? true : undefined,
+    freightGstPercent:
+      totals.freightCharges > 0 && freightGstEnabled ? totals.effectiveFreightGstPercent : undefined,
+    freightGstAmt: totals.freightGstAmt > 0 ? totals.freightGstAmt : undefined,
     roundOff: totals.roundOff,
     grandTotal: totals.grandTotal,
   });
@@ -457,27 +600,28 @@ export const SalesInvoiceView: React.FC = () => {
       title="Sales Invoice"
       subtitle={`${activeFirm.name} · ${invoiceFy}${isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}`}
       backTo="dashboard"
+      prominentBack
       headerRight={
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={openChallanGenerator}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-2 rounded-xl bg-[#0F766E] text-white text-[13px] font-bold shadow-sm hover:opacity-95 border border-white/25"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
               local_shipping
             </span>
-            <span className="hidden sm:inline">Generate Challan</span>
+            <span>Challan</span>
           </button>
           <button
             type="button"
             onClick={() => navigate('column-manager')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+            className="inline-flex items-center justify-center gap-1 min-h-[42px] px-2.5 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-[12.5px] font-semibold border border-white/15"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
               view_column
             </span>
-            <span>Cols</span>
+            <span className="hidden sm:inline">Cols</span>
           </button>
         </div>
       }
@@ -486,19 +630,19 @@ export const SalesInvoiceView: React.FC = () => {
           <button
             type="button"
             onClick={openChallanGenerator}
-            className="px-3 py-2.5 rounded-md border border-light-secondary text-light-secondary dark:text-dark-secondary font-body text-label-md inline-flex items-center justify-center gap-1 shrink-0"
+            className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-[#0F766E] text-white font-body text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0 shadow-sm hover:opacity-95"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[22px]" aria-hidden="true">
               local_shipping
             </span>
-            <span className="hidden sm:inline">Challan</span>
+            <span>Delivery Challan</span>
           </button>
           <button
             type="button"
             onClick={() => handleSave(true)}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-label-lg"
+            className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13.5px] font-bold"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
               print
             </span>
             <span>Print / PDF</span>
@@ -506,12 +650,12 @@ export const SalesInvoiceView: React.FC = () => {
           <button
             type="button"
             onClick={() => handleSave(true)}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-label-lg"
+            className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13.5px] font-bold shadow-sm"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
               save
             </span>
-            <span>Save Invoice</span>
+            <span>Save</span>
           </button>
         </div>
       }
@@ -1180,6 +1324,71 @@ export const SalesInvoiceView: React.FC = () => {
               <span>{formatINR(totals.igstAmt)}</span>
             </div>
           )}
+
+          {/* Optional Freight / Transport Charges (After GST, Before Grand Total) */}
+          <div className="my-1.5 p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                Freight / Transport Charges (₹) <span className="font-normal opacity-70">(Optional)</span>
+              </span>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[12px] font-bold text-light-primary dark:text-dark-primary select-none">
+                <input
+                  type="checkbox"
+                  checked={freightGstEnabled}
+                  onChange={(e) => {
+                    triggerHaptic('tap');
+                    setFreightGstEnabled(e.target.checked);
+                    if (!e.target.checked) setFreightGstOverride(null);
+                  }}
+                  className="w-4 h-4 rounded accent-light-primary"
+                />
+                <span>+ GST {freightGstEnabled ? `(${totals.effectiveFreightGstPercent}%)` : ''}</span>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={freightInput}
+                onChange={(e) => setFreightInput(e.target.value)}
+                placeholder="0.00 (Leave blank to omit from Print/PDF)"
+                className="flex-1 min-w-[160px] min-h-[46px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[15px] font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-light-primary/35"
+              />
+              {freightGstEnabled && (
+                <select
+                  aria-label="Freight GST Slab"
+                  value={totals.effectiveFreightGstPercent}
+                  onChange={(e) => setFreightGstOverride(Number(e.target.value))}
+                  className="min-h-[46px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px] font-bold text-light-primary dark:text-dark-primary"
+                >
+                  {GST_RATE_OPTIONS.map((slab) => (
+                    <option key={slab} value={slab}>
+                      GST {slab}%{slab === totals.maxItemGstPercent ? ' (Auto Max)' : ''}
+                    </option>
+                  ))}
+                  {!GST_RATE_OPTIONS.includes(totals.effectiveFreightGstPercent) && (
+                    <option value={totals.effectiveFreightGstPercent}>
+                      GST {totals.effectiveFreightGstPercent}%
+                    </option>
+                  )}
+                </select>
+              )}
+            </div>
+            {totals.freightCharges > 0 && (
+              <div className="flex items-center justify-between text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <span>
+                  {freightGstEnabled
+                    ? `Freight ${formatINR(totals.freightCharges)} + GST (${totals.effectiveFreightGstPercent}%): ${formatINR(totals.freightGstAmt)}`
+                    : 'Added directly to Grand Total (Without GST)'}
+                </span>
+                <span className="font-bold text-light-primary dark:text-dark-primary">
+                  + {formatINR(totals.freightCharges + totals.freightGstAmt)}
+                </span>
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-between">
             <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">Round Off</span>
             <span>
@@ -1274,6 +1483,12 @@ export const SalesInvoiceView: React.FC = () => {
           >
             {draft && (
               <div className="flex flex-col gap-4 pb-2">
+                {/* Compact In-Modal Floating Any-Order Voice Entry Bar */}
+                <InlineModalVoiceBar
+                  mode="sales"
+                  onApplyFields={handleInModalVoiceApply}
+                />
+
                 {/* Full-Width Medicine / Product Name */}
                 <label className="flex flex-col gap-1.5">
                   <span className={LABEL_CLS}>{itemNameLabel} *</span>
@@ -1283,7 +1498,7 @@ export const SalesInvoiceView: React.FC = () => {
                     value={draft.medicineName}
                     onChange={(e) => handleDraftNameChange(e.target.value)}
                     placeholder={`Type or select ${itemLabel.toLowerCase()}...`}
-                    className={`${INPUT_CLS} font-medium`}
+                    className={fieldCls('name', 'font-medium')}
                   />
                 </label>
 
@@ -1314,7 +1529,7 @@ export const SalesInvoiceView: React.FC = () => {
                         value={draft.batchNo}
                         onChange={(e) => updateDraftItem({ batchNo: e.target.value })}
                         placeholder="e.g. DL4821"
-                        className={`${INPUT_CLS} font-mono`}
+                        className={fieldCls('batch', 'font-mono')}
                       />
                     </label>
                     <label className="flex flex-col gap-1.5">
@@ -1324,7 +1539,7 @@ export const SalesInvoiceView: React.FC = () => {
                         value={draft.expiry}
                         onChange={(e) => updateDraftItem({ expiry: e.target.value })}
                         placeholder="MM/YYYY"
-                        className={INPUT_CLS}
+                        className={fieldCls('expiry')}
                       />
                     </label>
                   </div>
@@ -1341,7 +1556,7 @@ export const SalesInvoiceView: React.FC = () => {
                           value={draft.pack}
                           onChange={(e) => updateDraftItem({ pack: e.target.value })}
                           placeholder={isPharmacy ? '1x10' : '1 Pc'}
-                          className={INPUT_CLS}
+                          className={fieldCls('pack')}
                         />
                       </label>
                     )}
@@ -1353,7 +1568,7 @@ export const SalesInvoiceView: React.FC = () => {
                           value={draft.hsn}
                           onChange={(e) => updateDraftItem({ hsn: e.target.value })}
                           placeholder="30049099"
-                          className={`${INPUT_CLS} font-mono`}
+                          className={fieldCls('hsn', 'font-mono')}
                         />
                       </label>
                     )}
@@ -1382,7 +1597,7 @@ export const SalesInvoiceView: React.FC = () => {
                           value={draft.mfg}
                           onChange={(e) => updateDraftItem({ mfg: e.target.value })}
                           placeholder="Manufacturer"
-                          className={INPUT_CLS}
+                          className={fieldCls('manufacturer')}
                         />
                       </label>
                     )}
@@ -1400,7 +1615,7 @@ export const SalesInvoiceView: React.FC = () => {
                       value={draft.mrp || ''}
                       onChange={(e) => updateDraftItem({ mrp: Math.max(0, Number(e.target.value) || 0) })}
                       placeholder="0.00"
-                      className={`${INPUT_CLS} font-medium tabular-nums`}
+                      className={fieldCls('mrp', 'font-medium tabular-nums')}
                     />
                   </label>
                 )}
@@ -1431,7 +1646,7 @@ export const SalesInvoiceView: React.FC = () => {
                     value={draft.rate || ''}
                     onChange={(e) => updateDraftItem({ rate: Math.max(0, Number(e.target.value) || 0) })}
                     placeholder="0.00"
-                    className={`${INPUT_CLS} font-semibold tabular-nums`}
+                    className={fieldCls('rate', 'font-semibold tabular-nums')}
                   />
                 </label>
 
@@ -1445,7 +1660,7 @@ export const SalesInvoiceView: React.FC = () => {
                       value={draft.qty || ''}
                       onChange={(e) => updateDraftItem({ qty: Math.max(0, Number(e.target.value) || 0) })}
                       placeholder="1"
-                      className={`${INPUT_CLS} font-semibold tabular-nums`}
+                      className={fieldCls('qty', 'font-semibold tabular-nums')}
                     />
                   </label>
                   {isColVisible('freeQty') && (
@@ -1457,7 +1672,7 @@ export const SalesInvoiceView: React.FC = () => {
                         value={draft.freeQty || ''}
                         onChange={(e) => updateDraftItem({ freeQty: Math.max(0, Number(e.target.value) || 0) })}
                         placeholder="0"
-                        className={`${INPUT_CLS} text-light-secondary dark:text-dark-secondary tabular-nums`}
+                        className={fieldCls('freeQty', 'text-light-secondary dark:text-dark-secondary tabular-nums')}
                       />
                     </label>
                   )}
@@ -1479,7 +1694,7 @@ export const SalesInvoiceView: React.FC = () => {
                         })
                       }
                       placeholder="0"
-                      className={`${INPUT_CLS} tabular-nums`}
+                      className={fieldCls('discountPercent', 'tabular-nums')}
                     />
                   </label>
                   <label className="flex flex-col gap-1.5">
@@ -1496,7 +1711,7 @@ export const SalesInvoiceView: React.FC = () => {
                         })
                       }
                       placeholder="0"
-                      className={`${INPUT_CLS} tabular-nums`}
+                      className={fieldCls('specialDiscountPercent', 'tabular-nums')}
                     />
                   </label>
                 </div>
@@ -1509,7 +1724,7 @@ export const SalesInvoiceView: React.FC = () => {
                       aria-label="GST Rate"
                       value={draft.gstPercent}
                       onChange={(e) => updateDraftItem({ gstPercent: Number(e.target.value) })}
-                      className={`${INPUT_CLS} font-medium`}
+                      className={fieldCls('gstPercent', 'font-medium')}
                     >
                       {GST_RATE_OPTIONS.map((rate) => (
                         <option key={rate} value={rate}>
@@ -1527,7 +1742,7 @@ export const SalesInvoiceView: React.FC = () => {
                         onChange={(e) =>
                           updateDraftItem({ schedule: e.target.value as InvoiceLineItem['schedule'] })
                         }
-                        className={INPUT_CLS}
+                        className={fieldCls('schedule')}
                       >
                         <option value="None">None (Do Not Print)</option>
                         <option value="OTC">OTC</option>

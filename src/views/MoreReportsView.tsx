@@ -32,7 +32,12 @@ import {
   listAppDriveFiles,
   uploadFileToGoogleDrive,
 } from '../services/googleDriveService';
-import { matchesFyFilter } from '../utils/dateFyUtils';
+import {
+  getDashboardPeriodRange,
+  isDateInRange,
+  matchesFyFilter,
+  parseFlexibleDate,
+} from '../utils/dateFyUtils';
 import {
   downloadPDFBlob,
   generateInvoicePDFBlob,
@@ -40,6 +45,8 @@ import {
   generateReportPDFBlob,
   shareFileNatively,
 } from '../utils/pdfShareUtils';
+import { PullToRefresh } from '../components/PullToRefresh';
+import { triggerHaptic } from '../utils/haptics';
 
 type ReportTab =
   | 'sales'
@@ -49,6 +56,48 @@ type ReportTab =
   | 'stock'
   | 'expiry-reorder'
   | 'outstanding';
+
+type ReportDatePreset = 'all' | 'today' | 'week' | 'month' | 'custom';
+
+const LAST_BACKUP_KEY = 'my_invoice_last_backup_ts_v1';
+const MORE_SECTIONS_KEY = 'my_invoice_more_sections_v1';
+
+interface MoreSectionState {
+  modules: boolean;
+  gst: boolean;
+  reports: boolean;
+  backup: boolean;
+}
+
+function loadMoreSectionState(): MoreSectionState {
+  const defaults: MoreSectionState = {
+    modules: true,
+    gst: true,
+    reports: false,
+    backup: false,
+  };
+  try {
+    const raw = localStorage.getItem(MORE_SECTIONS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    return {
+      modules: typeof parsed.modules === 'boolean' ? parsed.modules : defaults.modules,
+      gst: typeof parsed.gst === 'boolean' ? parsed.gst : defaults.gst,
+      reports: typeof parsed.reports === 'boolean' ? parsed.reports : defaults.reports,
+      backup: typeof parsed.backup === 'boolean' ? parsed.backup : defaults.backup,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function readLastBackupDisplay(): string | null {
+  try {
+    return localStorage.getItem(LAST_BACKUP_KEY);
+  } catch {
+    return null;
+  }
+}
 
 export const MoreReportsView: React.FC = () => {
   const {
@@ -66,6 +115,7 @@ export const MoreReportsView: React.FC = () => {
     saveStateNow,
     exportBackupPayload,
     importBackupPayload,
+    createChallanFromInvoice,
     showToast,
     t,
   } = useApp();
@@ -75,14 +125,53 @@ export const MoreReportsView: React.FC = () => {
   const [manualFyInput, setManualFyInput] = useState('');
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Searchable Sales Report & Purchase Report filters + Click-to-Open Detail Modals
+  // Top Control Hub: Quick Global Search & Data Health / Backup Status
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => readLastBackupDisplay());
+  const [sectionsOpen, setSectionsOpen] = useState<MoreSectionState>(loadMoreSectionState);
+  const [tabShimmer, setTabShimmer] = useState(false);
+
+  const toggleSection = (key: keyof MoreSectionState) => {
+    triggerHaptic('tap');
+    setSectionsOpen((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(MORE_SECTIONS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const recordBackupTimestamp = () => {
+    const formatted = new Date().toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    setLastBackupAt(formatted);
+    try {
+      localStorage.setItem(LAST_BACKUP_KEY, formatted);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Smart Filters for Sales Report & Purchase Report
   const [salesQuery, setSalesQuery] = useState('');
-  const [salesDateFilter, setSalesDateFilter] = useState('');
   const [salesCustomerFilter, setSalesCustomerFilter] = useState('');
+  const [salesDatePreset, setSalesDatePreset] = useState<ReportDatePreset>('all');
+  const [salesFromDate, setSalesFromDate] = useState('2026-11-01');
+  const [salesToDate, setSalesToDate] = useState('2026-12-31');
 
   const [purchaseQuery, setPurchaseQuery] = useState('');
-  const [purchaseDateFilter, setPurchaseDateFilter] = useState('');
   const [purchaseSupplierFilter, setPurchaseSupplierFilter] = useState('');
+  const [purchaseDatePreset, setPurchaseDatePreset] = useState<ReportDatePreset>('all');
+  const [purchaseFromDate, setPurchaseFromDate] = useState('2026-11-01');
+  const [purchaseToDate, setPurchaseToDate] = useState('2026-12-31');
 
   const [selectedInvoiceForModal, setSelectedInvoiceForModal] =
     useState<SalesInvoiceRecord | null>(null);
@@ -90,15 +179,30 @@ export const MoreReportsView: React.FC = () => {
     useState<PurchaseEntryRecord | null>(null);
 
   useEffect(() => {
+    setGlobalSearch('');
     setSalesQuery('');
-    setSalesDateFilter('');
     setSalesCustomerFilter('');
+    setSalesDatePreset('all');
     setPurchaseQuery('');
-    setPurchaseDateFilter('');
     setPurchaseSupplierFilter('');
+    setPurchaseDatePreset('all');
     setSelectedInvoiceForModal(null);
     setSelectedPurchaseForModal(null);
   }, [activeFirm.id]);
+
+  const switchReportTab = (tab: ReportTab) => {
+    if (tab === activeReport) return;
+    triggerHaptic('tap');
+    setTabShimmer(true);
+    setActiveReport(tab);
+    window.setTimeout(() => setTabShimmer(false), 210);
+  };
+
+  const handlePullRefresh = () => {
+    setTabShimmer(true);
+    window.setTimeout(() => setTabShimmer(false), 320);
+    showToast('Reports & backup status synced');
+  };
 
   // Google Drive Auth & Cloud Backup State
   const [driveUser, setDriveUser] = useState<User | null>(() =>
@@ -165,9 +269,39 @@ export const MoreReportsView: React.FC = () => {
     [workspace.salesInvoices, activeFy]
   );
 
+  const distinctCustomers = useMemo(() => {
+    const names = new Set<string>();
+    filteredSales.forEach((s) => {
+      if (s.customerName?.trim()) names.add(s.customerName.trim());
+    });
+    workspace.customers.forEach((c) => {
+      if (c.name?.trim()) names.add(c.name.trim());
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [filteredSales, workspace.customers]);
+
+  const matchesDatePreset = (
+    dateStr: string,
+    preset: ReportDatePreset,
+    fromIso: string,
+    toIso: string
+  ): boolean => {
+    if (preset === 'all') return true;
+    if (preset === 'custom') {
+      const s = parseFlexibleDate(fromIso);
+      const e = parseFlexibleDate(toIso);
+      if (!s || !e) return true;
+      const start = new Date(s.getFullYear(), s.getMonth(), s.getDate(), 0, 0, 0, 0);
+      const end = new Date(e.getFullYear(), e.getMonth(), e.getDate(), 23, 59, 59, 999);
+      return isDateInRange(dateStr, start, end);
+    }
+    const mapped = preset === 'today' ? 'today' : preset === 'week' ? '7d' : 'this-month';
+    const range = getDashboardPeriodRange(mapped, activeFy);
+    return isDateInRange(dateStr, range.start, range.end);
+  };
+
   const searchedSales = useMemo(() => {
     const q = salesQuery.trim().toLowerCase();
-    const d = salesDateFilter.trim().toLowerCase();
     const c = salesCustomerFilter.trim().toLowerCase();
     return filteredSales.filter((inv) => {
       if (q) {
@@ -176,20 +310,30 @@ export const MoreReportsView: React.FC = () => {
         const hitItem = inv.items.some((it) => it.medicineName.toLowerCase().includes(q));
         if (!hitNo && !hitCust && !hitItem) return false;
       }
-      if (d && !inv.date.toLowerCase().includes(d)) return false;
-      if (c && !inv.customerName.toLowerCase().includes(c)) return false;
+      if (c && inv.customerName.trim().toLowerCase() !== c) return false;
+      if (!matchesDatePreset(inv.date, salesDatePreset, salesFromDate, salesToDate)) return false;
       return true;
     });
-  }, [filteredSales, salesQuery, salesDateFilter, salesCustomerFilter]);
+  }, [filteredSales, salesQuery, salesCustomerFilter, salesDatePreset, salesFromDate, salesToDate, activeFy]);
 
   const filteredPurchases = useMemo(
     () => workspace.purchaseEntries.filter((pur) => matchesFyFilter(pur.fy, pur.date, activeFy)),
     [workspace.purchaseEntries, activeFy]
   );
 
+  const distinctSuppliers = useMemo(() => {
+    const names = new Set<string>();
+    filteredPurchases.forEach((p) => {
+      if (p.supplierName?.trim()) names.add(p.supplierName.trim());
+    });
+    workspace.suppliers.forEach((s) => {
+      if (s.name?.trim()) names.add(s.name.trim());
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [filteredPurchases, workspace.suppliers]);
+
   const searchedPurchases = useMemo(() => {
     const q = purchaseQuery.trim().toLowerCase();
-    const d = purchaseDateFilter.trim().toLowerCase();
     const s = purchaseSupplierFilter.trim().toLowerCase();
     return filteredPurchases.filter((pur) => {
       if (q) {
@@ -199,11 +343,89 @@ export const MoreReportsView: React.FC = () => {
         const hitItem = pur.items.some((it) => it.medicineName.toLowerCase().includes(q));
         if (!hitNo && !hitInv && !hitSup && !hitItem) return false;
       }
-      if (d && !pur.date.toLowerCase().includes(d)) return false;
-      if (s && !pur.supplierName.toLowerCase().includes(s)) return false;
+      if (s && pur.supplierName.trim().toLowerCase() !== s) return false;
+      if (!matchesDatePreset(pur.date, purchaseDatePreset, purchaseFromDate, purchaseToDate)) return false;
       return true;
     });
-  }, [filteredPurchases, purchaseQuery, purchaseDateFilter, purchaseSupplierFilter]);
+  }, [filteredPurchases, purchaseQuery, purchaseSupplierFilter, purchaseDatePreset, purchaseFromDate, purchaseToDate, activeFy]);
+
+  // Quick Global Search Results (Invoices, Purchases, Customers, Suppliers, Batches, Medicines/Items)
+  const globalSearchResults = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q) return null;
+    const invoices = workspace.salesInvoices
+      .filter(
+        (inv) =>
+          inv.invoiceNo.toLowerCase().includes(q) ||
+          inv.customerName.toLowerCase().includes(q) ||
+          inv.items.some(
+            (it) =>
+              it.medicineName.toLowerCase().includes(q) ||
+              (it.batchNo || '').toLowerCase().includes(q)
+          )
+      )
+      .slice(0, 4);
+    const purchases = workspace.purchaseEntries
+      .filter(
+        (p) =>
+          p.purchaseNo.toLowerCase().includes(q) ||
+          (p.supplierInvNo || '').toLowerCase().includes(q) ||
+          p.supplierName.toLowerCase().includes(q) ||
+          p.items.some((it) => it.medicineName.toLowerCase().includes(q))
+      )
+      .slice(0, 4);
+    const customers = workspace.customers
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q) ||
+          (c.gstin || '').toLowerCase().includes(q)
+      )
+      .slice(0, 4);
+    const suppliers = workspace.suppliers
+      .filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          (s.phone || '').toLowerCase().includes(q) ||
+          (s.gstin || '').toLowerCase().includes(q)
+      )
+      .slice(0, 4);
+    const batches = workspace.batches
+      .filter(
+        (b) =>
+          b.batchNo.toLowerCase().includes(q) ||
+          b.medicineName.toLowerCase().includes(q)
+      )
+      .slice(0, 4);
+    const medicines = workspace.medicines
+      .filter(
+        (m) =>
+          m.name.toLowerCase().includes(q) ||
+          (m.genericSalt || '').toLowerCase().includes(q) ||
+          (m.manufacturer || '').toLowerCase().includes(q) ||
+          (m.hsn || '').toLowerCase().includes(q)
+      )
+      .slice(0, 4);
+    const totalCount =
+      invoices.length +
+      purchases.length +
+      customers.length +
+      suppliers.length +
+      batches.length +
+      medicines.length;
+    return { invoices, purchases, customers, suppliers, batches, medicines, totalCount };
+  }, [globalSearch, workspace]);
+
+  const totalSavedRecordsCount = useMemo(
+    () =>
+      workspace.salesInvoices.length +
+      workspace.purchaseEntries.length +
+      workspace.customers.length +
+      workspace.suppliers.length +
+      workspace.medicines.length +
+      workspace.batches.length,
+    [workspace]
+  );
 
   const filteredReturns = useMemo(
     () => workspace.returnNotes.filter((rn) => matchesFyFilter(rn.fy, rn.date, activeFy)),
@@ -655,6 +877,7 @@ export const MoreReportsView: React.FC = () => {
   const handleDownloadJsonBackup = () => {
     const stamp = new Date().toISOString().slice(0, 10);
     downloadJSONBackup(`MY_INVOICE_Backup_${stamp}.json`, exportBackupPayload());
+    recordBackupTimestamp();
     showToast('Downloaded full 8-firm JSON backup');
   };
 
@@ -729,6 +952,7 @@ export const MoreReportsView: React.FC = () => {
         pendingUpload.buildBlob(),
         pendingUpload.mimeType
       );
+      recordBackupTimestamp();
       showToast(`Saved "${uploaded.name}" to Google Drive`);
       setPendingUpload(null);
       await refreshDriveFiles();
@@ -873,6 +1097,8 @@ export const MoreReportsView: React.FC = () => {
         </button>
       }
     >
+      <PullToRefresh onRefresh={handlePullRefresh}>
+      <div className="flex flex-col gap-4">
       <input
         ref={restoreInputRef}
         type="file"
@@ -881,381 +1107,737 @@ export const MoreReportsView: React.FC = () => {
         className="hidden"
       />
 
-      {/* Executive Business Overview KPI Cards */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
-        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Total Sales
+      {/* TOP CONTROL HUB: (a) Quick Global Search + (b) Backup & Data Health Status Card */}
+      <section className="flex flex-col gap-3">
+        {/* (a) Quick Global Search Bar */}
+        <div className="p-3.5 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-2.5">
+          <div className="relative flex items-center">
+            <span
+              className="material-symbols-outlined text-[22px] text-light-primary dark:text-dark-primary absolute left-3.5 pointer-events-none"
+              aria-hidden="true"
+            >
+              search
             </span>
-            <span className="w-8 h-8 rounded-xl bg-light-primary/10 text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                trending_up
-              </span>
-            </span>
+            <input
+              type="text"
+              value={globalSearch}
+              onChange={(e) => setGlobalSearch(e.target.value)}
+              placeholder={`Quick Global Search: Invoice, Bill, Customer, Supplier, Batch, ${itemLabel}...`}
+              aria-label="Quick Global Search"
+              className="w-full min-h-[50px] pl-11 pr-10 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14.5px] font-medium focus:outline-none focus:ring-2 focus:ring-light-primary/30"
+            />
+            {globalSearch && (
+              <button
+                type="button"
+                onClick={() => setGlobalSearch('')}
+                aria-label="Clear global search"
+                className="absolute right-2.5 w-8 h-8 rounded-full flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            )}
           </div>
-          <span className="font-headline text-title-lg sm:text-headline-sm text-light-primary dark:text-dark-primary leading-tight">
-            {formatINR(metrics.totalSales)}
-          </span>
-          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            {filteredSales.length} invoices · Tax {formatINR(metrics.outwardGst, false)}
-          </span>
+
+          {globalSearchResults && (
+            <div className="flex flex-col gap-2 pt-1 max-h-80 overflow-y-auto">
+              <div className="flex items-center justify-between text-[11.5px] font-semibold text-light-on-surface-variant">
+                <span>Instant Matches ({globalSearchResults.totalCount})</span>
+                <span>Tap any result to open</span>
+              </div>
+
+              {globalSearchResults.totalCount === 0 && (
+                <p className="text-center py-4 text-[13px] text-light-on-surface-variant">
+                  No invoices, purchases, parties, batches, or {itemLabel.toLowerCase()}s matched "{globalSearch}".
+                </p>
+              )}
+
+              {globalSearchResults.invoices.map((inv) => (
+                <button
+                  key={`gs-inv-${inv.id}`}
+                  type="button"
+                  onClick={() => setSelectedInvoiceForModal(inv)}
+                  className="p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container hover:border-light-primary border border-transparent flex items-center justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200">
+                      Sales Invoice
+                    </span>
+                    <p className="text-[13.5px] font-bold truncate mt-0.5">{inv.customerName}</p>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant">
+                      {inv.invoiceNo} · {inv.date}
+                    </p>
+                  </div>
+                  <span className="font-headline text-[14px] font-bold text-light-primary dark:text-dark-primary shrink-0 tabular-nums">
+                    {formatINR(inv.grandTotal)}
+                  </span>
+                </button>
+              ))}
+
+              {globalSearchResults.purchases.map((pur) => (
+                <button
+                  key={`gs-pur-${pur.id}`}
+                  type="button"
+                  onClick={() => setSelectedPurchaseForModal(pur)}
+                  className="p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container hover:border-light-primary border border-transparent flex items-center justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200">
+                      Purchase Bill
+                    </span>
+                    <p className="text-[13.5px] font-bold truncate mt-0.5">{pur.supplierName}</p>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant">
+                      {pur.purchaseNo} · {pur.supplierInvNo || '-'} · {pur.date}
+                    </p>
+                  </div>
+                  <span className="font-headline text-[14px] font-bold shrink-0 tabular-nums">
+                    {formatINR(pur.netTotal)}
+                  </span>
+                </button>
+              ))}
+
+              {globalSearchResults.customers.map((c) => (
+                <button
+                  key={`gs-cust-${c.id}`}
+                  type="button"
+                  onClick={() => navigate('customer-ledger', { customerId: c.id })}
+                  className="p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container hover:border-light-primary border border-transparent flex items-center justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200">
+                      Customer
+                    </span>
+                    <p className="text-[13.5px] font-bold truncate mt-0.5">{c.name}</p>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant">
+                      {c.phone || 'No phone'} · {c.gstin || 'URP'}
+                    </p>
+                  </div>
+                  <span className="text-[12.5px] font-bold text-light-primary dark:text-dark-primary shrink-0 tabular-nums">
+                    {formatINR(c.currentBalance, false)}
+                  </span>
+                </button>
+              ))}
+
+              {globalSearchResults.suppliers.map((s) => (
+                <button
+                  key={`gs-sup-${s.id}`}
+                  type="button"
+                  onClick={() => navigate('supplier-ledger', { supplierId: s.id })}
+                  className="p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container hover:border-light-primary border border-transparent flex items-center justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+                      Supplier
+                    </span>
+                    <p className="text-[13.5px] font-bold truncate mt-0.5">{s.name}</p>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant">
+                      {s.phone || 'No phone'} · {s.gstin || 'URP'}
+                    </p>
+                  </div>
+                  <span className="text-[12.5px] font-bold shrink-0 tabular-nums">
+                    {formatINR(s.currentBalance, false)}
+                  </span>
+                </button>
+              ))}
+
+              {globalSearchResults.batches.map((b) => (
+                <button
+                  key={`gs-batch-${b.id}`}
+                  type="button"
+                  onClick={() => navigate('batch-stock')}
+                  className="p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container hover:border-light-primary border border-transparent flex items-center justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-200">
+                      Batch Stock
+                    </span>
+                    <p className="text-[13.5px] font-bold truncate mt-0.5">{b.medicineName}</p>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant">
+                      Batch: {b.batchNo} · Exp: {b.expiry}
+                    </p>
+                  </div>
+                  <span className="text-[12.5px] font-bold text-light-secondary shrink-0">
+                    Avail: {b.avail}
+                  </span>
+                </button>
+              ))}
+
+              {globalSearchResults.medicines.map((m) => (
+                <button
+                  key={`gs-med-${m.id}`}
+                  type="button"
+                  onClick={() => navigate('medicine-master')}
+                  className="p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container hover:border-light-primary border border-transparent flex items-center justify-between gap-2 text-left"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200">
+                      {itemLabel} Master
+                    </span>
+                    <p className="text-[13.5px] font-bold truncate mt-0.5">{m.name}</p>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant">
+                      {m.manufacturer || '-'} · HSN: {m.hsn || '-'}
+                    </p>
+                  </div>
+                  <span className="text-[12px] font-semibold text-light-on-surface-variant shrink-0">
+                    GST {m.gstPercent}%
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Total Purchase
-            </span>
-            <span className="w-8 h-8 rounded-xl bg-light-secondary/15 text-light-secondary dark:text-dark-secondary flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                shopping_cart
-              </span>
-            </span>
-          </div>
-          <span className="font-headline text-title-lg sm:text-headline-sm text-light-secondary dark:text-dark-secondary leading-tight">
-            {formatINR(metrics.totalPurchase)}
-          </span>
-          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            {filteredPurchases.length} bills · ITC {formatINR(metrics.inputCredit, false)}
-          </span>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-light-secondary-container/45 dark:bg-dark-secondary-container/30 border border-light-primary/25 dark:border-dark-primary/35 shadow-sm flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-semibold text-light-on-secondary-container dark:text-dark-on-secondary-container">
-              Net GST Payable
-            </span>
-            <span className="w-8 h-8 rounded-xl bg-light-primary text-light-on-primary flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                account_balance
-              </span>
-            </span>
-          </div>
-          <span className="font-headline text-title-lg sm:text-headline-sm text-light-on-surface dark:text-dark-on-surface leading-tight">
-            {formatINR(metrics.netPayable)}
-          </span>
-          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            Out {formatINR(metrics.outwardGst, false)} − ITC {formatINR(metrics.inputCredit, false)}
-          </span>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Stock Valuation
-            </span>
-            <span className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                inventory_2
-              </span>
-            </span>
-          </div>
-          <span className="font-headline text-title-lg sm:text-headline-sm text-light-on-surface dark:text-dark-on-surface leading-tight">
-            {formatLakhs(metrics.stockValuation)}
-          </span>
-          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            Rec: {formatINR(metrics.receivables, false)} · Pay: {formatINR(metrics.payables, false)}
-          </span>
-        </div>
-      </section>
-
-      {/* Dedicated Standalone GST Report Head Banner */}
-      <section className="p-4 sm:p-5 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-2 border-light-primary/25 dark:border-dark-primary/35 shadow-sm flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-light-primary text-light-on-primary flex items-center justify-center shrink-0 shadow-sm">
-              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                account_balance
+        {/* (b) Backup & Data Health Status Card */}
+        <div className="p-4 rounded-2xl bg-gradient-to-br from-light-surface-container-lowest to-light-secondary-container/35 dark:from-dark-surface-container-low dark:to-dark-secondary-container/25 border border-light-primary/25 dark:border-dark-primary/30 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <span className="material-symbols-outlined text-[24px]" aria-hidden="true">
+                verified_user
               </span>
             </div>
-            <div>
-              <h2 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
-                GST Report &amp; Tax Filings
-              </h2>
-              <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                GSTR-1 Outward, GSTR-3B Input Credit, Rate-Wise Tax Breakdown &amp; HSN Summary
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-headline text-[15.5px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                  Backup &amp; Data Health
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-light-primary/12 text-light-primary dark:bg-dark-primary/20 dark:text-dark-primary text-[11px] font-bold">
+                  {periodLabel}
+                </span>
+              </div>
+              <p className="text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                Last Backup:{' '}
+                <strong className="text-light-on-surface dark:text-dark-on-surface">
+                  {lastBackupAt || 'Not backed up yet'}
+                </strong>
+              </p>
+              <p className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 tabular-nums">
+                {totalSavedRecordsCount} saved records · Auto-saved {lastSavedAt} · Net GST {formatINR(metrics.netPayable, false)}
               </p>
             </div>
           </div>
+
           <button
             type="button"
-            onClick={() => navigate('gst-report')}
-            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-md font-semibold shadow-sm"
+            onClick={handleDownloadJsonBackup}
+            className="min-h-[46px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13.5px] font-bold inline-flex items-center justify-center gap-2 shadow-sm shrink-0"
           >
-            <span>Open Full GST Report</span>
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              arrow_forward
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+              backup
             </span>
+            <span>Quick Backup</span>
           </button>
         </div>
       </section>
 
-      {/* Expanded Business & Inventory Reports Section */}
-      <section className="p-4 sm:p-5 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div>
-            <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-              Central Register &amp; Business Reports
-            </h2>
-            <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Sales, Purchase, Returns, Stock Valuation, Expiry/Reorder &amp; Party Balances
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleExportCurrentPDF}
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold shadow-sm"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                picture_as_pdf
-              </span>
-              <span>PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleShareCurrentPDF}
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-md font-semibold"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                share
-              </span>
-              <span>Share</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCurrentExcel}
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-label-md font-semibold"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                table_view
-              </span>
-              <span>Excel</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCurrentCSV}
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-medium hover:bg-light-surface-container"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                download
-              </span>
-              <span>CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={requestDriveUploadCurrentReport}
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                cloud_upload
-              </span>
-              <span>Drive</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Financial Year Selector Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-label-md font-semibold text-light-primary dark:text-dark-primary flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                calendar_month
-              </span>
-              Financial Year:
-            </span>
-            <select
-              aria-label="Filter Business Reports by Financial Year"
-              value={activeFy}
-              onChange={(e) => {
-                if (e.target.value === '__ADD_CUSTOM_FY__') {
-                  setShowManualFy(true);
-                  return;
-                }
-                setActiveFy(e.target.value);
-              }}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px] font-semibold"
-            >
-              <option value="ALL">All Financial Years</option>
-              {availableFys.map((fy) => (
-                <option key={fy} value={fy}>
-                  {fy}
-                </option>
-              ))}
-              <option value="__ADD_CUSTOM_FY__">+ Add Custom Financial Year...</option>
-            </select>
-            {!showManualFy ? (
-              <button
-                type="button"
-                onClick={() => setShowManualFy(true)}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-dashed border-light-primary/60 text-label-md font-semibold text-light-primary dark:text-dark-primary"
-              >
-                + Custom FY
-              </button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={manualFyInput}
-                  onChange={(e) => setManualFyInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleSaveManualFy();
-                  }}
-                  placeholder="e.g. 2028-29"
-                  className="w-36 min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveManualFy}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
-                >
-                  Apply
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowManualFy(false)}
-                  className="min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant text-label-md text-light-on-surface-variant"
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
-          </div>
-          <span className="text-[12px] text-light-on-surface-variant">
-            Active Period: <strong className="text-light-on-surface dark:text-dark-on-surface">{periodLabel}</strong>
-          </span>
-        </div>
-
-        {/* Report Selector Tabs */}
-        <div
-          role="tablist"
-          aria-label="Business Reports"
-          className="flex gap-2 overflow-x-auto pb-1"
+      {/* Collapsible Section 1: All ERP Modules (Compact 2-Column Mobile Grid: 1-2, 1-2) */}
+      <section className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => toggleSection('modules')}
+          aria-expanded={sectionsOpen.modules}
+          className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container/60"
         >
-          {reportTabs.map((rt) => {
-            const selected = activeReport === rt.id;
-            return (
-              <button
-                key={rt.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => setActiveReport(rt.id)}
-                className={`min-h-[44px] px-4 py-2 rounded-xl text-label-md font-semibold whitespace-nowrap border transition-all inline-flex items-center gap-2 ${
-                  selected
-                    ? 'bg-light-primary text-light-on-primary border-light-primary dark:bg-dark-primary dark:text-dark-on-primary shadow-sm'
-                    : 'bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary/50'
-                }`}
-              >
-                <span>{rt.label}</span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                    selected
-                      ? 'bg-white/20 text-white'
-                      : 'bg-light-surface-container-highest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface'
-                  }`}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-light-primary/10 text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                grid_view
+              </span>
+            </span>
+            <div className="min-w-0">
+              <h2 className="font-headline text-[15.5px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                All ERP Modules ({moduleCards.length})
+              </h2>
+              <p className="text-[11.5px] text-light-on-surface-variant truncate">
+                Ledgers, Compliance, Print Themes, Column Manager &amp; Masters
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[11.5px] font-bold text-light-primary dark:text-dark-primary shrink-0">
+            <span>{sectionsOpen.modules ? 'Hide' : 'Show'}</span>
+            <span
+              className={`material-symbols-outlined text-[18px] transition-transform duration-200 ${
+                sectionsOpen.modules ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            >
+              expand_more
+            </span>
+          </span>
+        </button>
+
+        <div className="accordion-grid" data-open={sectionsOpen.modules ? 'true' : 'false'}>
+          <div className="accordion-inner">
+            <div className="p-3.5 pt-1 grid grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {moduleCards.map((mod) => (
+                <button
+                  key={mod.screen}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    navigate(mod.screen);
+                  }}
+                  className="p-3 rounded-xl bg-light-surface-container-low/75 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary transition-colors text-left flex flex-col gap-2 min-h-[96px]"
                 >
-                  {rt.count}
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="w-9 h-9 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0 shadow-xs">
+                      <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                        {mod.icon}
+                      </span>
+                    </div>
+                    {mod.badge && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container text-[9.5px] font-bold shrink-0">
+                        {mod.badge}
+                      </span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-body text-[13.5px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface truncate">
+                      {mod.title}
+                    </p>
+                    <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
+                      {mod.subtitle}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Collapsible Section 2: GST Report & Tax Filings */}
+      <section className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-primary/25 dark:border-dark-primary/35 shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => toggleSection('gst')}
+          aria-expanded={sectionsOpen.gst}
+          className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container/60"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-light-primary text-light-on-primary flex items-center justify-center shrink-0 shadow-sm">
+              <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                account_balance
+              </span>
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-headline text-[15.5px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                GST Report &amp; Tax Filings
+              </h2>
+              <p className="text-[11.5px] text-light-on-surface-variant truncate">
+                Net Payable: {formatINR(metrics.netPayable, false)} · GSTR-1, GSTR-3B &amp; HSN
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[11.5px] font-bold text-light-primary dark:text-dark-primary shrink-0">
+            <span>{sectionsOpen.gst ? 'Hide' : 'Show'}</span>
+            <span
+              className={`material-symbols-outlined text-[18px] transition-transform duration-200 ${
+                sectionsOpen.gst ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            >
+              expand_more
+            </span>
+          </span>
+        </button>
+
+        <div className="accordion-grid" data-open={sectionsOpen.gst ? 'true' : 'false'}>
+          <div className="accordion-inner">
+            <div className="px-4 pb-4 pt-1 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Outward Tax {formatINR(metrics.outwardGst, false)} − Input ITC {formatINR(metrics.inputCredit, false)} · Stock Valuation {formatLakhs(metrics.stockValuation)}
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('gst-report')}
+                className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-md font-semibold shadow-sm"
+              >
+                <span>Open Full GST Report</span>
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  arrow_forward
                 </span>
               </button>
-            );
-          })}
+            </div>
+          </div>
         </div>
+      </section>
 
-        {/* Searchable Filter Bar for Sales Report */}
-        {activeReport === 'sales' && (
-          <div className="p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div className="relative">
-              <span className="material-symbols-outlined text-title-md text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true">
-                search
+      {/* Collapsible Section 3: Central Register & Business Reports (Default Collapsed with Smart Filters) */}
+      <section className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => toggleSection('reports')}
+          aria-expanded={sectionsOpen.reports}
+          className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container/60"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                assessment
               </span>
-              <input
-                type="text"
-                value={salesQuery}
-                onChange={(e) => setSalesQuery(e.target.value)}
-                placeholder="Search Invoice No / Item..."
-                className="w-full min-h-[48px] pl-10 pr-3 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
-              />
             </div>
-            <input
-              type="text"
-              value={salesDateFilter}
-              onChange={(e) => setSalesDateFilter(e.target.value)}
-              placeholder="Date (e.g. 05/12/2026)"
-              className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
-            />
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={salesCustomerFilter}
-                onChange={(e) => setSalesCustomerFilter(e.target.value)}
-                placeholder="Customer Name..."
-                className="flex-1 min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
-              />
-              {(salesQuery || salesDateFilter || salesCustomerFilter) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSalesQuery('');
-                    setSalesDateFilter('');
-                    setSalesCustomerFilter('');
-                  }}
-                  className="min-h-[48px] px-3.5 rounded-xl border border-light-outline-variant text-label-md text-light-error font-semibold shrink-0"
-                >
-                  Clear
-                </button>
-              )}
+            <div className="min-w-0">
+              <h2 className="font-headline text-[15.5px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                Sales, Purchase &amp; Business Reports
+              </h2>
+              <p className="text-[11.5px] text-light-on-surface-variant truncate">
+                {filteredSales.length} sales · {filteredPurchases.length} purchases · Smart Party, Bill &amp; Date Filters
+              </p>
             </div>
           </div>
-        )}
+          <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-light-primary text-light-on-primary text-[12px] font-bold shrink-0 shadow-xs">
+            <span>{sectionsOpen.reports ? 'Hide Reports' : 'Show Reports'}</span>
+            <span
+              className={`material-symbols-outlined text-[18px] transition-transform duration-200 ${
+                sectionsOpen.reports ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            >
+              expand_more
+            </span>
+          </span>
+        </button>
 
-        {/* Searchable Filter Bar for Purchase Report */}
-        {activeReport === 'purchase' && (
-          <div className="p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div className="relative">
-              <span className="material-symbols-outlined text-title-md text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true">
-                search
-              </span>
-              <input
-                type="text"
-                value={purchaseQuery}
-                onChange={(e) => setPurchaseQuery(e.target.value)}
-                placeholder="Search Purchase / Bill No..."
-                className="w-full min-h-[48px] pl-10 pr-3 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
-              />
-            </div>
-            <input
-              type="text"
-              value={purchaseDateFilter}
-              onChange={(e) => setPurchaseDateFilter(e.target.value)}
-              placeholder="Date (e.g. 05/12/2026)"
-              className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
-            />
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={purchaseSupplierFilter}
-                onChange={(e) => setPurchaseSupplierFilter(e.target.value)}
-                placeholder="Supplier / Party Name..."
-                className="flex-1 min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
-              />
-              {(purchaseQuery || purchaseDateFilter || purchaseSupplierFilter) && (
+        <div className="accordion-grid" data-open={sectionsOpen.reports ? 'true' : 'false'}>
+          <div className="accordion-inner">
+            <div className="p-4 pt-1 flex flex-col gap-4">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setPurchaseQuery('');
-                    setPurchaseDateFilter('');
-                    setPurchaseSupplierFilter('');
-                  }}
-                  className="min-h-[48px] px-3.5 rounded-xl border border-light-outline-variant text-label-md text-light-error font-semibold shrink-0"
+                  onClick={handleExportCurrentPDF}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-sm font-semibold shadow-sm"
                 >
-                  Clear
+                  <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                    picture_as_pdf
+                  </span>
+                  <span>PDF</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={handleShareCurrentPDF}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold"
+                >
+                  <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                    share
+                  </span>
+                  <span>Share</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportCurrentExcel}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-label-sm font-semibold"
+                >
+                  <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                    table_view
+                  </span>
+                  <span>Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportCurrentCSV}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-sm font-medium hover:bg-light-surface-container"
+                >
+                  <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                    download
+                  </span>
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={requestDriveUploadCurrentReport}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-sm font-semibold"
+                >
+                  <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                    cloud_upload
+                  </span>
+                  <span>Drive</span>
+                </button>
+              </div>
+
+              {/* Financial Year Selector Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-label-sm font-semibold text-light-primary dark:text-dark-primary flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                      calendar_month
+                    </span>
+                    FY:
+                  </span>
+                  <select
+                    aria-label="Filter Business Reports by Financial Year"
+                    value={activeFy}
+                    onChange={(e) => {
+                      if (e.target.value === '__ADD_CUSTOM_FY__') {
+                        setShowManualFy(true);
+                        return;
+                      }
+                      setActiveFy(e.target.value);
+                    }}
+                    className="min-h-[42px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13.5px] font-semibold"
+                  >
+                    <option value="ALL">All Financial Years</option>
+                    {availableFys.map((fy) => (
+                      <option key={fy} value={fy}>
+                        {fy}
+                      </option>
+                    ))}
+                    <option value="__ADD_CUSTOM_FY__">+ Add Custom Financial Year...</option>
+                  </select>
+                  {!showManualFy ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowManualFy(true)}
+                      className="min-h-[42px] px-3 py-2 rounded-xl border border-dashed border-light-primary/60 text-label-sm font-semibold text-light-primary dark:text-dark-primary"
+                    >
+                      + Custom FY
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={manualFyInput}
+                        onChange={(e) => setManualFyInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleSaveManualFy();
+                        }}
+                        placeholder="e.g. 2028-29"
+                        className="w-32 min-h-[42px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13.5px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveManualFy}
+                        className="min-h-[42px] px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-sm font-semibold"
+                      >
+                        Apply
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowManualFy(false)}
+                        className="min-h-[42px] px-3 py-2 rounded-xl border border-light-outline-variant text-label-sm text-light-on-surface-variant"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Report Selector Tabs */}
+              <div
+                role="tablist"
+                aria-label="Business Reports"
+                className="flex gap-2 overflow-x-auto pb-1"
+              >
+                {reportTabs.map((rt) => {
+                  const selected = activeReport === rt.id;
+                  return (
+                    <button
+                      key={rt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => switchReportTab(rt.id)}
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl text-label-md font-semibold whitespace-nowrap border transition-all inline-flex items-center gap-2 ${
+                        selected
+                          ? 'bg-light-primary text-light-on-primary border-light-primary dark:bg-dark-primary dark:text-dark-on-primary shadow-sm'
+                          : 'bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary/50'
+                      }`}
+                    >
+                      <span>{rt.label}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          selected
+                            ? 'bg-white/20 text-white'
+                            : 'bg-light-surface-container-highest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface'
+                        }`}
+                      >
+                        {rt.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Smart Filter Bar for Sales Report */}
+              {activeReport === 'sales' && (
+                <div className="p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex flex-col gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <select
+                      aria-label="Customer-wise Sales Filter"
+                      value={salesCustomerFilter}
+                      onChange={(e) => setSalesCustomerFilter(e.target.value)}
+                      className="w-full min-h-[46px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13.5px] font-medium"
+                    >
+                      <option value="">All Customers ({distinctCustomers.length})</option>
+                      {distinctCustomers.map((cName) => (
+                        <option key={cName} value={cName}>
+                          {cName}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true">
+                        receipt_long
+                      </span>
+                      <input
+                        type="text"
+                        value={salesQuery}
+                        onChange={(e) => setSalesQuery(e.target.value)}
+                        placeholder="Invoice No / Item..."
+                        className="w-full min-h-[46px] pl-9 pr-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13.5px]"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="Date Period Sales Filter"
+                        value={salesDatePreset}
+                        onChange={(e) => setSalesDatePreset(e.target.value as ReportDatePreset)}
+                        className="flex-1 min-h-[46px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13.5px] font-medium"
+                      >
+                        <option value="all">Date: All</option>
+                        <option value="today">Today</option>
+                        <option value="week">This Week (7 Days)</option>
+                        <option value="month">This Month</option>
+                        <option value="custom">Custom Date Range</option>
+                      </select>
+                      {(salesQuery || salesCustomerFilter || salesDatePreset !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSalesQuery('');
+                            setSalesCustomerFilter('');
+                            setSalesDatePreset('all');
+                          }}
+                          className="min-h-[46px] px-3 rounded-xl border border-light-outline-variant text-label-sm text-light-error font-bold shrink-0"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {salesDatePreset === 'custom' && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-semibold text-light-on-surface-variant">From Date</span>
+                        <input
+                          type="date"
+                          value={salesFromDate}
+                          onChange={(e) => setSalesFromDate(e.target.value)}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-semibold text-light-on-surface-variant">To Date</span>
+                        <input
+                          type="date"
+                          value={salesToDate}
+                          onChange={(e) => setSalesToDate(e.target.value)}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13px]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
               )}
-            </div>
-          </div>
-        )}
+
+              {/* Smart Filter Bar for Purchase Report */}
+              {activeReport === 'purchase' && (
+                <div className="p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 flex flex-col gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <select
+                      aria-label="Supplier-wise Purchase Filter"
+                      value={purchaseSupplierFilter}
+                      onChange={(e) => setPurchaseSupplierFilter(e.target.value)}
+                      className="w-full min-h-[46px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13.5px] font-medium"
+                    >
+                      <option value="">All Suppliers ({distinctSuppliers.length})</option>
+                      {distinctSuppliers.map((sName) => (
+                        <option key={sName} value={sName}>
+                          {sName}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="relative">
+                      <span className="material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true">
+                        search
+                      </span>
+                      <input
+                        type="text"
+                        value={purchaseQuery}
+                        onChange={(e) => setPurchaseQuery(e.target.value)}
+                        placeholder="Bill No / Supplier Inv..."
+                        className="w-full min-h-[46px] pl-9 pr-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13.5px]"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="Date Period Purchase Filter"
+                        value={purchaseDatePreset}
+                        onChange={(e) => setPurchaseDatePreset(e.target.value as ReportDatePreset)}
+                        className="flex-1 min-h-[46px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13.5px] font-medium"
+                      >
+                        <option value="all">Date: All</option>
+                        <option value="today">Today</option>
+                        <option value="week">This Week (7 Days)</option>
+                        <option value="month">This Month</option>
+                        <option value="custom">Custom Date Range</option>
+                      </select>
+                      {(purchaseQuery || purchaseSupplierFilter || purchaseDatePreset !== 'all') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPurchaseQuery('');
+                            setPurchaseSupplierFilter('');
+                            setPurchaseDatePreset('all');
+                          }}
+                          className="min-h-[46px] px-3 rounded-xl border border-light-outline-variant text-label-sm text-light-error font-bold shrink-0"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {purchaseDatePreset === 'custom' && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-semibold text-light-on-surface-variant">From Date</span>
+                        <input
+                          type="date"
+                          value={purchaseFromDate}
+                          onChange={(e) => setPurchaseFromDate(e.target.value)}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13px]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] font-semibold text-light-on-surface-variant">To Date</span>
+                        <input
+                          type="date"
+                          value={purchaseToDate}
+                          onChange={(e) => setPurchaseToDate(e.target.value)}
+                          className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[13px]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Skeleton Shimmer Loading State when switching report tabs or pulling to refresh */}
+              {tabShimmer && (
+                <div className="flex flex-col gap-2.5" aria-busy="true">
+                  {[1, 2, 3].map((k) => (
+                    <div key={k} className="h-20 rounded-xl animate-shimmer" />
+                  ))}
+                </div>
+              )}
+
+              {!tabShimmer && (
+                <>
 
         {/* Summary KPI Bar for Selected Report */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant/60 text-body-sm tabular-nums">
@@ -1363,19 +1945,41 @@ export const MoreReportsView: React.FC = () => {
                 </div>
 
                 {isClickable && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleCardClick();
-                    }}
-                    className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
-                  >
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                      picture_as_pdf
-                    </span>
-                    <span>Inspect &amp; Generate PDF</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCardClick();
+                      }}
+                      className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        picture_as_pdf
+                      </span>
+                      <span>Inspect &amp; PDF</span>
+                    </button>
+                    {activeReport === 'sales' && searchedSales[rIdx] && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const inv = searchedSales[rIdx];
+                          createChallanFromInvoice(inv, {
+                            date: inv.date,
+                            vehicleNo: 'Local Dispatch',
+                            receiverName: inv.customerName,
+                          });
+                        }}
+                        className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0F766E] text-white text-label-sm font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                      >
+                        <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                          local_shipping
+                        </span>
+                        <span>Challan</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             );
@@ -1486,30 +2090,67 @@ export const MoreReportsView: React.FC = () => {
             </tbody>
           </table>
         </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       </section>
 
-      {/* Universal Save, Export & Google Drive Cloud Backup Hub */}
-      <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
-              Save, Export &amp; Cloud Backup (CSV · Excel · Google Drive)
-            </h2>
-            <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Auto-saved locally (last saved at {lastSavedAt}). Export multi-sheet Excel workbooks or back up to Google Drive.
-            </p>
+      {/* Collapsible Section 4: Universal Save, Export & Google Drive Cloud Backup Hub */}
+      <section className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => toggleSection('backup')}
+          aria-expanded={sectionsOpen.backup}
+          className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container/60"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-light-primary/10 text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                cloud_done
+              </span>
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-headline text-[15.5px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                Export, Restore &amp; Google Drive Backup
+              </h2>
+              <p className="text-[11.5px] text-light-on-surface-variant truncate">
+                Full Firm Excel (.xlsx) · JSON Backup/Restore · Google Drive Sync
+              </p>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={saveStateNow}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold"
-          >
-            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-              check_circle
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[11.5px] font-bold text-light-primary dark:text-dark-primary shrink-0">
+            <span>{sectionsOpen.backup ? 'Hide' : 'Show'}</span>
+            <span
+              className={`material-symbols-outlined text-[18px] transition-transform duration-200 ${
+                sectionsOpen.backup ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            >
+              expand_more
             </span>
-            <span>Save Data Now</span>
-          </button>
-        </div>
+          </span>
+        </button>
+
+        <div className="accordion-grid" data-open={sectionsOpen.backup ? 'true' : 'false'}>
+          <div className="accordion-inner">
+            <div className="p-4 pt-1 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Auto-saved locally ({lastSavedAt}). Export multi-sheet Excel workbooks or back up to Google Drive.
+                </p>
+                <button
+                  type="button"
+                  onClick={saveStateNow}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold"
+                >
+                  <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                    check_circle
+                  </span>
+                  <span>Save Data Now</span>
+                </button>
+              </div>
 
         {/* Local Export / Backup Actions */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -1642,43 +2283,13 @@ export const MoreReportsView: React.FC = () => {
             </>
           )}
         </div>
-      </section>
-
-      {/* All Modules Grid */}
-      <section className="flex flex-col gap-2">
-        <h2 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
-          All ERP Modules
-        </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {moduleCards.map((mod) => (
-            <button
-              key={mod.screen}
-              type="button"
-              onClick={() => navigate(mod.screen)}
-              className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary transition-colors text-left flex items-center gap-3"
-            >
-              <div className="w-10 h-10 rounded-md bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  {mod.icon}
-                </span>
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-body text-title-md truncate">{mod.title}</p>
-                  {mod.badge && (
-                    <span className="px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container text-[10px] font-semibold shrink-0">
-                      {mod.badge}
-                    </span>
-                  )}
-                </div>
-                <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                  {mod.subtitle}
-                </p>
-              </div>
-            </button>
-          ))}
+            </div>
+          </div>
         </div>
       </section>
+
+      </div>
+      </PullToRefresh>
 
       <DriveUploadConfirmModal
         pending={pendingUpload}
@@ -1821,23 +2432,41 @@ export const MoreReportsView: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => handleDownloadInvoiceModalPDF(selectedInvoiceForModal)}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md bg-light-primary text-light-on-primary text-label-md font-semibold"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] py-2.5 px-3 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
                   picture_as_pdf
                 </span>
                 <span>Download PDF</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleShareInvoiceModalPDF(selectedInvoiceForModal)}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+                onClick={() => {
+                  const inv = selectedInvoiceForModal;
+                  setSelectedInvoiceForModal(null);
+                  createChallanFromInvoice(inv, {
+                    date: inv.date,
+                    vehicleNo: 'Local Dispatch',
+                    receiverName: inv.customerName,
+                  });
+                }}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] py-2.5 px-3 rounded-xl bg-[#0F766E] text-white text-label-md font-bold"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                  local_shipping
+                </span>
+                <span>Delivery Challan</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleShareInvoiceModalPDF(selectedInvoiceForModal)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] py-2.5 px-3 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+              >
+                <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
                   share
                 </span>
                 <span>Share PDF</span>
@@ -1849,9 +2478,9 @@ export const MoreReportsView: React.FC = () => {
                   setSelectedInvoiceForModal(null);
                   navigate('invoice-print-preview', { invoiceId: id });
                 }}
-                className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-semibold"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] py-2.5 px-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-semibold"
               >
-                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
                   print
                 </span>
                 <span>Print Preview</span>

@@ -4,40 +4,39 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- White invoice sheet centered inside adaptive icon safe zone -->
+    <!-- Subtle shadow -->
+    <path
+        android:fillColor="#48020B24"
+        android:pathData="M36.5,27.5 L71.5,27.5 C73.7,27.5 75.5,29.3 75.5,31.5 L75.5,79.5 C75.5,81.7 73.7,83.5 71.5,83.5 L36.5,83.5 C34.3,83.5 32.5,81.7 32.5,79.5 L32.5,31.5 C32.5,29.3 34.3,27.5 36.5,27.5 Z" />
+    <!-- Crisp White Invoice Sheet inside adaptive safe zone -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M33,24 L67,24 C68.66,24 70,25.34 70,27 L70,75 C70,76.66 68.66,78 67,78 L33,78 C31.34,78 30,76.66 30,75 L30,27 C30,25.34 31.34,24 33,24 Z" />
-    <!-- Invoice lines -->
+        android:pathData="M35.5,25.5 L70.5,25.5 C72.7,25.5 74.5,27.3 74.5,29.5 L74.5,77.5 C74.5,79.7 72.7,81.5 70.5,81.5 L35.5,81.5 C33.3,81.5 31.5,79.7 31.5,77.5 L31.5,29.5 C31.5,27.3 33.3,25.5 35.5,25.5 Z" />
+    <!-- Top Document Header Lines -->
     <path
-        android:fillColor="#021A46"
-        android:pathData="M37,33 L63,33 L63,36.2 L37,36.2 Z" />
+        android:fillColor="#0B2A70"
+        android:pathData="M38,32.5 L68,32.5 C68.8,32.5 69.5,33.2 69.5,34 C69.5,34.8 68.8,35.5 68,35.5 L38,35.5 C37.2,35.5 36.5,34.8 36.5,34 C36.5,33.2 37.2,32.5 38,32.5 Z" />
     <path
-        android:fillColor="#021A46"
-        android:pathData="M37,41 L63,41 L63,44.2 L37,44.2 Z" />
+        android:fillColor="#1D4491"
+        android:pathData="M38,38 L57,38 C57.6,38 58,38.4 58,39 C58,39.6 57.6,40 57,40 L38,40 C37.4,40 37,39.6 37,39 C37,38.4 37.4,38 38,38 Z" />
+    <!-- Bold Teal Rupee Symbol (₹) -->
     <path
-        android:fillColor="#021A46"
-        android:pathData="M37,49 L63,49 L63,52.2 L37,52.2 Z" />
+        android:fillColor="#00897B"
+        android:pathData="M43.2,45.5 L61.8,45.5 L60.1,48.5 L55.8,48.5 C56.4,49.4 56.7,50.3 56.9,51.4 L61.5,51.4 L59.8,54.4 L56.8,54.4 C55.9,57.9 53.0,60.5 48.7,61.3 L58.1,72.5 L52.2,72.5 L43.0,61.4 L43.0,57.9 L47.1,57.9 C50.3,57.9 52.3,56.4 52.8,54.4 L43.2,54.4 L44.9,51.4 L52.6,51.4 C52.0,49.6 50.2,48.5 47.1,48.5 L41.7,48.5 Z" />
+    <!-- Navy Cutout Ring for Verified Badge -->
     <path
-        android:fillColor="#021A46"
-        android:pathData="M37,57 L55,57 L55,60.2 L37,60.2 Z" />
+        android:fillColor="#0B2E78"
+        android:pathData="M71.5,61 A12,12 0 1,0 71.5,85 A12,12 0 1,0 71.5,61 Z" />
+    <!-- Emerald Green Verified Checkmark Badge -->
     <path
-        android:fillColor="#021A46"
-        android:pathData="M37,65 L51,65 L51,68.2 L37,68.2 Z" />
-    <!-- Navy cutout ring -->
-    <path
-        android:fillColor="#021A46"
-        android:pathData="M68,58 A14,14 0 1,0 68,86 A14,14 0 1,0 68,58 Z" />
-    <!-- Teal verified badge -->
-    <path
-        android:fillColor="#00A8A5"
-        android:pathData="M68,60 A12,12 0 1,0 68,84 A12,12 0 1,0 68,60 Z" />
-    <!-- White checkmark -->
+        android:fillColor="#10B981"
+        android:pathData="M71.5,62.8 A10.2,10.2 0 1,0 71.5,83.2 A10.2,10.2 0 1,0 71.5,62.8 Z" />
+    <!-- Crisp White Checkmark -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M62.5,72 L66.3,75.8 L74,67.8"
+        android:pathData="M66.6,73.2 L70.0,76.6 L76.6,69.6"
         android:strokeColor="#FFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="3.2" />
+        android:strokeWidth="2.9" />
 </vector>

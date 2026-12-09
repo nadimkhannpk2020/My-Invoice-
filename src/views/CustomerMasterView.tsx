@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { VoiceCommandModal } from '../components/VoiceCommandModal';
@@ -19,6 +19,8 @@ export const CustomerMasterView: React.FC = () => {
     workspace,
     isPharmacy,
     navigate,
+    pendingQuickAddScreen,
+    clearPendingQuickAdd,
     addCustomer,
     updateCustomer,
     deleteCustomer,
@@ -97,6 +99,13 @@ export const CustomerMasterView: React.FC = () => {
     setForm(buildEmptyForm());
     setShowCustomerModal(true);
   };
+
+  useEffect(() => {
+    if (pendingQuickAddScreen === 'customer-master') {
+      openAddModal();
+      clearPendingQuickAdd();
+    }
+  }, [pendingQuickAddScreen]);
 
   const openEditModal = (cust: Customer) => {
     setEditingCustomerId(cust.id);

@@ -240,9 +240,9 @@ export const BatchStockView: React.FC = () => {
                     <span
                       className={`px-2 py-0.5 rounded text-label-sm ${
                         expired
-                          ? 'bg-light-error-container text-light-on-error-container'
+                          ? 'bg-light-error-container text-light-on-error-container animate-alert-pulse'
                           : nearExp
-                            ? 'bg-warning-container text-on-warning-container'
+                            ? 'bg-warning-container text-on-warning-container animate-alert-amber-pulse'
                             : 'bg-success-container text-on-success-container'
                       }`}
                     >
@@ -252,7 +252,7 @@ export const BatchStockView: React.FC = () => {
                     <span
                       className={`px-2 py-0.5 rounded text-label-sm ${
                         isLow
-                          ? 'bg-warning-container text-on-warning-container'
+                          ? 'bg-warning-container text-on-warning-container animate-alert-amber-pulse'
                           : 'bg-success-container text-on-success-container'
                       }`}
                     >

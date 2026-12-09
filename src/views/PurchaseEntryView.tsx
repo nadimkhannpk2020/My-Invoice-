@@ -3,10 +3,16 @@ import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { VoiceCommandModal } from '../components/VoiceCommandModal';
+import {
+  InlineModalVoiceBar,
+  VoiceItemFieldKey,
+  VoiceParsedUpdate,
+} from '../components/InlineModalVoiceBar';
 import { DrugSchedule, FormMode, PurchaseLineItem, TaxMode } from '../types';
 import { formatINR } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parsePurchaseVoiceItems } from '../utils/voiceCommandUtils';
+import { triggerHaptic } from '../utils/haptics';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 const DRUG_SCHEDULE_OPTIONS: Array<{ value: DrugSchedule; label: string }> = [
@@ -59,6 +65,8 @@ export const PurchaseEntryView: React.FC = () => {
     setScannedDraft,
     savePurchaseEntry,
     toggleQuickColumn,
+    addCustomColumn,
+    removeCustomColumn,
     language,
     showToast,
   } = useApp();
@@ -98,6 +106,16 @@ export const PurchaseEntryView: React.FC = () => {
   const [itemModalOpen, setItemModalOpen] = useState<boolean>(false);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [draftItem, setDraftItem] = useState<PurchaseLineItem | null>(null);
+  const [voiceHighlightFields, setVoiceHighlightFields] = useState<VoiceItemFieldKey[]>([]);
+  const [customColModalOpen, setCustomColModalOpen] = useState<boolean>(false);
+  const [newCustomColLabel, setNewCustomColLabel] = useState<string>('');
+
+  const fieldCls = (key: VoiceItemFieldKey, extra = '') =>
+    `${INPUT_CLS} ${extra} ${
+      voiceHighlightFields.includes(key)
+        ? '!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all'
+        : ''
+    }`;
 
   const existingRackSuggestions = useMemo(() => {
     const set = new Set<string>();
@@ -226,6 +244,7 @@ export const PurchaseEntryView: React.FC = () => {
           batchNo: '',
           expiry: '',
           hsn: med.hsn,
+          oldMrp: med.oldMrp || 0,
           mrp: med.mrp,
           purRate: med.purRate,
           discountPercent: 0,
@@ -246,6 +265,7 @@ export const PurchaseEntryView: React.FC = () => {
           batchNo: '',
           expiry: '',
           hsn: isPharmacy ? '30049099' : '',
+          oldMrp: 0,
           mrp: 0,
           purRate: 0,
           discountPercent: 0,
@@ -297,6 +317,7 @@ export const PurchaseEntryView: React.FC = () => {
           mfg: matched.manufacturer,
           pack: matched.pack,
           hsn: matched.hsn,
+          oldMrp: matched.oldMrp || prev.oldMrp || 0,
           mrp: matched.mrp,
           purRate: matched.purRate,
           gstPercent: matched.gstPercent,
@@ -306,6 +327,103 @@ export const PurchaseEntryView: React.FC = () => {
       }
       return { ...prev, medicineName: rawName };
     });
+  };
+
+  const handleInModalVoiceApply = (updates: VoiceParsedUpdate[]) => {
+    if (updates.length === 0) return;
+    const touchedFields: VoiceItemFieldKey[] = updates.map((u) => u.field);
+    setDraftItem((prev) => {
+      if (!prev) return prev;
+      let next: PurchaseLineItem = { ...prev };
+      for (const u of updates) {
+        switch (u.field) {
+          case 'name': {
+            const matched = workspace.medicines.find(
+              (m) => m.name.toLowerCase() === u.value.trim().toLowerCase()
+            );
+            if (matched) {
+              next = {
+                ...next,
+                medicineId: matched.id,
+                medicineName: matched.name,
+                mfg: next.mfg || matched.manufacturer,
+                pack: next.pack || matched.pack,
+                hsn: next.hsn || matched.hsn,
+                oldMrp: next.oldMrp || matched.oldMrp || 0,
+                mrp: next.mrp || matched.mrp,
+                purRate: next.purRate || matched.purRate,
+                gstPercent: matched.gstPercent,
+                rackLocation: next.rackLocation || matched.rackLocation || '',
+              };
+            } else {
+              next.medicineName = u.value;
+            }
+            break;
+          }
+          case 'manufacturer':
+            next.mfg = u.value;
+            break;
+          case 'batch':
+            next.batchNo = u.value.toUpperCase();
+            break;
+          case 'expiry':
+            next.expiry = u.value;
+            break;
+          case 'pack':
+            next.pack = u.value;
+            break;
+          case 'hsn':
+            next.hsn = u.value;
+            break;
+          case 'mrp':
+            next.mrp = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'oldMrp':
+            next.oldMrp = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'rate':
+            next.purRate = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'qty':
+            next.qty = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'freeQty':
+            next.freeQty = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'discountPercent':
+            next.discountPercent = Math.min(100, Math.max(0, Number(u.value) || 0));
+            break;
+          case 'specialDiscountPercent':
+            next.specialDiscPercent = Math.min(100, Math.max(0, Number(u.value) || 0));
+            break;
+          case 'gstPercent':
+            next.gstPercent = Math.max(0, Number(u.value) || 0);
+            break;
+          case 'rackLocation':
+            next.rackLocation = u.value.toUpperCase();
+            break;
+          case 'schedule': {
+            const mapped: DrugSchedule =
+              u.value === 'Sch H1'
+                ? 'H1'
+                : u.value === 'Sch H'
+                  ? 'H'
+                  : u.value === 'Sch X'
+                    ? 'X'
+                    : u.value === 'OTC'
+                      ? 'OTC'
+                      : 'None';
+            next.schedule = mapped;
+            break;
+          }
+        }
+      }
+      return next;
+    });
+    setVoiceHighlightFields(touchedFields);
+    window.setTimeout(() => {
+      setVoiceHighlightFields((curr) => curr.filter((k) => !touchedFields.includes(k)));
+    }, 2200);
   };
 
   const handleSaveDraftItem = () => {
@@ -650,7 +768,7 @@ export const PurchaseEntryView: React.FC = () => {
               Tax Mode: <strong>{taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}</strong> · Tap any item to edit
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => openAddItemModal()}
@@ -663,13 +781,27 @@ export const PurchaseEntryView: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => {
+                triggerHaptic('tap');
+                setNewCustomColLabel('');
+                setCustomColModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 min-h-[40px] px-3 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-sm font-body font-bold shadow-sm hover:opacity-95"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                view_column
+              </span>
+              <span>+ Custom Column</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowPurColBar((s) => !s)}
               className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-sm font-body font-semibold"
             >
               <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                 add_box
               </span>
-              <span>+ Col</span>
+              <span>Toggle Cols</span>
             </button>
             <button
               type="button"
@@ -762,6 +894,12 @@ export const PurchaseEntryView: React.FC = () => {
                           {formatINR(it.purRate)}
                         </strong>
                       </span>
+                      {isColVisible('oldMrp') && (it.oldMrp ?? 0) > 0 && (
+                        <>
+                          <span>·</span>
+                          <span className="line-through opacity-75">Old MRP: {formatINR(it.oldMrp || 0)}</span>
+                        </>
+                      )}
                       {isColVisible('mrp') && it.mrp > 0 && (
                         <>
                           <span>·</span>
@@ -924,6 +1062,12 @@ export const PurchaseEntryView: React.FC = () => {
       >
         {draftItem && (
           <div className="flex flex-col gap-4 pb-2">
+            {/* Compact In-Modal Floating Any-Order Voice Entry Bar */}
+            <InlineModalVoiceBar
+              mode="purchase"
+              onApplyFields={handleInModalVoiceApply}
+            />
+
             {/* Full-Width Medicine / Product Name */}
             <label className="flex flex-col gap-1.5">
               <span className={LABEL_CLS}>{itemNameLabel} *</span>
@@ -933,7 +1077,7 @@ export const PurchaseEntryView: React.FC = () => {
                 value={draftItem.medicineName}
                 onChange={(e) => handleDraftMedicineNameChange(e.target.value)}
                 placeholder={`Type or select ${itemLabel.toLowerCase()}...`}
-                className={`${INPUT_CLS} font-semibold`}
+                className={fieldCls('name', 'font-semibold')}
                 autoFocus={!editingItemId}
               />
             </label>
@@ -946,7 +1090,7 @@ export const PurchaseEntryView: React.FC = () => {
                 value={draftItem.mfg}
                 onChange={(e) => updateDraft({ mfg: e.target.value })}
                 placeholder={isPharmacy ? 'e.g. Micro Labs / Cipla' : 'e.g. Bosch / Stanley'}
-                className={INPUT_CLS}
+                className={fieldCls('manufacturer')}
               />
             </label>
 
@@ -960,7 +1104,7 @@ export const PurchaseEntryView: React.FC = () => {
                     value={draftItem.batchNo}
                     onChange={(e) => updateDraft({ batchNo: e.target.value })}
                     placeholder="Optional"
-                    className={`${INPUT_CLS} font-mono`}
+                    className={fieldCls('batch', 'font-mono')}
                   />
                 </label>
                 <label className="flex flex-col gap-1.5">
@@ -970,7 +1114,7 @@ export const PurchaseEntryView: React.FC = () => {
                     value={draftItem.expiry}
                     onChange={(e) => updateDraft({ expiry: e.target.value })}
                     placeholder="MM/YYYY"
-                    className={INPUT_CLS}
+                    className={fieldCls('expiry')}
                   />
                 </label>
               </div>
@@ -987,7 +1131,7 @@ export const PurchaseEntryView: React.FC = () => {
                       value={draftItem.pack}
                       onChange={(e) => updateDraft({ pack: e.target.value })}
                       placeholder={isPharmacy ? '1x10' : '1 Pc'}
-                      className={INPUT_CLS}
+                      className={fieldCls('pack')}
                     />
                   </label>
                 )}
@@ -999,27 +1143,45 @@ export const PurchaseEntryView: React.FC = () => {
                       value={draftItem.hsn}
                       onChange={(e) => updateDraft({ hsn: e.target.value })}
                       placeholder="HSN"
-                      className={`${INPUT_CLS} font-mono`}
+                      className={fieldCls('hsn', 'font-mono')}
                     />
                   </label>
                 )}
               </div>
             )}
 
-            {/* Full-Width MRP */}
-            {isColVisible('mrp') && (
-              <label className="flex flex-col gap-1.5">
-                <span className={LABEL_CLS}>MRP (₹)</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  value={draftItem.mrp || ''}
-                  onChange={(e) => updateDraft({ mrp: Math.max(0, Number(e.target.value) || 0) })}
-                  placeholder="0.00"
-                  className={`${INPUT_CLS} font-semibold tabular-nums`}
-                />
-              </label>
+            {/* Old MRP (Optional) + Current MRP */}
+            {(isColVisible('oldMrp') || isColVisible('mrp')) && (
+              <div className={`grid ${isColVisible('oldMrp') && isColVisible('mrp') ? 'grid-cols-2' : 'grid-cols-1'} gap-3.5`}>
+                {isColVisible('oldMrp') && (
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLS}>Old MRP (₹) <span className="opacity-70 font-normal">(Opt)</span></span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={draftItem.oldMrp || ''}
+                      onChange={(e) => updateDraft({ oldMrp: Math.max(0, Number(e.target.value) || 0) })}
+                      placeholder="Optional"
+                      className={fieldCls('oldMrp', 'tabular-nums')}
+                    />
+                  </label>
+                )}
+                {isColVisible('mrp') && (
+                  <label className="flex flex-col gap-1.5">
+                    <span className={LABEL_CLS}>MRP (₹)</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={draftItem.mrp || ''}
+                      onChange={(e) => updateDraft({ mrp: Math.max(0, Number(e.target.value) || 0) })}
+                      placeholder="0.00"
+                      className={fieldCls('mrp', 'font-semibold tabular-nums')}
+                    />
+                  </label>
+                )}
+              </div>
             )}
 
             {/* Full-Width Purchase Rate */}
@@ -1034,7 +1196,7 @@ export const PurchaseEntryView: React.FC = () => {
                 value={draftItem.purRate || ''}
                 onChange={(e) => updateDraft({ purRate: Math.max(0, Number(e.target.value) || 0) })}
                 placeholder="0.00"
-                className={`${INPUT_CLS} font-bold tabular-nums`}
+                className={fieldCls('rate', 'font-bold tabular-nums')}
               />
             </label>
 
@@ -1048,7 +1210,7 @@ export const PurchaseEntryView: React.FC = () => {
                   value={draftItem.qty || ''}
                   onChange={(e) => updateDraft({ qty: Math.max(0, Number(e.target.value) || 0) })}
                   placeholder="1"
-                  className={`${INPUT_CLS} font-bold tabular-nums`}
+                  className={fieldCls('qty', 'font-bold tabular-nums')}
                 />
               </label>
               <label className="flex flex-col gap-1.5">
@@ -1059,7 +1221,7 @@ export const PurchaseEntryView: React.FC = () => {
                   value={draftItem.freeQty || ''}
                   onChange={(e) => updateDraft({ freeQty: Math.max(0, Number(e.target.value) || 0) })}
                   placeholder="0"
-                  className={`${INPUT_CLS} text-light-secondary dark:text-dark-secondary tabular-nums`}
+                  className={fieldCls('freeQty', 'text-light-secondary dark:text-dark-secondary tabular-nums')}
                 />
               </label>
             </div>
@@ -1080,7 +1242,7 @@ export const PurchaseEntryView: React.FC = () => {
                     })
                   }
                   placeholder="0"
-                  className={`${INPUT_CLS} tabular-nums`}
+                  className={fieldCls('discountPercent', 'tabular-nums')}
                 />
               </label>
               <label className="flex flex-col gap-1.5">
@@ -1097,7 +1259,7 @@ export const PurchaseEntryView: React.FC = () => {
                     })
                   }
                   placeholder="0"
-                  className={`${INPUT_CLS} tabular-nums`}
+                  className={fieldCls('specialDiscountPercent', 'tabular-nums')}
                 />
               </label>
             </div>
@@ -1110,7 +1272,7 @@ export const PurchaseEntryView: React.FC = () => {
                   aria-label="GST Rate"
                   value={draftItem.gstPercent}
                   onChange={(e) => updateDraft({ gstPercent: Number(e.target.value) })}
-                  className={`${INPUT_CLS} font-semibold`}
+                  className={fieldCls('gstPercent', 'font-semibold')}
                 >
                   {GST_RATE_OPTIONS.map((rate) => (
                     <option key={rate} value={rate}>
@@ -1131,7 +1293,7 @@ export const PurchaseEntryView: React.FC = () => {
                     value={draftItem.rackLocation || ''}
                     onChange={(e) => updateDraft({ rackLocation: e.target.value.toUpperCase() })}
                     placeholder="e.g. R1-A"
-                    className={`${INPUT_CLS} font-mono uppercase`}
+                    className={fieldCls('rackLocation', 'font-mono uppercase')}
                   />
                 </label>
               )}
@@ -1147,7 +1309,7 @@ export const PurchaseEntryView: React.FC = () => {
                       aria-label="Drug Schedule"
                       value={draftItem.schedule || 'None'}
                       onChange={(e) => updateDraft({ schedule: e.target.value as DrugSchedule })}
-                      className={INPUT_CLS}
+                      className={fieldCls('schedule')}
                     >
                       {DRUG_SCHEDULE_OPTIONS.map((opt) => (
                         <option key={opt.label} value={opt.value}>
@@ -1273,6 +1435,90 @@ export const PurchaseEntryView: React.FC = () => {
               autoFocus
             />
           </label>
+        </form>
+      </Modal>
+
+      {/* Create Custom Column Manually Modal */}
+      <Modal
+        open={customColModalOpen}
+        title="Create Custom Column Manually"
+        subtitle="Define any optional column (e.g., Scheme, Box No, Remarks) — fills only when needed"
+        onClose={() => setCustomColModalOpen(false)}
+        stickyFooter={
+          <button
+            type="submit"
+            form="purchase-create-custom-col-form"
+            className="w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold"
+          >
+            + Add Custom Column
+          </button>
+        }
+      >
+        <form
+          id="purchase-create-custom-col-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newCustomColLabel.trim()) return;
+            addCustomColumn('purchase', newCustomColLabel.trim());
+            triggerHaptic('success');
+            setNewCustomColLabel('');
+            setCustomColModalOpen(false);
+          }}
+          className="flex flex-col gap-4"
+        >
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>Custom Column Name *</span>
+            <input
+              required
+              type="text"
+              value={newCustomColLabel}
+              onChange={(e) => setNewCustomColLabel(e.target.value)}
+              placeholder="e.g. Scheme, Box No, Remarks, PTR Net"
+              className={INPUT_CLS}
+              autoFocus
+            />
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {['Scheme', 'Box No', 'Remarks', 'Deal / Offer', 'Challan Ref'].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setNewCustomColLabel(preset)}
+                className="px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-[12px] font-semibold text-light-primary dark:text-dark-primary"
+              >
+                + {preset}
+              </button>
+            ))}
+          </div>
+          {purCols.filter((c) => c.isCustom).length > 0 && (
+            <div className="pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
+              <span className="text-[12px] font-bold text-light-on-surface-variant">
+                Existing Custom Purchase Columns
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {purCols
+                  .filter((c) => c.isCustom)
+                  .map((cc) => (
+                    <span
+                      key={cc.id}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-light-secondary-container/60 dark:bg-dark-secondary-container/40 text-[13px] font-semibold"
+                    >
+                      <span>{cc.label}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeCustomColumn('purchase', cc.id)}
+                        aria-label={`Remove ${cc.label}`}
+                        className="text-light-error hover:opacity-80"
+                      >
+                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                          close
+                        </span>
+                      </button>
+                    </span>
+                  ))}
+              </div>
+            </div>
+          )}
         </form>
       </Modal>
 

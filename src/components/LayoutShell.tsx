@@ -3,8 +3,17 @@ import { useApp } from '../context/AppContext';
 import { ScreenId } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { Modal } from './Modal';
+import { triggerHaptic } from '../utils/haptics';
 
 export const LOGO_SRC = '/pwa-192x192.png';
+
+const PRIMARY_SWIPE_TABS: ScreenId[] = [
+  'dashboard',
+  'sales-invoice',
+  'purchase-entry',
+  'batch-stock',
+  'more-reports',
+];
 
 export const BrandLogo: React.FC<{ className?: string }> = ({ className = 'w-8 h-8 rounded-sm' }) => {
   const [failed, setFailed] = React.useState(false);
@@ -30,6 +39,7 @@ interface LayoutShellProps {
   title: string;
   subtitle?: string;
   backTo?: ScreenId;
+  prominentBack?: boolean;
   headerRight?: React.ReactNode;
   showBottomNav?: boolean;
   stickyFooter?: React.ReactNode;
@@ -103,10 +113,28 @@ function getSidebarGroups(isPharmacy: boolean): Array<{
   ];
 }
 
+function hasHorizontallyScrollableAncestor(
+  target: HTMLElement | null,
+  boundary: HTMLElement | null
+): boolean {
+  let el: HTMLElement | null = target;
+  while (el && el !== boundary) {
+    if (el.scrollWidth > el.clientWidth + 6) {
+      const style = window.getComputedStyle(el);
+      if (style.overflowX === 'auto' || style.overflowX === 'scroll') {
+        return true;
+      }
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
 export const LayoutShell: React.FC<LayoutShellProps> = ({
   title,
   subtitle,
   backTo,
+  prominentBack = false,
   headerRight,
   showBottomNav = false,
   stickyFooter,
@@ -139,6 +167,69 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   const [customFyModalOpen, setCustomFyModalOpen] = React.useState(false);
   const [customFyInput, setCustomFyInput] = React.useState('');
 
+  // Firm Switcher Slide & Glow Transition
+  const prevFirmIdRef = React.useRef<string>(activeFirm.id);
+  const [firmGlowActive, setFirmGlowActive] = React.useState(false);
+
+  React.useEffect(() => {
+    if (prevFirmIdRef.current !== activeFirm.id) {
+      prevFirmIdRef.current = activeFirm.id;
+      setFirmGlowActive(true);
+      const timer = window.setTimeout(() => setFirmGlowActive(false), 820);
+      return () => window.clearTimeout(timer);
+    }
+  }, [activeFirm.id]);
+
+  // Horizontal Swipe Navigation between 5 Primary Tabs (with strict safeguards)
+  const swipeStartRef = React.useRef<{ x: number; y: number; time: number } | null>(null);
+  const mainContainerRef = React.useRef<HTMLElement | null>(null);
+
+  const handleMainTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (e.touches.length !== 1) return;
+    if (!PRIMARY_SWIPE_TABS.includes(screen)) return;
+    const touch = e.touches[0];
+    // Safeguard: Avoid interfering with Android system edge-back gesture
+    if (touch.clientX < 24 || (typeof window !== 'undefined' && touch.clientX > window.innerWidth - 16)) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'input, textarea, select, [contenteditable="true"], [role="dialog"], [data-swipe-ignore="true"]'
+      )
+    ) {
+      return;
+    }
+    if (hasHorizontallyScrollableAncestor(target, mainContainerRef.current)) {
+      return;
+    }
+    swipeStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+  };
+
+  const handleMainTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    if (!swipeStartRef.current || e.changedTouches.length !== 1) return;
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+
+    const endTouch = e.changedTouches[0];
+    const dx = endTouch.clientX - start.x;
+    const dy = endTouch.clientY - start.y;
+    const elapsed = Date.now() - start.time;
+
+    if (elapsed > 650) return;
+    if (Math.abs(dx) < 68 || Math.abs(dx) < Math.abs(dy) * 1.65) return;
+
+    const currentIdx = PRIMARY_SWIPE_TABS.indexOf(screen);
+    if (currentIdx === -1) return;
+
+    // Swipe Left -> Next Tab, Swipe Right -> Previous Tab
+    const nextIdx = dx < 0 ? currentIdx + 1 : currentIdx - 1;
+    if (nextIdx >= 0 && nextIdx < PRIMARY_SWIPE_TABS.length) {
+      triggerHaptic('tap');
+      navigate(PRIMARY_SWIPE_TABS[nextIdx]);
+    }
+  };
+
   const handleSaveCustomFy = () => {
     if (!customFyInput.trim()) return;
     addCustomFy(customFyInput.trim());
@@ -156,6 +247,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   };
 
   const activeTab = bottomActiveTab();
+  const useLargeHighContrastBack = prominentBack || screen === 'sales-invoice';
 
   return (
     <div className="min-h-screen bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background flex">
@@ -181,15 +273,20 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           </div>
 
           <button
+            key={`sidebar-firm-${activeFirm.id}`}
             type="button"
             onClick={() => navigate('business-selection')}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-light-primary-container hover:bg-white/15 transition-colors text-left"
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md bg-light-primary-container hover:bg-white/15 transition-colors text-left ${
+              firmGlowActive ? 'animate-firm-glow' : ''
+            }`}
           >
             <div className="min-w-0">
               <span className="block text-[10px] text-light-on-primary-container leading-none">
                 {t('Active Firm', 'सक्रिय फर्म')} · {activeFy === 'ALL' ? 'All FYs' : activeFy}
               </span>
-              <span className="block text-label-lg text-white truncate mt-0.5">{activeFirm.name}</span>
+              <span className="block text-[15px] font-bold text-white leading-snug break-words mt-1">
+                {activeFirm.name}
+              </span>
             </div>
             <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
               unfold_more
@@ -309,39 +406,51 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
 
       {/* Main Content Container */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top App Bar (Mobile-exact Stitch bar, and clean desktop top bar) */}
-        <header className="no-print sticky top-0 z-20 bg-light-primary text-light-on-primary px-4 md:px-6 py-3 flex items-center justify-between gap-3 shadow-sm">
+        {/* Top App Bar */}
+        <header className="no-print sticky top-0 z-20 bg-light-primary text-light-on-primary px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-sm">
           {isDashboardHeader ? (
             <>
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="md:hidden">
-                  <BrandLogo className="w-8 h-8 rounded-sm" />
+              <div className="flex items-start md:items-center gap-2.5 flex-1 min-w-[220px]">
+                <div className="md:hidden pt-0.5 shrink-0">
+                  <BrandLogo className="w-9 h-9 rounded-md border border-white/20" />
                 </div>
                 <button
+                  key={`mobile-firm-${activeFirm.id}`}
                   type="button"
                   onClick={() => navigate('business-selection')}
-                  className="flex items-center gap-1.5 min-w-0 px-2.5 py-1 rounded-md bg-light-primary-container hover:opacity-90 text-left md:hidden"
+                  className={`flex items-center justify-between gap-2 flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-light-primary-container/90 hover:opacity-95 text-left md:hidden border border-white/15 ${
+                    firmGlowActive ? 'animate-firm-glow' : ''
+                  }`}
                 >
-                  <div className="min-w-0">
-                    <span className="block font-body text-label-sm text-light-on-primary-container leading-none">
-                      {t('Active Firm', 'सक्रिय फर्म')} · {activeFy === 'ALL' ? 'All FYs' : activeFy}
+                  <div className="min-w-0 flex-1">
+                    <span className="block font-body text-[11px] font-medium text-light-on-primary-container leading-tight">
+                      {t('Active Business', 'सक्रिय फर्म')} · {activeFy === 'ALL' ? 'All FYs' : activeFy}
                     </span>
-                    <span className="block font-body text-title-md text-light-on-primary truncate">
+                    <span className="block font-headline text-[18px] font-bold text-light-on-primary leading-snug break-words mt-0.5">
                       {activeFirm.name}
                     </span>
                   </div>
-                  <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
+                  <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
                     unfold_more
                   </span>
                 </button>
-                <div className="hidden md:block">
-                  <h1 className="font-headline text-title-lg leading-tight">{title}</h1>
+                <div
+                  key={`desktop-firm-${activeFirm.id}`}
+                  className={`hidden md:block min-w-0 rounded-lg px-2 py-0.5 -ml-2 ${
+                    firmGlowActive ? 'animate-firm-glow' : ''
+                  }`}
+                >
+                  <h1 className="font-headline text-[22px] font-bold leading-snug break-words text-white">
+                    {activeFirm.name}
+                  </h1>
                   {subtitle && (
-                    <p className="font-body text-label-sm text-light-on-primary-container">{subtitle}</p>
+                    <p className="font-body text-[12px] text-light-on-primary-container mt-0.5">
+                      {subtitle}
+                    </p>
                   )}
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                 <select
                   aria-label="Select Financial Year"
                   value={activeFy}
@@ -352,7 +461,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                       setActiveFy(e.target.value);
                     }
                   }}
-                  className="md:hidden h-9 max-w-[104px] px-2 rounded-lg bg-light-primary-container text-light-on-primary text-[11px] font-medium border border-white/20"
+                  className="md:hidden h-9 max-w-[108px] px-2 rounded-lg bg-light-primary-container text-light-on-primary text-[11px] font-medium border border-white/20"
                 >
                   {availableFys.map((fy) => (
                     <option key={fy} value={fy} className="text-slate-900">
@@ -410,13 +519,21 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 {backTo && (
                   <button
                     type="button"
-                    onClick={() => navigate(backTo)}
-                    aria-label="Back"
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-full hover:bg-light-primary-container shrink-0"
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      navigate(backTo);
+                    }}
+                    aria-label="Back to Dashboard"
+                    className={
+                      useLargeHighContrastBack
+                        ? 'inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-white text-light-primary font-bold text-[14px] shadow-md hover:bg-white/95 shrink-0 border-2 border-white/80'
+                        : 'inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[40px] px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-[13px] shrink-0 border border-white/20'
+                    }
                   >
-                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    <span className="material-symbols-outlined text-[22px]" aria-hidden="true">
                       arrow_back
                     </span>
+                    <span className={useLargeHighContrastBack ? 'inline' : 'hidden sm:inline'}>Back</span>
                   </button>
                 )}
                 <div className="min-w-0">
@@ -431,13 +548,18 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           )}
         </header>
 
-        {/* Scrollable Content */}
+        {/* Scrollable Content with Horizontal Tab Swipe & Smooth Page Enter Animation */}
         <main
+          ref={mainContainerRef}
+          onTouchStart={handleMainTouchStart}
+          onTouchEnd={handleMainTouchEnd}
           className={`flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${
             stickyFooter || showBottomNav ? 'pb-24 md:pb-10' : 'pb-8'
           }`}
         >
-          {children}
+          <div key={screen} className="animate-page-enter flex flex-col gap-4 md:gap-6">
+            {children}
+          </div>
         </main>
 
         {/* Sticky Footer (for forms/previews/ledgers) */}
@@ -465,7 +587,10 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => navigate(tab.target)}
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    navigate(tab.target);
+                  }}
                   aria-current={isCurrent ? 'page' : undefined}
                   className={`flex flex-col items-center gap-0.5 py-1 ${
                     isCurrent

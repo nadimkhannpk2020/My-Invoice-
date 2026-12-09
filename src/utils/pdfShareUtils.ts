@@ -94,21 +94,182 @@ function addFirmHeader(
   rightLines: string[],
   showDrugLicence = true,
   showLogo = true,
-  accentRgb: [number, number, number] = [0, 21, 57]
+  accentRgb: [number, number, number] = [0, 21, 57],
+  headerLayout?: string
 ): number {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pharmacy = isPharmacyFirm(firm);
+  const contactLine = [firm.phone, firm.email].filter(Boolean).join('  |  ');
+  const regParts = [`GSTIN: ${firm.gstin || 'URP'}`];
+  if (pharmacy && showDrugLicence && firm.drugLicence) {
+    regParts.push(`DL: ${firm.drugLicence}`);
+  }
+  if (contactLine) {
+    regParts.push(contactLine);
+  }
+  const customFieldLine = (firm.customFields || [])
+    .filter((cf) => Boolean(cf.label?.trim()) && Boolean(cf.value?.trim()))
+    .map((cf) => `${cf.label.trim()}: ${cf.value.trim()}`)
+    .join('   |   ');
+
+  const logoUrl = showLogo ? firm.logoDataUrl?.trim() || '' : '';
+  const hasValidLogo = Boolean(logoUrl && logoUrl.startsWith('data:image/'));
+  const logoFmt =
+    logoUrl.startsWith('data:image/jpeg') || logoUrl.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
+
+  // Centered Crest / Formal Institutional Header
+  if (headerLayout === 'centered-crest') {
+    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text(docTitle, pageWidth / 2, 10, { align: 'center' });
+    doc.setFontSize(14);
+    doc.text(firm.name.toUpperCase(), pageWidth / 2, 16.5, { align: 'center' });
+
+    doc.setTextColor(70, 76, 90);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.text(firm.address || '', pageWidth / 2, 21.5, { align: 'center' });
+    doc.text(regParts.join('   |   '), pageWidth / 2, 26, { align: 'center' });
+    let curY = 26;
+    if (customFieldLine) {
+      curY += 4.3;
+      doc.text(customFieldLine, pageWidth / 2, curY, { align: 'center' });
+    }
+    curY += 3.5;
+    doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setLineWidth(0.7);
+    doc.line(12, curY, pageWidth - 12, curY);
+    doc.setLineWidth(0.2);
+
+    doc.setTextColor(27, 27, 31);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.text(rightLines.join('   |   '), pageWidth / 2, curY + 4.8, { align: 'center' });
+    return curY + 8.5;
+  }
+
+  // Tally / ERP Boxed Grid Header
+  if (headerLayout === 'boxed-grid') {
+    const boxH = customFieldLine ? 28 : 24;
+    const splitX = pageWidth - 72;
+    doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setLineWidth(0.4);
+    doc.rect(12, 8, pageWidth - 24, boxH);
+    doc.line(splitX, 8, splitX, 8 + boxH);
+
+    // Right title header fill
+    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.rect(splitX, 8, pageWidth - 12 - splitX, 7, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text(docTitle, splitX + (pageWidth - 12 - splitX) / 2, 12.8, { align: 'center' });
+
+    doc.setTextColor(27, 27, 31);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    rightLines.forEach((line, idx) => {
+      doc.text(line, splitX + 3, 19.5 + idx * 4.5);
+    });
+
+    let tx = 15;
+    if (hasValidLogo) {
+      try {
+        doc.addImage(logoUrl, logoFmt, 14.5, 10.5, 15, 15);
+        tx = 32;
+      } catch {
+        tx = 15;
+      }
+    }
+    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text(firm.name.toUpperCase(), tx, 14);
+    doc.setTextColor(55, 62, 74);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.text(firm.address || '', tx, 19);
+    doc.text(regParts.join('  |  '), tx, 23.5);
+    if (customFieldLine) {
+      doc.text(customFieldLine, tx, 28);
+    }
+    doc.setLineWidth(0.2);
+    doc.setTextColor(27, 27, 31);
+    return 8 + boxH + 4;
+  }
+
+  // Left Accent Stripe / Minimal Split White Header
+  if (headerLayout === 'left-stripe' || headerLayout === 'split-minimal' || headerLayout === 'double-border' || headerLayout === 'thermal-compact') {
+    const headerH = customFieldLine ? 25 : 21;
+    if (headerLayout === 'left-stripe') {
+      doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.rect(12, 8, 2.2, headerH, 'F');
+    } else if (headerLayout === 'double-border') {
+      doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+      doc.setLineWidth(0.5);
+      doc.line(12, 7.5, pageWidth - 12, 7.5);
+      doc.line(12, 9, pageWidth - 12, 9);
+    }
+
+    let tx = headerLayout === 'left-stripe' ? 17 : 12;
+    if (hasValidLogo && headerLayout !== 'thermal-compact') {
+      try {
+        doc.addImage(logoUrl, logoFmt, tx, 10, 15, 15);
+        tx += 18;
+      } catch {
+        // ignore logo failure
+      }
+    }
+
+    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.text(firm.name.toUpperCase(), tx, 14.5);
+
+    doc.setTextColor(70, 76, 90);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(firm.address || '', tx, 19.5);
+    doc.text(regParts.join('  |  '), tx, 24);
+    if (customFieldLine) {
+      doc.text(customFieldLine, tx, 28.5);
+    }
+
+    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text(docTitle, pageWidth - 12, 14.5, { align: 'right' });
+    doc.setTextColor(55, 62, 74);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    rightLines.forEach((line, idx) => {
+      doc.text(line, pageWidth - 12, 19.5 + idx * 4.3, { align: 'right' });
+    });
+
+    const bottomLineY = 10 + headerH;
+    doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setLineWidth(headerLayout === 'double-border' ? 0.5 : 0.3);
+    doc.line(12, bottomLineY, pageWidth - 12, bottomLineY);
+    if (headerLayout === 'double-border') {
+      doc.line(12, bottomLineY + 1.4, pageWidth - 12, bottomLineY + 1.4);
+    }
+    doc.setLineWidth(0.2);
+    doc.setTextColor(27, 27, 31);
+    return bottomLineY + 5;
+  }
+
+  // Default: Solid Banner Header ('banner-solid', 'corner-badge')
+  const bannerHeight = customFieldLine ? 31 : 27;
   doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
-  doc.rect(0, 0, pageWidth, 27, 'F');
+  doc.rect(0, 0, pageWidth, bannerHeight, 'F');
 
   let textX = 12;
-  const logoUrl = showLogo ? firm.logoDataUrl?.trim() : '';
-  if (logoUrl && logoUrl.startsWith('data:image/')) {
+  if (hasValidLogo) {
     try {
-      const fmt = logoUrl.startsWith('data:image/jpeg') || logoUrl.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
       doc.setFillColor(255, 255, 255);
       doc.roundedRect(12, 4.5, 18, 18, 1.5, 1.5, 'F');
-      doc.addImage(logoUrl, fmt, 12.8, 5.3, 16.4, 16.4);
+      doc.addImage(logoUrl, logoFmt, 12.8, 5.3, 16.4, 16.4);
       textX = 33.5;
     } catch {
       textX = 12;
@@ -122,16 +283,12 @@ function addFirmHeader(
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
-  const contactLine = [firm.phone, firm.email].filter(Boolean).join('  |  ');
   doc.text(firm.address || '', textX, 15);
-  const regParts = [`GSTIN: ${firm.gstin || 'URP'}`];
-  if (pharmacy && showDrugLicence && firm.drugLicence) {
-    regParts.push(`DL: ${firm.drugLicence}`);
-  }
-  if (contactLine) {
-    regParts.push(contactLine);
-  }
   doc.text(regParts.join('   |   '), textX, 20.5);
+  if (customFieldLine) {
+    doc.setFontSize(7.8);
+    doc.text(customFieldLine, textX, 25.5);
+  }
 
   // Right document badge & metadata
   doc.setFont('helvetica', 'bold');
@@ -145,7 +302,7 @@ function addFirmHeader(
   });
 
   doc.setTextColor(27, 27, 31);
-  return 33;
+  return bannerHeight + 6;
 }
 
 export function generateInvoicePDFBlob(
@@ -159,6 +316,8 @@ export function generateInvoicePDFBlob(
     showLogo?: boolean;
     accentRgb?: [number, number, number];
     tableStyle?: string;
+    headerLayout?: string;
+    frameStyle?: string;
   }
 ): Blob {
   const pharmacy = isPharmacyFirm(firm);
@@ -190,6 +349,20 @@ export function generateInvoicePDFBlob(
   const landscape = headers.length >= 13;
   const doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  // Optional structural page frame
+  if (options?.frameStyle === 'double-frame') {
+    doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.setLineWidth(0.6);
+    doc.rect(5, 5, pageWidth - 10, pageHeight - 10);
+    doc.setLineWidth(0.25);
+    doc.rect(6.8, 6.8, pageWidth - 13.6, pageHeight - 13.6);
+  } else if (options?.frameStyle === 'left-accent-bar') {
+    doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    doc.rect(0, 0, 3.5, pageHeight, 'F');
+  }
+
   let y = addFirmHeader(
     doc,
     firm,
@@ -197,7 +370,8 @@ export function generateInvoicePDFBlob(
     [`Invoice No: ${inv.invoiceNo}`, `Date: ${inv.date}  |  ${inv.fy || firm.fy}`],
     showDl,
     showLogo,
-    accentRgb
+    accentRgb,
+    options?.headerLayout
   );
 
   // Buyer & Tax Mode block
@@ -358,11 +532,13 @@ export function generateInvoicePDFBlob(
     leftFooterY += bankLines.length * 4.2 + 1.5;
   }
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(90, 95, 110);
-  doc.text(firm.jurisdiction || 'Subject to Local Jurisdiction', 12, leftFooterY);
-  doc.setTextColor(27, 27, 31);
+  if (firm.jurisdiction?.trim()) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(90, 95, 110);
+    doc.text(firm.jurisdiction.trim(), 12, leftFooterY);
+    doc.setTextColor(27, 27, 31);
+  }
 
   const summaryX = pageWidth - 78;
   const rows: Array<[string, string]> = [];
@@ -376,9 +552,15 @@ export function generateInvoicePDFBlob(
     ['Taxable Value', fmtRs(inv.taxableValue)],
     inv.supplyType === 'inter'
       ? ['IGST', fmtRs(inv.igstAmt)]
-      : ['CGST + SGST', fmtRs(inv.cgstAmt + inv.sgstAmt)],
-    ['Round Off', `${inv.roundOff >= 0 ? '+' : ''}${inv.roundOff.toFixed(2)}`]
+      : ['CGST + SGST', fmtRs(inv.cgstAmt + inv.sgstAmt)]
   );
+  if ((inv.freightCharges || 0) > 0) {
+    rows.push(['Freight / Transport', fmtRs(inv.freightCharges || 0)]);
+    if (inv.freightGstEnabled && (inv.freightGstAmt || 0) > 0) {
+      rows.push([`Freight GST (${inv.freightGstPercent || 0}%)`, fmtRs(inv.freightGstAmt || 0)]);
+    }
+  }
+  rows.push(['Round Off', `${inv.roundOff >= 0 ? '+' : ''}${inv.roundOff.toFixed(2)}`]);
   let sy = finalY;
   doc.setFontSize(8.5);
   rows.forEach(([k, v]) => {
@@ -734,7 +916,7 @@ export function generateQuotationPDFBlob(
     ]),
     margin: { left: 12, right: 12 },
     theme: 'grid',
-    headStyles: { fillColor: [0, 21, 57], textColor: [255, 255, 255], fontSize: 8.5 },
+    headStyles: { fillColor: accentRgb, textColor: [255, 255, 255], fontSize: 8.5 },
     bodyStyles: { fontSize: 8.5 },
     columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right', fontStyle: 'bold' } },
   });
@@ -807,7 +989,7 @@ export function generateChallanPDFBlob(
     ]),
     margin: { left: 12, right: 12 },
     theme: 'grid',
-    headStyles: { fillColor: [0, 21, 57], textColor: [255, 255, 255], fontSize: 8.5 },
+    headStyles: { fillColor: accentRgb, textColor: [255, 255, 255], fontSize: 8.5 },
     bodyStyles: { fontSize: 8.5 },
     columnStyles: { [showBatch ? 4 : 3]: { halign: 'right', fontStyle: 'bold' } },
   });

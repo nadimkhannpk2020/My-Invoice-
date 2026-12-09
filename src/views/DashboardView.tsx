@@ -1,17 +1,24 @@
 import React, { useMemo, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
+import { DashboardAnalyticsChart } from '../components/DashboardAnalyticsChart';
+import { PullToRefresh } from '../components/PullToRefresh';
+import { SwipeActionRow } from '../components/SwipeActionRow';
+import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
 import { formatINR, isExpired, isNearExpiry } from '../utils/formatters';
 import {
   DASHBOARD_PERIOD_OPTIONS,
   DashboardPeriodId,
   getDashboardPeriodRange,
   isDateInRange,
-  parseFlexibleDate,
 } from '../utils/dateFyUtils';
 import { ScreenId } from '../types';
 import { UI_ACCENT_OPTIONS, UI_STYLE_PRESETS } from '../data/uiThemes';
+import { triggerHaptic } from '../utils/haptics';
+
+const ANALYTICS_TOGGLE_KEY = 'my_invoice_show_dashboard_analytics_v1';
 
 interface QuickActionDef {
   id: string;
@@ -60,17 +67,40 @@ export const DashboardView: React.FC = () => {
     t,
     updateQuickActionIds,
     resetDemoData,
+    createChallanFromInvoice,
+    showToast,
   } = useApp();
 
   const [fabOpen, setFabOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customQuickOpen, setCustomQuickOpen] = useState(false);
-  const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [periodId, setPeriodId] = useState<DashboardPeriodId>('today');
   const [customStart, setCustomStart] = useState('2026-11-01');
   const [customEnd, setCustomEnd] = useState('2026-12-05');
   const [manualFyInput, setManualFyInput] = useState('');
+  const [showAnalytics, setShowAnalytics] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(ANALYTICS_TOGGLE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleAnalyticsSection = () => {
+    triggerHaptic('tap');
+    setShowAnalytics((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(ANALYTICS_TOGGLE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const periodRange = useMemo(
     () => getDashboardPeriodRange(periodId, activeFy, customStart, customEnd),
@@ -144,62 +174,16 @@ export const DashboardView: React.FC = () => {
     return ALL_QUICK_ACTIONS.filter((a) => ids.includes(a.id)).slice(0, 8);
   }, [workspace.quickActionIds]);
 
-  const dynamicChartData = useMemo(() => {
-    const base = workspace.monthlyChart.map((m) => ({ ...m }));
-    if (periodId === 'last-fy') {
-      return base.map((m) => ({
-        ...m,
-        salesLakhs: Math.round(m.salesLakhs * 0.82 * 10) / 10,
-        purchaseLakhs: Math.round(m.purchaseLakhs * 0.84 * 10) / 10,
-      }));
-    }
-    if (periodId === '3m') {
-      return base.slice(-3);
-    }
-    // Fold any live period invoices/purchases into their corresponding month bar
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    if (periodId === 'today' || periodId === 'yesterday' || periodId === '7d' || periodId === 'this-month') {
-      const decSlot = base.find((m) => m.month === 'Dec');
-      if (decSlot && filteredSales.length > 0) {
-        const extraSalesL = Math.round((filteredSales.reduce((a, s) => a + s.grandTotal, 0) / 100000) * 10) / 10;
-        const extraPurL = Math.round((filteredPurchases.reduce((a, p) => a + p.netTotal, 0) / 100000) * 10) / 10;
-        decSlot.salesLakhs = Math.max(decSlot.salesLakhs, extraSalesL);
-        decSlot.purchaseLakhs = Math.max(decSlot.purchaseLakhs, extraPurL);
-      }
-      return base;
-    }
-    if (periodId === 'custom') {
-      const buckets: Record<string, { sales: number; pur: number }> = {};
-      filteredSales.forEach((s) => {
-        const dt = parseFlexibleDate(s.date);
-        const key = dt ? monthNames[dt.getMonth()] : 'Dec';
-        buckets[key] = buckets[key] || { sales: 0, pur: 0 };
-        buckets[key].sales += s.grandTotal / 100000;
-      });
-      filteredPurchases.forEach((p) => {
-        const dt = parseFlexibleDate(p.date);
-        const key = dt ? monthNames[dt.getMonth()] : 'Dec';
-        buckets[key] = buckets[key] || { sales: 0, pur: 0 };
-        buckets[key].pur += p.netTotal / 100000;
-      });
-      const keys = Object.keys(buckets);
-      if (keys.length > 0) {
-        return keys.map((k) => ({
-          month: k,
-          salesLakhs: Math.round(buckets[k].sales * 100) / 100,
-          purchaseLakhs: Math.round(buckets[k].pur * 100) / 100,
-        }));
-      }
-    }
-    return base;
-  }, [workspace.monthlyChart, periodId, filteredSales, filteredPurchases]);
+  // Smooth 0.6s Animated KPI Counters (starting from ₹0 on firm/refresh)
+  const kpiResetKey = `${activeFirm.id}-${activeFy}-${refreshTick}`;
+  const animPeriodSales = useAnimatedNumber(metrics.periodSales, 600, kpiResetKey);
+  const animPeriodPurchase = useAnimatedNumber(metrics.periodPurchase, 600, kpiResetKey);
+  const animStockValue = useAnimatedNumber(metrics.stockValuePtr, 600, kpiResetKey);
 
-  const maxChartVal = useMemo(() => {
-    return Math.max(
-      2,
-      ...dynamicChartData.flatMap((m) => [m.salesLakhs, m.purchaseLakhs])
-    );
-  }, [dynamicChartData]);
+  const handleDashboardRefresh = () => {
+    setRefreshTick((n) => n + 1);
+    showToast('Dashboard refreshed');
+  };
 
   return (
     <LayoutShell
@@ -211,6 +195,8 @@ export const DashboardView: React.FC = () => {
       onOpenNotifications={() => setNotifOpen(true)}
       onOpenSettings={() => setSettingsOpen(true)}
     >
+      <PullToRefresh onRefresh={handleDashboardRefresh}>
+      <div className="flex flex-col gap-4 md:gap-6">
       {/* Financial Summary Grid */}
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -288,7 +274,7 @@ export const DashboardView: React.FC = () => {
               </span>
             </div>
             <p className="font-headline text-headline-md text-light-primary dark:text-dark-primary tabular-nums">
-              {formatINR(metrics.periodSales, false)}
+              {formatINR(animPeriodSales, false)}
             </p>
             <p className="font-body text-body-sm text-success dark:text-dark-secondary mt-1">
               {metrics.periodSalesCount} invoices
@@ -309,7 +295,7 @@ export const DashboardView: React.FC = () => {
               </span>
             </div>
             <p className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
-              {formatINR(metrics.periodPurchase, false)}
+              {formatINR(animPeriodPurchase, false)}
             </p>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">
               {metrics.periodPurchaseCount} supplier bills
@@ -357,7 +343,7 @@ export const DashboardView: React.FC = () => {
               {t('Stock Value (PTR)', 'स्टॉक मूल्य')}
             </span>
             <p className="font-headline text-title-lg text-light-secondary dark:text-dark-secondary tabular-nums">
-              {formatINR(metrics.stockValuePtr, false)}
+              {formatINR(animStockValue, false)}
             </p>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1">
               {metrics.batchesCount.toLocaleString('en-IN')} batches
@@ -425,297 +411,318 @@ export const DashboardView: React.FC = () => {
         </div>
       </section>
 
-      {/* Main 2-Column Desktop Split: Alerts + Monthly Chart */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Stock & Expiry Alerts */}
-        <section className="flex flex-col gap-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-              {t('Inventory & Expiry Alerts', 'स्टॉक और एक्सपायरी अलर्ट')}
-            </h2>
-            <button
-              type="button"
-              onClick={() => navigate('batch-stock', { stockFilter: 'all' })}
-              className="font-body text-label-md text-light-secondary dark:text-dark-secondary hover:underline"
-            >
-              View All
-            </button>
+      {/* Collapsible Toggle for Alerts, Charts & Recent Transactions */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0">
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+              insights
+            </span>
           </div>
-
-          <div className="flex flex-col gap-2.5">
-            <button
-              type="button"
-              onClick={() => navigate('batch-stock', { stockFilter: 'near-expiry' })}
-              className="p-3.5 rounded-lg bg-warning-container text-on-warning-container flex items-center justify-between gap-3 text-left hover:opacity-95 transition-opacity"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
-                  schedule
-                </span>
-                <div className="min-w-0">
-                  <p className="font-body text-label-lg">
-                    {nearExpiryBatches.length} Batches Near Expiry (&lt; 90 Days)
-                  </p>
-                  <p className="font-body text-body-sm truncate">
-                    {nearExpiryBatches.length > 0
-                      ? nearExpiryBatches.map((b) => b.medicineName.split(' ')[0]).join(', ')
-                      : 'All active batches have safe shelf life'}
-                  </p>
-                </div>
-              </div>
-              <span className="material-symbols-outlined shrink-0" aria-hidden="true">
-                chevron_right
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigate('batch-stock', { stockFilter: 'low-stock' })}
-              className="p-3.5 rounded-lg bg-light-error-container text-light-on-error-container flex items-center justify-between gap-3 text-left hover:opacity-95 transition-opacity"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
-                  warning
-                </span>
-                <div className="min-w-0">
-                  <p className="font-body text-label-lg">
-                    {lowStockMedicines.length} Medicines Below Reorder Level
-                  </p>
-                  <p className="font-body text-body-sm truncate">
-                    {lowStockMedicines.length > 0
-                      ? lowStockMedicines.map((m) => m.name.split(' ').slice(0, 2).join(' ')).join(', ')
-                      : 'All tracked SKUs above reorder threshold'}
-                  </p>
-                </div>
-              </div>
-              <span className="material-symbols-outlined shrink-0" aria-hidden="true">
-                chevron_right
-              </span>
-            </button>
+          <div className="min-w-0">
+            <p className="font-headline text-[15px] font-bold text-light-on-surface dark:text-dark-on-surface leading-tight">
+              {t('Alerts, Charts & Recent Transactions', 'अलर्ट, चार्ट और हाल के लेनदेन')}
+            </p>
+            <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+              {nearExpiryBatches.length + lowStockMedicines.length} alerts · {filteredSales.length + filteredPurchases.length} recent entries
+            </p>
           </div>
-        </section>
-
-        {/* Monthly Sales vs Purchase Bar Summary */}
-        <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface">
-                {t('Monthly Sales vs Purchase', 'मासिक बिक्री बनाम खरीद')}
-              </h2>
-              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                {periodRange.displayLabel} (in ₹ Lakhs)
-              </p>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1.5 text-label-sm">
-                <span className="w-2.5 h-2.5 rounded-sm bg-light-primary dark:bg-dark-primary"></span>
-                Sales
-              </span>
-              <span className="inline-flex items-center gap-1.5 text-label-sm">
-                <span className="w-2.5 h-2.5 rounded-sm bg-light-secondary dark:bg-dark-secondary"></span>
-                Purch
-              </span>
-            </div>
-          </div>
-
-          <div
-            className="grid gap-2 items-end h-32 pt-4 border-b border-light-outline-variant dark:border-dark-outline-variant"
-            style={{ gridTemplateColumns: `repeat(${Math.max(1, dynamicChartData.length)}, minmax(0, 1fr))` }}
-          >
-            {dynamicChartData.map((m) => {
-              const sH = Math.max(8, Math.round((m.salesLakhs / maxChartVal) * 84));
-              const pH = Math.max(8, Math.round((m.purchaseLakhs / maxChartVal) * 84));
-              const isHovered = hoveredMonth === m.month;
-              return (
-                <div
-                  key={m.month}
-                  onMouseEnter={() => setHoveredMonth(m.month)}
-                  onMouseLeave={() => setHoveredMonth(null)}
-                  className="relative flex flex-col items-center gap-1 h-full justify-end cursor-pointer"
-                >
-                  {isHovered && (
-                    <div className="absolute -top-6 px-1.5 py-0.5 rounded bg-light-inverse-surface text-light-inverse-on-surface text-[10px] font-mono whitespace-nowrap z-10">
-                      ₹{m.salesLakhs}L / ₹{m.purchaseLakhs}L
-                    </div>
-                  )}
-                  <div className="flex items-end gap-1 w-full justify-center h-24">
-                    <div
-                      style={{ height: `${sH}px` }}
-                      className="w-3 bg-light-primary dark:bg-dark-primary rounded-t-sm transition-opacity"
-                    />
-                    <div
-                      style={{ height: `${pH}px` }}
-                      className="w-3 bg-light-secondary dark:bg-dark-secondary rounded-t-sm transition-opacity"
-                    />
-                  </div>
-                  <span
-                    className={`text-label-sm ${
-                      m.month === 'Dec'
-                        ? 'text-light-primary dark:text-dark-primary font-bold'
-                        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
-                    }`}
-                  >
-                    {m.month}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      </div>
-
-      {/* Recent Transactions */}
-      <section className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-            {t('Recent Transactions', 'हाल के लेनदेन')} ({selectedPeriodMeta.shortLabel})
-          </h2>
-          <button
-            type="button"
-            onClick={() => navigate('billing-docs')}
-            className="text-label-md text-light-secondary dark:text-dark-secondary hover:underline"
-          >
-            All Documents
-          </button>
         </div>
-
-        <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
-          {filteredSales.slice(0, 4).map((inv) => (
-            <button
-              key={inv.id}
-              type="button"
-              onClick={() => navigate('invoice-print-preview', { invoiceId: inv.id })}
-              className="w-full p-3.5 flex items-center justify-between gap-3 text-left hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors"
-            >
-              <div className="min-w-0">
-                <p className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                  {inv.customerName}
-                </p>
-                <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {inv.invoiceNo} · {inv.date} · {inv.paymentMode}
-                </p>
-              </div>
-              <div className="text-right shrink-0">
-                <p className="font-body text-title-md text-light-primary dark:text-dark-primary tabular-nums">
-                  {formatINR(inv.grandTotal)}
-                </p>
-                <span className="text-label-sm text-success dark:text-dark-secondary">Sales</span>
-              </div>
-            </button>
-          ))}
-          {filteredPurchases.slice(0, 3).map((pur) => (
-            <button
-              key={pur.id}
-              type="button"
-              onClick={() => navigate('purchase-entry')}
-              className="w-full p-3.5 flex items-center justify-between gap-3 text-left hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors"
-            >
-              <div className="min-w-0">
-                <p className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
-                  {pur.supplierName}
-                </p>
-                <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  {pur.purchaseNo} · {pur.date} · {pur.supplierInvNo}
-                </p>
-              </div>
-              <div className="text-right shrink-0">
-                <p className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
-                  {formatINR(pur.netTotal)}
-                </p>
-                <span className="text-label-sm text-light-secondary dark:text-dark-secondary">Purchase</span>
-              </div>
-            </button>
-          ))}
-          {filteredSales.length === 0 && filteredPurchases.length === 0 && (
-            <div className="p-6 text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              No sales or purchase entries recorded in <strong>{periodRange.displayLabel}</strong>. Try switching the period filter above.
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Floating Quick-Entry (+) Speed-Dial FAB */}
-      <div className="no-print fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40 flex flex-col items-end gap-2">
-        {fabOpen && (
-          <div className="flex flex-col items-end gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setFabOpen(false);
-                navigate('sales-invoice');
-              }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-light-primary text-light-on-primary shadow-md text-label-md font-body whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                receipt_long
-              </span>
-              <span>+ Sales Entry</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFabOpen(false);
-                navigate('purchase-entry');
-              }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant shadow-md text-label-md font-body whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                add_shopping_cart
-              </span>
-              <span>+ Purchase Entry</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFabOpen(false);
-                navigate('billing-docs', { docHubTab: 'credit' });
-              }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant shadow-md text-label-md font-body whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                assignment_return
-              </span>
-              <span>+ Credit / Debit Note</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFabOpen(false);
-                navigate('add-medicine', { medicineId: undefined });
-              }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant shadow-md text-label-md font-body whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                inventory_2
-              </span>
-              <span>+ Add Product / Medicine</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFabOpen(false);
-                navigate('billing-docs', { docHubTab: 'letterpad' });
-              }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant shadow-md text-label-md font-body whitespace-nowrap"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                description
-              </span>
-              <span>+ Letter Pad / Docs</span>
-            </button>
-          </div>
-        )}
-
         <button
           type="button"
-          onClick={() => setFabOpen((o) => !o)}
-          aria-label="Quick Entry Menu"
-          className="w-14 h-14 rounded-full bg-light-secondary text-light-on-secondary shadow-lg flex items-center justify-center hover:opacity-95 transition-transform"
+          onClick={toggleAnalyticsSection}
+          aria-expanded={showAnalytics}
+          className={`min-h-[40px] px-4 py-2 rounded-xl text-[13px] font-bold inline-flex items-center gap-1.5 transition-colors ${
+            showAnalytics
+              ? 'bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant'
+              : 'bg-light-primary text-light-on-primary shadow-sm'
+          }`}
         >
-          <span className="material-symbols-outlined text-headline-lg" aria-hidden="true">
-            {fabOpen ? 'close' : 'add'}
+          <span
+            className={`material-symbols-outlined text-[20px] transition-transform duration-200 ${
+              showAnalytics ? 'rotate-180' : ''
+            }`}
+            aria-hidden="true"
+          >
+            expand_more
+          </span>
+          <span>
+            {showAnalytics
+              ? t('Hide Analytics & Alerts', 'छिपाएं')
+              : t('Show Analytics & Alerts', 'दिखाएं')}
           </span>
         </button>
+      </div>
+
+      <div className="accordion-grid" data-open={showAnalytics ? 'true' : 'false'}>
+        <div className="accordion-inner flex flex-col gap-4 md:gap-6">
+          {/* Main 2-Column Desktop Split: Alerts + Interactive Chart */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Stock & Expiry Alerts */}
+            <section className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                  {t('Inventory & Expiry Alerts', 'स्टॉक और एक्सपायरी अलर्ट')}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => navigate('batch-stock', { stockFilter: 'all' })}
+                  className="font-body text-label-md text-light-secondary dark:text-dark-secondary hover:underline"
+                >
+                  View All
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => navigate('batch-stock', { stockFilter: 'near-expiry' })}
+                  className={`p-3.5 rounded-xl bg-warning-container text-on-warning-container flex items-center justify-between gap-3 text-left hover:opacity-95 transition-opacity ${
+                    nearExpiryBatches.length > 0 ? 'animate-alert-amber-pulse' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
+                      schedule
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-body text-label-lg">
+                        {nearExpiryBatches.length} Batches Near Expiry (&lt; 90 Days)
+                      </p>
+                      <p className="font-body text-body-sm truncate">
+                        {nearExpiryBatches.length > 0
+                          ? nearExpiryBatches.map((b) => b.medicineName.split(' ')[0]).join(', ')
+                          : 'All active batches have safe shelf life'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="material-symbols-outlined shrink-0" aria-hidden="true">
+                    chevron_right
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigate('batch-stock', { stockFilter: 'low-stock' })}
+                  className={`p-3.5 rounded-xl bg-light-error-container text-light-on-error-container flex items-center justify-between gap-3 text-left hover:opacity-95 transition-opacity ${
+                    lowStockMedicines.length > 0 ? 'animate-alert-pulse' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
+                      warning
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-body text-label-lg">
+                        {lowStockMedicines.length} Medicines Below Reorder Level
+                      </p>
+                      <p className="font-body text-body-sm truncate">
+                        {lowStockMedicines.length > 0
+                          ? lowStockMedicines.map((m) => m.name.split(' ').slice(0, 2).join(' ')).join(', ')
+                          : 'All tracked SKUs above reorder threshold'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="material-symbols-outlined shrink-0" aria-hidden="true">
+                    chevron_right
+                  </span>
+                </button>
+              </div>
+            </section>
+
+            {/* Advanced Interactive Multi-Type Chart */}
+            <DashboardAnalyticsChart
+              salesInvoices={workspace.salesInvoices}
+              purchaseEntries={workspace.purchaseEntries}
+              monthlyChart={workspace.monthlyChart}
+              activeFy={activeFy}
+            />
+          </div>
+
+          {/* Recent Transactions with Swipe-to-Action Card Reveal */}
+          <section className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+                  {t('Recent Transactions', 'हाल के लेनदेन')} ({selectedPeriodMeta.shortLabel})
+                </h2>
+                <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Swipe left on any sales invoice for Print, Delivery Challan &amp; Share
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('billing-docs')}
+                className="text-label-md text-light-secondary dark:text-dark-secondary hover:underline"
+              >
+                All Documents
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
+              {filteredSales.slice(0, 5).map((inv) => (
+                <SwipeActionRow
+                  key={inv.id}
+                  onPrimaryClick={() => navigate('invoice-print-preview', { invoiceId: inv.id })}
+                  onPrint={() => navigate('invoice-print-preview', { invoiceId: inv.id })}
+                  onChallan={() => {
+                    createChallanFromInvoice(inv, {
+                      date: inv.date,
+                      vehicleNo: 'Local Dispatch',
+                      receiverName: inv.customerName,
+                    });
+                  }}
+                  onShare={() => navigate('invoice-print-preview', { invoiceId: inv.id })}
+                >
+                  <div className="w-full p-3.5 pr-1 flex items-center justify-between gap-3 text-left">
+                    <div className="min-w-0">
+                      <p className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                        {inv.customerName}
+                      </p>
+                      <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {inv.invoiceNo} · {inv.date} · {inv.paymentMode}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="font-body text-title-md text-light-primary dark:text-dark-primary tabular-nums">
+                        {formatINR(inv.grandTotal)}
+                      </p>
+                      <span className="text-label-sm text-success dark:text-dark-secondary">Sales</span>
+                    </div>
+                  </div>
+                </SwipeActionRow>
+              ))}
+              {filteredPurchases.slice(0, 3).map((pur) => (
+                <button
+                  key={pur.id}
+                  type="button"
+                  onClick={() => navigate('purchase-entry')}
+                  className="w-full p-3.5 flex items-center justify-between gap-3 text-left hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors"
+                >
+                  <div className="min-w-0">
+                    <p className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate">
+                      {pur.supplierName}
+                    </p>
+                    <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {pur.purchaseNo} · {pur.date} · {pur.supplierInvNo}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="font-body text-title-md text-light-on-surface dark:text-dark-on-surface tabular-nums">
+                      {formatINR(pur.netTotal)}
+                    </p>
+                    <span className="text-label-sm text-light-secondary dark:text-dark-secondary">Purchase</span>
+                  </div>
+                </button>
+              ))}
+              {filteredSales.length === 0 && filteredPurchases.length === 0 && (
+                <div className="p-6 text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  No sales or purchase entries recorded in <strong>{periodRange.displayLabel}</strong>. Try switching the period filter above.
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+      </div>
+      </PullToRefresh>
+
+      {/* Backdrop Blur Overlay when FAB Speed-Dial is Open */}
+      <AnimatePresence>
+        {fabOpen && (
+          <motion.div
+            key="fab-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setFabOpen(false)}
+            className="no-print fixed inset-0 z-30 bg-black/25 backdrop-blur-[2px]"
+            aria-hidden="true"
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Floating Quick-Entry (+) Speed-Dial FAB with Staggered Spring Fan-Out */}
+      <div className="no-print fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40 flex flex-col items-end gap-2">
+        <AnimatePresence>
+          {fabOpen && (
+            <motion.div
+              key="fab-speed-dial"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="flex flex-col items-end gap-2"
+            >
+              {[
+                { label: '+ Sales Entry', icon: 'receipt_long', primary: true, action: () => navigate('sales-invoice') },
+                { label: '+ Purchase Entry', icon: 'add_shopping_cart', action: () => navigate('purchase-entry') },
+                { label: '+ Customer Entry', icon: 'person_add', action: () => navigate('customer-master', { openAddModal: true }) },
+                { label: '+ Supplier Entry', icon: 'add_business', action: () => navigate('supplier-master', { openAddModal: true }) },
+                { label: '+ Credit / Debit Note', icon: 'assignment_return', action: () => navigate('billing-docs', { docHubTab: 'credit' }) },
+                { label: '+ Add Product / Medicine', icon: 'inventory_2', action: () => navigate('add-medicine', { medicineId: undefined }) },
+                { label: '+ Letter Pad / Docs', icon: 'description', action: () => navigate('billing-docs', { docHubTab: 'letterpad' }) },
+              ].map((item, idx, arr) => (
+                <motion.button
+                  key={item.label}
+                  type="button"
+                  initial={{ opacity: 0, y: 18, scale: 0.86 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 12, scale: 0.88 }}
+                  transition={{
+                    type: 'spring',
+                    stiffness: 420,
+                    damping: 26,
+                    delay: (arr.length - 1 - idx) * 0.03,
+                  }}
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    setFabOpen(false);
+                    item.action();
+                  }}
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full shadow-lg text-label-md font-body whitespace-nowrap ${
+                    item.primary
+                      ? 'bg-light-primary text-light-on-primary'
+                      : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary border border-light-outline-variant dark:border-dark-outline-variant'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    {item.icon}
+                  </span>
+                  <span>{item.label}</span>
+                </motion.button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <div className="relative">
+          {!fabOpen && (
+            <span
+              className="pointer-events-none absolute inset-0 rounded-full bg-light-secondary animate-fab-pulse"
+              aria-hidden="true"
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('medium');
+              setFabOpen((o) => !o);
+            }}
+            aria-label="Quick Entry Menu"
+            aria-expanded={fabOpen}
+            className="relative z-10 w-14 h-14 rounded-full bg-light-secondary text-light-on-secondary shadow-xl flex items-center justify-center hover:opacity-95"
+          >
+            <span
+              className={`material-symbols-outlined text-headline-lg transition-transform duration-200 ${
+                fabOpen ? 'rotate-45' : ''
+              }`}
+              aria-hidden="true"
+            >
+              add
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Notifications Modal */}
@@ -764,7 +771,7 @@ export const DashboardView: React.FC = () => {
       <Modal
         open={settingsOpen}
         title="Settings & App Appearance"
-        subtitle="14 UI Styles · 3 Accent Colors · Financial Year · Language"
+        subtitle={`14 UI Styles · ${UI_ACCENT_OPTIONS.length} High-Contrast Colors · Financial Year · Language`}
         fullScreenMobile
         maxWidthClass="max-w-2xl"
         onClose={() => setSettingsOpen(false)}
@@ -779,34 +786,37 @@ export const DashboardView: React.FC = () => {
         }
       >
         <div className="flex flex-col gap-5">
-          {/* 3 Curated Accent Colors */}
+          {/* 7 Distinct High-Contrast Accent Colors */}
           <div className="p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-[15px] font-bold text-light-on-surface dark:text-dark-on-surface">
-                  Brand Accent Color
+                  Brand Accent Color ({UI_ACCENT_OPTIONS.length} Colors)
                 </p>
                 <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Pairs cleanly with any of the 14 App UI interface styles below
+                  Pick any high-contrast color — pairs cleanly with all 14 App UI interface styles
                 </p>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
               {UI_ACCENT_OPTIONS.map((opt) => {
                 const active = uiAccentId === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setUiAccentId(opt.id)}
-                    className={`min-h-[52px] px-3 py-2.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold transition-all ${
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      setUiAccentId(opt.id);
+                    }}
+                    className={`min-h-[52px] px-3 py-2.5 rounded-xl border flex items-center gap-2.5 text-[13px] font-bold transition-all ${
                       active
                         ? 'border-2 border-light-primary dark:border-dark-primary bg-light-surface-container-lowest dark:bg-dark-surface-container-low shadow-sm'
-                        : 'border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest/60 dark:bg-dark-surface-container-low/60'
+                        : 'border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest/70 dark:bg-dark-surface-container-low/70'
                     }`}
                   >
                     <span
-                      className="w-4 h-4 rounded-full shrink-0 ring-2 ring-white dark:ring-slate-800 shadow-sm"
+                      className="w-5 h-5 rounded-full shrink-0 ring-2 ring-white dark:ring-slate-800 shadow-sm"
                       style={{ backgroundColor: opt.swatch }}
                     />
                     <span className="truncate">{opt.name}</span>

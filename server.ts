@@ -86,7 +86,7 @@ async function startServer() {
           ? 'This is a product or medicine strip/box photo. Extract brand/item name, generic salt or specs, manufacturer, pack size, batch number, expiry MM/YYYY, MRP, purchase rate if shown, and barcode/HSN if visible.'
           : scanMode === 'Barcode'
             ? 'This is a barcode/label photo. Extract barcode value, product/medicine name, batch number, expiry, pack, and MRP if visible.'
-            : 'This is a supplier purchase invoice or bill (pharmaceutical, general supplies, or auto parts). Extract supplier name, supplier invoice number, invoice date (DD/MM/YYYY), and EVERY line item with item/medicine name, manufacturer/brand, pack size, batch number, expiry (MM/YYYY), quantity, free quantity, MRP, purchase rate, discount %, GST %, HSN code, and rack/shelf location if printed.';
+            : 'This is a supplier purchase invoice, receipt, OR a cropped/partial table of items (pharmaceutical, general supplies, grocery, hardware, or auto parts). IMPORTANT: Even if the photo is tightly cropped to ONLY an item table without a supplier name, invoice header, batch, expiry, or HSN columns, extract EVERY visible item row flexibly with whatever columns exist (item/medicine name, qty, rate, MRP, discount, GST, or line total/amount).';
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -99,21 +99,21 @@ async function startServer() {
               },
             },
             {
-              text: `${modeHint} Return structured JSON strictly matching the schema. Use empty strings or 0 when a field is not visible or not legible. If the image is blank, blurry, or contains no readable bill/product items, return an empty lineItems array.`,
+              text: `${modeHint} Return structured JSON strictly matching the schema. Use empty strings or 0 when a field is not visible or cropped out. Never reject a cropped partial table just because header fields or pharma fields are missing.`,
             },
           ],
         },
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
-            'You are an accurate Indian GST invoice & purchase bill OCR extraction engine for pharmaceutical, general supply, and auto-parts distributors. Extract exact numbers and text visible in the document. Never invent or hallucinate line items that are not in the image.',
+            'You are an accurate Indian GST invoice, purchase bill, and partial-table OCR extraction engine for pharmaceutical, general supply, and retail/wholesale businesses. Extract exact numbers and text visible in the image, including cropped/partial item tables that only show item name, qty, rate, MRP, or amount. Never invent or hallucinate items not in the image.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              supplierName: { type: Type.STRING, description: 'Supplier, distributor, or manufacturer name' },
-              supplierInvoiceNo: { type: Type.STRING, description: 'Supplier invoice number or bill ref' },
-              invoiceDate: { type: Type.STRING, description: 'Date in DD/MM/YYYY format' },
+              supplierName: { type: Type.STRING, description: 'Supplier, distributor, or manufacturer name (empty if cropped out)' },
+              supplierInvoiceNo: { type: Type.STRING, description: 'Supplier invoice number or bill ref (empty if cropped out)' },
+              invoiceDate: { type: Type.STRING, description: 'Date in DD/MM/YYYY format (empty if not visible)' },
               confidence: { type: Type.NUMBER, description: 'Estimated OCR confidence percentage from 0 to 100' },
               lineItems: {
                 type: Type.ARRAY,
@@ -121,14 +121,15 @@ async function startServer() {
                   type: Type.OBJECT,
                   properties: {
                     medicineName: { type: Type.STRING, description: 'Medicine or product item name' },
-                    manufacturer: { type: Type.STRING, description: 'Manufacturer or brand name' },
+                    manufacturer: { type: Type.STRING, description: 'Manufacturer or brand name if visible' },
                     pack: { type: Type.STRING, description: 'Pack size such as 1x10, 1x15, 100ml, 1 Pc' },
                     batchNo: { type: Type.STRING, description: 'Batch or lot number if shown' },
                     expiry: { type: Type.STRING, description: 'Expiry in MM/YYYY format if shown' },
-                    qty: { type: Type.NUMBER, description: 'Billed quantity' },
+                    qty: { type: Type.NUMBER, description: 'Billed quantity (default 1 if not shown)' },
                     freeQty: { type: Type.NUMBER, description: 'Free / scheme quantity if shown, else 0' },
-                    mrp: { type: Type.NUMBER, description: 'MRP per pack/unit' },
-                    purchaseRate: { type: Type.NUMBER, description: 'Purchase rate / PTR per pack/unit' },
+                    mrp: { type: Type.NUMBER, description: 'MRP per pack/unit if shown, else 0' },
+                    purchaseRate: { type: Type.NUMBER, description: 'Unit purchase rate / PTR / price if shown, else 0' },
+                    lineTotal: { type: Type.NUMBER, description: 'Row total/amount if shown, else 0' },
                     discountPercent: { type: Type.NUMBER, description: 'Trade or item discount percentage if shown, else 0' },
                     gstPercent: { type: Type.NUMBER, description: 'Total GST % (CGST+SGST or IGST), e.g., 5, 12, 18, 28' },
                     hsnCode: { type: Type.STRING, description: 'HSN/SAC code if shown' },
@@ -173,16 +174,22 @@ async function startServer() {
       const lineItems = rawItems
         .map((item: unknown) => {
           const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+          const qty = toNum(rec.qty ?? rec.quantity) || 1;
+          const lineTotal = toNum(rec.lineTotal ?? rec.amount ?? rec.total);
+          let purchaseRate = toNum(rec.purchaseRate ?? rec.rate ?? rec.ptr ?? rec.price);
+          if (purchaseRate === 0 && lineTotal > 0 && qty > 0) {
+            purchaseRate = Number((lineTotal / qty).toFixed(2));
+          }
           return {
-            medicineName: toStr(rec.medicineName ?? rec.itemName ?? rec.productName ?? rec.name),
+            medicineName: toStr(rec.medicineName ?? rec.itemName ?? rec.productName ?? rec.name ?? rec.description),
             manufacturer: toStr(rec.manufacturer ?? rec.brand ?? rec.mfg),
             pack: toStr(rec.pack ?? rec.packing ?? rec.unit),
             batchNo: toStr(rec.batchNo ?? rec.batch),
             expiry: toStr(rec.expiry ?? rec.expDate ?? rec.exp),
-            qty: toNum(rec.qty ?? rec.quantity) || 1,
+            qty,
             freeQty: toNum(rec.freeQty ?? rec.free),
             mrp: toNum(rec.mrp),
-            purchaseRate: toNum(rec.purchaseRate ?? rec.rate ?? rec.ptr),
+            purchaseRate,
             discountPercent: toNum(rec.discountPercent ?? rec.discount ?? rec.discPercent),
             gstPercent: toNum(rec.gstPercent ?? rec.gst ?? rec.taxPercent),
             hsnCode: toStr(rec.hsnCode ?? rec.hsn),

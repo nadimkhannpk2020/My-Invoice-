@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LayoutShell } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
 import { useApp } from '../context/AppContext';
@@ -10,9 +10,16 @@ const LABEL_CLS =
   'text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant';
 
 export const SupplierMasterView: React.FC = () => {
-  const { workspace, isPharmacy, navigate, addSupplier, t } = useApp();
+  const { workspace, isPharmacy, navigate, pendingQuickAddScreen, clearPendingQuickAdd, addSupplier, t } = useApp();
   const [search, setSearch] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
+
+  useEffect(() => {
+    if (pendingQuickAddScreen === 'supplier-master') {
+      setShowAddModal(true);
+      clearPendingQuickAdd();
+    }
+  }, [pendingQuickAddScreen]);
 
   const [form, setForm] = useState({
     name: '',

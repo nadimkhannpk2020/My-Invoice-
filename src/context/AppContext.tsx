@@ -33,12 +33,15 @@ import {
 } from '../utils/dateFyUtils';
 import { getUiStyleById, UiAccentId } from '../data/uiThemes';
 import { InvoiceAccentId } from '../data/invoiceTemplates';
+import { triggerHaptic } from '../utils/haptics';
 
 const STORAGE_KEY = 'my_invoice_erp_state_v1';
 
 interface AppContextValue {
   screen: ScreenId;
-  navigate: (screen: ScreenId, opts?: { customerId?: string; supplierId?: string; invoiceId?: string; medicineId?: string | null; docHubTab?: DocHubTab; stockFilter?: StockFilter }) => void;
+  navigate: (screen: ScreenId, opts?: { customerId?: string; supplierId?: string; invoiceId?: string; medicineId?: string | null; docHubTab?: DocHubTab; stockFilter?: StockFilter; openAddModal?: boolean }) => void;
+  pendingQuickAddScreen: ScreenId | null;
+  clearPendingQuickAdd: () => void;
   firms: FirmProfile[];
   activeFirmId: string;
   activeFirm: FirmProfile;
@@ -242,7 +245,8 @@ function normalizeAndMigrateState(parsed: PersistedState): PersistedState {
       const hasPack = purCols.some((c) => c.id === 'pack');
       const hasRack = purCols.some((c) => c.id === 'rackLocation');
       const hasSchedule = purCols.some((c) => c.id === 'drugSchedule');
-      if (!hasPack || !hasRack || !hasSchedule) {
+      const hasOldMrp = purCols.some((c) => c.id === 'oldMrp');
+      if (!hasPack || !hasRack || !hasSchedule || !hasOldMrp) {
         const updatedPurCols = purCols.map((c) =>
           c.id === 'batchExpiry' ? { ...c, mandatory: false } : c
         );
@@ -262,6 +266,20 @@ function normalizeAndMigrateState(parsed: PersistedState): PersistedState {
             subtitle: 'Optional · Storage Bin',
             visible: true,
           });
+        }
+        if (!hasOldMrp) {
+          const mrpIdx = updatedPurCols.findIndex((c) => c.id === 'mrp');
+          const oldMrpCol: ColumnConfig = {
+            id: 'oldMrp',
+            label: 'Old MRP (₹)',
+            subtitle: 'Optional · Previous Printed MRP',
+            visible: true,
+          };
+          if (mrpIdx >= 0) {
+            updatedPurCols.splice(mrpIdx, 0, oldMrpCol);
+          } else {
+            updatedPurCols.push(oldMrpCol);
+          }
         }
         if (!hasSchedule) {
           updatedPurCols.push({
@@ -349,6 +367,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [docHubTab, setDocHubTab] = useState<DocHubTab>('invoice');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [scannedDraft, setScannedDraft] = useState<ScannedPurchaseDraft | null>(null);
+  const [pendingQuickAddScreen, setPendingQuickAddScreen] = useState<ScreenId | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [saveSuccessBanner, setSaveSuccessBanner] = useState<{
     id: number;
@@ -410,16 +429,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const triggerSaveSuccess = (title: string, subtitle?: string) => {
     const id = Date.now();
     setSaveSuccessBanner({ id, title, subtitle });
-    try {
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate(32);
-      }
-    } catch {
-      // ignore unsupported vibrate
-    }
+    triggerHaptic('success');
     window.setTimeout(() => {
       setSaveSuccessBanner((curr) => (curr?.id === id ? null : curr));
-    }, 1500);
+    }, 2200);
   };
 
   const activeFirm = useMemo(
@@ -495,6 +508,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
+  const clearPendingQuickAdd = () => setPendingQuickAddScreen(null);
+
   const navigate: AppContextValue['navigate'] = (nextScreen, opts) => {
     if (opts?.customerId) setSelectedCustomerId(opts.customerId);
     if (opts?.supplierId) setSelectedSupplierId(opts.supplierId);
@@ -506,6 +521,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     if (opts?.docHubTab) setDocHubTab(opts.docHubTab);
     if (opts?.stockFilter) setStockFilter(opts.stockFilter);
+    setPendingQuickAddScreen(opts?.openAddModal ? nextScreen : null);
     setScreen(nextScreen);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -529,15 +545,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : firm.slotNumber === 4 || firm.slotNumber === 8
           ? 'autoparts'
           : 'general');
+    const cleanedCustomFields = (firm.customFields || [])
+      .map((cf) => ({
+        id: cf.id || `cf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        label: cf.label.trim(),
+        value: cf.value.trim(),
+      }))
+      .filter((cf) => cf.label || cf.value);
     const normalizedFirm: FirmProfile = {
       ...firm,
       firmType: resolvedType,
       drugLicence: resolvedType === 'pharmacy' ? firm.drugLicence : '',
+      jurisdiction: firm.jurisdiction?.trim() || '',
       bankName: firm.bankName?.trim() || '',
       bankAccount: firm.bankAccount?.trim() || '',
       bankIfsc: firm.bankIfsc?.trim().toUpperCase() || '',
       bankBranch: firm.bankBranch?.trim() || '',
       printBankDetails: typeof firm.printBankDetails === 'boolean' ? firm.printBankDetails : true,
+      customFields: cleanedCustomFields,
     };
     setFirms((prev) => {
       const exists = prev.some((f) => f.id === normalizedFirm.id);
@@ -558,7 +583,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Saved profile for ${normalizedFirm.name}`);
-    triggerSaveSuccess('Business Profile Saved', normalizedFirm.name);
+    triggerSaveSuccess('Business Profile Saved!', normalizedFirm.name);
   };
 
   const toggleDarkMode = () => setDarkMode((d) => !d);
@@ -659,7 +684,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     setSelectedInvoiceId(newInv.id);
     showToast(`Saved ${newInv.invoiceNo} · Stock & Ledger updated`);
-    triggerSaveSuccess('Invoice Saved Successfully', `${newInv.invoiceNo} · ${newInv.customerName}`);
+    triggerSaveSuccess('Invoice Saved Successfully!', `${newInv.invoiceNo} · Stock & Ledger Updated`);
     return newInv;
   };
 
@@ -687,6 +712,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const existingMed = updatedMedicines[medIdx];
           resolvedMed = {
             ...existingMed,
+            oldMrp: item.oldMrp !== undefined && item.oldMrp > 0 ? item.oldMrp : existingMed.oldMrp,
             mrp: item.mrp || existingMed.mrp,
             purRate: item.purRate || existingMed.purRate,
             hsn: item.hsn || existingMed.hsn,
@@ -722,7 +748,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   : 'Pharmaceuticals',
             hsn: item.hsn || (isPharmacy ? '30049099' : ''),
             gstPercent: item.gstPercent ?? 12,
-            oldMrp: item.mrp || 0,
+            oldMrp: item.oldMrp && item.oldMrp > 0 ? item.oldMrp : item.mrp || 0,
             mrp: item.mrp || Math.round(item.purRate * 1.35 * 100) / 100,
             purRate: item.purRate,
             saleRate: Math.round(item.purRate * 1.15 * 100) / 100,
@@ -846,7 +872,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Posted ${newPur.purchaseNo} to ${itemLabel} Master, Stock & Supplier Ledger`);
-    triggerSaveSuccess('Purchase Saved Successfully', `${newPur.purchaseNo} · Stock Updated`);
+    triggerSaveSuccess('Purchase Entry Saved!', `${newPur.purchaseNo} · Batch Stock Added`);
     return newPur;
   };
 
@@ -879,7 +905,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     setEditingMedicineId(null);
     showToast(`Saved ${saved.name} to ${itemLabel} Master`);
-    triggerSaveSuccess(`${itemLabel} Saved`, saved.name);
+    triggerSaveSuccess(
+      existingId ? `${itemLabel} Updated!` : `${itemLabel} Added!`,
+      saved.name
+    );
     return saved;
   };
 
@@ -1031,6 +1060,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Recorded ₹${amount.toLocaleString('en-IN')} payment receipt`);
+    triggerSaveSuccess('Payment Received!', `₹${amount.toLocaleString('en-IN')} · ${mode}`);
   };
 
   const recordSupplierPayment = (supplierId: string, amount: number, mode: string, refNo?: string) => {
@@ -1060,6 +1090,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Recorded ₹${amount.toLocaleString('en-IN')} supplier payout`);
+    triggerSaveSuccess('Supplier Payout Recorded!', `₹${amount.toLocaleString('en-IN')} · ${mode}`);
   };
 
   const saveColumnProfile = (target: ColumnTarget, columns: ColumnConfig[]) => {
@@ -1209,6 +1240,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDocHubTab('challan');
     setScreen('billing-docs');
     showToast(`Generated ${created.challanNo} from ${invoice.invoiceNo}`);
+    triggerSaveSuccess('Delivery Challan Created!', `${created.challanNo} from ${invoice.invoiceNo}`);
     return created;
   };
 
@@ -1443,6 +1475,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         screen,
         navigate,
+        pendingQuickAddScreen,
+        clearPendingQuickAdd,
         firms,
         activeFirmId: activeFirm.id,
         activeFirm,

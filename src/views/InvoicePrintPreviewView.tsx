@@ -19,6 +19,7 @@ import {
   generateQuotationPDFBlob,
   shareFileNatively,
 } from '../utils/pdfShareUtils';
+import { triggerHaptic } from '../utils/haptics';
 
 const TEMPLATE_CATEGORIES: Array<'All' | InvoiceTemplateSpec['category']> = [
   'All',
@@ -187,6 +188,13 @@ export const InvoicePrintPreviewView: React.FC = () => {
   const firmHasBank = hasAnyBankDetails(activeFirm);
   const canShowBank = shouldPrintBankDetails(activeFirm, showBank);
   const bankParts = formatBankDetailsParts(activeFirm);
+  const filledFirmCustomFields = useMemo(
+    () =>
+      (activeFirm.customFields || []).filter(
+        (cf) => Boolean(cf.label?.trim()) && Boolean(cf.value?.trim())
+      ),
+    [activeFirm.customFields]
+  );
 
   const activeTemplate = useMemo(() => getInvoiceTemplateById(printThemeId), [printThemeId]);
   const activeAccent = useMemo(() => getInvoiceAccentById(printColorId), [printColorId]);
@@ -285,6 +293,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
           showLogo: canShowLogo,
           accentRgb: activeAccent.rgb,
           tableStyle: activeTemplate.tableStyle,
+          headerLayout: activeTemplate.headerLayout,
+          frameStyle: activeTemplate.frameStyle,
         }),
         title: `Tax Invoice ${invoice.invoiceNo}`,
       };
@@ -433,6 +443,10 @@ export const InvoicePrintPreviewView: React.FC = () => {
         />
       ) : null;
 
+    const customFieldsLine = filledFirmCustomFields
+      .map((cf) => `${cf.label.trim()}: ${cf.value.trim()}`)
+      .join(' · ');
+
     if (activeTemplate.headerLayout === 'banner-solid') {
       return (
         <div
@@ -450,6 +464,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 GSTIN: {activeFirm.gstin || 'URP'}
                 {isPharmacy && showDrugLicence && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
               </p>
+              {customFieldsLine && (
+                <p className="font-mono text-[9.5px] text-white/90 mt-0.5">{customFieldsLine}</p>
+              )}
               {(activeFirm.phone || activeFirm.email) && (
                 <p className="text-[10px] text-white/80">
                   {[activeFirm.phone, activeFirm.email].filter(Boolean).join(' · ')}
@@ -494,6 +511,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
             {isPharmacy && showDrugLicence && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
             {activeFirm.phone ? ` · ${activeFirm.phone}` : ''}
           </p>
+          {customFieldsLine && (
+            <p className="font-mono text-[9.5px] text-slate-700">{customFieldsLine}</p>
+          )}
           <div className="w-full flex items-center justify-between text-[10px] pt-1.5 mt-1 border-t border-slate-200 font-mono">
             <span>
               <strong>Ref:</strong> {docNoText}
@@ -526,6 +546,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 GSTIN: {activeFirm.gstin || 'URP'}
                 {isPharmacy && showDrugLicence && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
               </p>
+              {customFieldsLine && (
+                <p className="font-mono text-[9.5px] text-slate-700 mt-0.5">{customFieldsLine}</p>
+              )}
             </div>
           </div>
           <div className="col-span-4 flex flex-col justify-between" style={{ backgroundColor: activeAccent.softBg }}>
@@ -566,6 +589,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
                   GSTIN: {activeFirm.gstin || 'URP'}
                   {isPharmacy && showDrugLicence && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
                 </p>
+                {customFieldsLine && (
+                  <p className="font-mono text-[9.5px] text-slate-700 mt-0.5">{customFieldsLine}</p>
+                )}
               </div>
             </div>
             <div className="text-right font-mono text-[10px] shrink-0">
@@ -589,6 +615,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
             GST: {activeFirm.gstin || 'URP'}
             {isPharmacy && showDrugLicence && activeFirm.drugLicence ? ` | DL: ${activeFirm.drugLicence}` : ''}
           </p>
+          {customFieldsLine && (
+            <p className="font-mono text-[9px] text-slate-700">{customFieldsLine}</p>
+          )}
           <div className="w-full border-t border-dashed border-slate-400 mt-1 pt-1 flex justify-between text-[10px] font-bold">
             <span>{docTitleText}</span>
             <span>{docNoText} · {docDateText}</span>
@@ -614,6 +643,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 GSTIN: {activeFirm.gstin || 'URP'}
                 {isPharmacy && showDrugLicence && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
               </p>
+              {customFieldsLine && (
+                <p className="font-mono text-[9.5px] text-slate-700 mt-0.5">{customFieldsLine}</p>
+              )}
             </div>
           </div>
           <div className="text-right shrink-0">
@@ -655,6 +687,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
               GSTIN: {activeFirm.gstin || 'URP'}
               {isPharmacy && showDrugLicence && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
             </p>
+            {customFieldsLine && (
+              <p className="font-mono text-[9.5px] text-slate-700 mt-0.5">{customFieldsLine}</p>
+            )}
             {(activeFirm.phone || activeFirm.email) && (
               <p className="text-[10px] text-slate-500">
                 {[activeFirm.phone, activeFirm.email].filter(Boolean).join(' · ')}
@@ -689,23 +724,23 @@ export const InvoicePrintPreviewView: React.FC = () => {
             <button
               type="button"
               onClick={openChallanFromPreview}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-2 rounded-xl bg-[#0F766E] text-white text-[13px] font-bold shadow-sm hover:opacity-95 border border-white/25"
             >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
                 local_shipping
               </span>
-              <span className="hidden sm:inline">Generate Challan</span>
+              <span>Challan</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => navigate('column-manager')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm hover:opacity-95"
+            className="inline-flex items-center justify-center gap-1 min-h-[42px] px-2.5 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-[12.5px] font-semibold hover:opacity-95"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
               view_column
             </span>
-            <span>Cols</span>
+            <span className="hidden sm:inline">Cols</span>
           </button>
         </div>
       }
@@ -854,20 +889,23 @@ export const InvoicePrintPreviewView: React.FC = () => {
           </button>
         </div>
 
-        {/* 3 Curated Classic Color Options */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+        {/* 7 High-Contrast Print Accent Colors */}
+        <div className="flex flex-col gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
           <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            Print Accent Color (3 Classic Options):
+            Print Accent Color ({INVOICE_ACCENT_PALETTES.length} High-Contrast Colors):
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {INVOICE_ACCENT_PALETTES.map((pal) => {
               const selected = pal.id === activeAccent.id;
               return (
                 <button
                   key={pal.id}
                   type="button"
-                  onClick={() => setPrintColorId(pal.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold border transition-all ${
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    setPrintColorId(pal.id);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-semibold border transition-all ${
                     selected
                       ? 'border-light-primary bg-light-primary/10 text-light-primary dark:border-dark-primary dark:text-dark-primary shadow-sm'
                       : 'border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant'
@@ -886,13 +924,16 @@ export const InvoicePrintPreviewView: React.FC = () => {
 
         {/* Visual Mini-Layout Thumbnail Strip */}
         <div className="flex gap-2.5 overflow-x-auto pb-1">
-          {INVOICE_TEMPLATES.slice(0, 10).map((tpl) => {
+          {INVOICE_TEMPLATES.slice(0, 12).map((tpl) => {
             const selected = tpl.id === activeTemplate.id;
             return (
               <button
                 key={tpl.id}
                 type="button"
-                onClick={() => setPrintThemeId(tpl.id)}
+                onClick={() => {
+                  triggerHaptic('tap');
+                  setPrintThemeId(tpl.id);
+                }}
                 className={`shrink-0 w-32 p-2 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container text-left transition-all ${
                   selected
                     ? 'border-2 border-light-primary dark:border-dark-primary shadow-sm'
@@ -934,7 +975,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
       {/* Live Printable Invoice / Document Paper Preview */}
       <div className="flex justify-center">
         <article
-          className={`print-only-sheet w-full text-slate-900 flex flex-col gap-2.5 transition-all overflow-hidden ${fontClass} ${frameClass} ${
+          key={`${activeTemplate.id}-${activeAccent.id}-${docType}`}
+          className={`print-only-sheet animate-paper-zoom relative w-full text-slate-900 flex flex-col gap-2.5 transition-all overflow-hidden ${fontClass} ${frameClass} ${
             paperSize === 'A5'
               ? 'max-w-[360px] md:max-w-[540px] p-3'
               : orientation === 'landscape'
@@ -947,6 +989,15 @@ export const InvoicePrintPreviewView: React.FC = () => {
               activeTemplate.frameStyle === 'borderless-clean' ? '#CBD5E1' : activeAccent.border,
           }}
         >
+          {/* On-screen PDF Ready / Verified Stamp Badge (auto-hidden when printing) */}
+          <div
+            aria-hidden="true"
+            className="no-print animate-stamp-pop pointer-events-none absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border-2 border-emerald-600/80 bg-emerald-50/95 text-emerald-800 shadow-sm"
+          >
+            <span className="material-symbols-outlined text-[15px] text-emerald-600">verified</span>
+            <span className="text-[10px] font-extrabold tracking-wider uppercase">PDF Ready</span>
+          </div>
+
           {/* Distinct Structural Header */}
           {renderFirmHeader()}
 
@@ -1223,9 +1274,15 @@ export const InvoicePrintPreviewView: React.FC = () => {
             </p>
           )}
 
-          {/* Footer Totals & Signatory */}
+          {/* Footer Totals & Signatory (Structurally Adapted per Template Layout) */}
           <div
-            className="pt-2.5 border-t flex items-end justify-between gap-2 text-[10px]"
+            className={`pt-2.5 flex items-end justify-between gap-2 text-[10px] ${
+              activeTemplate.headerLayout === 'thermal-compact'
+                ? 'border-t border-dashed border-slate-500'
+                : activeTemplate.headerLayout === 'boxed-grid' || activeTemplate.frameStyle === 'double-frame'
+                  ? 'border p-2'
+                  : 'border-t'
+            }`}
             style={{ borderColor: activeAccent.border }}
           >
             <div>
@@ -1234,7 +1291,9 @@ export const InvoicePrintPreviewView: React.FC = () => {
                   {bankParts.join(' · ')}
                 </p>
               )}
-              <p className="text-slate-600">{activeFirm.jurisdiction}</p>
+              {Boolean(activeFirm.jurisdiction?.trim()) && (
+                <p className="text-slate-600">{activeFirm.jurisdiction.trim()}</p>
+              )}
             </div>
             <div className="text-right">
               {docType === 'invoice' && invoice && (
@@ -1258,11 +1317,27 @@ export const InvoicePrintPreviewView: React.FC = () => {
                       ? `IGST ${formatINR(invoice.igstAmt)}`
                       : `CGST ${formatINR(invoice.cgstAmt)} · SGST ${formatINR(invoice.sgstAmt)}`}
                   </p>
+                  {(invoice.freightCharges || 0) > 0 && (
+                    <p className="text-slate-700 tabular-nums font-medium">
+                      Freight / Transport: {formatINR(invoice.freightCharges || 0)}
+                      {invoice.freightGstEnabled && (invoice.freightGstAmt || 0) > 0
+                        ? ` (+ ${invoice.freightGstPercent || 0}% GST: ${formatINR(invoice.freightGstAmt || 0)})`
+                        : ''}
+                    </p>
+                  )}
                 </>
               )}
               <p
-                className="text-title-md font-bold tabular-nums mt-0.5"
-                style={{ color: activeAccent.primary }}
+                className={`text-title-md font-bold tabular-nums mt-1 ${
+                  activeTemplate.headerLayout === 'banner-solid' || activeTemplate.frameStyle === 'rounded-card'
+                    ? 'inline-block px-2.5 py-0.5 rounded text-white'
+                    : ''
+                }`}
+                style={
+                  activeTemplate.headerLayout === 'banner-solid' || activeTemplate.frameStyle === 'rounded-card'
+                    ? { backgroundColor: activeAccent.primary, color: '#FFFFFF' }
+                    : { color: activeAccent.primary }
+                }
               >
                 Total:{' '}
                 {docType === 'quotation'
@@ -1332,7 +1407,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
       <Modal
         open={showAllThemes}
         title={`${INVOICE_TEMPLATES.length} Distinct Invoice Layouts`}
-        subtitle="Choose a structural layout + any of the 3 classic print colors"
+        subtitle={`Choose from ${INVOICE_TEMPLATES.length} structural layouts + ${INVOICE_ACCENT_PALETTES.length} high-contrast print colors`}
         onClose={() => setShowAllThemes(false)}
         fullScreenMobile
         maxWidthClass="max-w-3xl"
@@ -1346,7 +1421,10 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 <button
                   key={pal.id}
                   type="button"
-                  onClick={() => setPrintColorId(pal.id)}
+                  onClick={() => {
+                    triggerHaptic('tap');
+                    setPrintColorId(pal.id);
+                  }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold border ${
                     selected
                       ? 'border-light-primary bg-light-primary/10 text-light-primary dark:border-dark-primary dark:text-dark-primary'

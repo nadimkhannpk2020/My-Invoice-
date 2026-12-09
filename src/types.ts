@@ -69,6 +69,7 @@ export interface FirmProfile {
   phone?: string;
   email?: string;
   logoDataUrl?: string;
+  customFields?: Array<{ id: string; label: string; value: string }>;
 }
 
 export function isPharmacyFirm(firm?: FirmProfile | null): boolean {
@@ -233,6 +234,10 @@ export interface SalesInvoiceRecord {
   cgstAmt: number;
   sgstAmt: number;
   igstAmt: number;
+  freightCharges?: number;
+  freightGstEnabled?: boolean;
+  freightGstPercent?: number;
+  freightGstAmt?: number;
   roundOff: number;
   grandTotal: number;
   fy?: string;
@@ -251,6 +256,7 @@ export interface PurchaseLineItem {
   expiry: string;
   rackLocation?: string;
   hsn: string;
+  oldMrp?: number;
   mrp: number;
   purRate: number;
   discountPercent?: number;

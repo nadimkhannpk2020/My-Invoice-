@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
 import { ScannedPurchaseDraft } from '../types';
+import { runOfflineBillOcr } from '../utils/offlineBillOcr';
+import { triggerHaptic } from '../utils/haptics';
 
 type ScanMode = 'Purchase Invoice' | 'Medicine Pack' | 'Barcode';
+type ScanEnginePreference = 'auto' | 'offline';
 type DraftLineItem = ScannedPurchaseDraft['lineItems'][number];
 
 const EMPTY_DRAFT: ScannedPurchaseDraft = {
@@ -131,6 +135,11 @@ export const AIScannerView: React.FC = () => {
   const lastPayloadRef = useRef<{ base64: string; mimeType: string; mode: ScanMode } | null>(null);
 
   const [scanMode, setScanMode] = useState<ScanMode>('Purchase Invoice');
+  const [scanEnginePref, setScanEnginePref] = useState<ScanEnginePreference>('auto');
+  const [activeEngineLabel, setActiveEngineLabel] = useState<string>('');
+  const [ocrProgress, setOcrProgress] = useState<{ pct: number; stage: string } | null>(null);
+  const [rawOcrText, setRawOcrText] = useState<string>('');
+  const [showRawOcr, setShowRawOcr] = useState<boolean>(false);
   const [draft, setDraft] = useState<ScannedPurchaseDraft>(structuredClone(EMPTY_DRAFT));
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
   const [isPdfPreview, setIsPdfPreview] = useState<boolean>(false);
@@ -213,33 +222,103 @@ export const AIScannerView: React.FC = () => {
     }
   };
 
+  const runLocalOfflineScan = async (
+    base64: string,
+    mimeType: string,
+    mode: ScanMode,
+    fallbackNote?: string
+  ) => {
+    if (mimeType === 'application/pdf') {
+      setScanError(
+        fallbackNote ||
+          'PDF scanning requires online Gemini AI server connectivity. Take a photo or screenshot of the PDF page to scan offline right inside the APK!'
+      );
+      setHasScanned(false);
+      return;
+    }
+
+    const dataUrl = `data:${mimeType};base64,${base64}`;
+    setOcrProgress({ pct: 5, stage: 'Starting built-in on-device OCR...' });
+    const { draft: ocrDraft, rawText } = await runOfflineBillOcr(dataUrl, mode, (pct, stage) => {
+      setOcrProgress({ pct, stage });
+    });
+    setRawOcrText(rawText);
+
+    if (ocrDraft.lineItems.length === 0 && !ocrDraft.supplierName && !ocrDraft.supplierInvoiceNo) {
+      setDraft({
+        ...structuredClone(EMPTY_DRAFT),
+        lineItems: [createBlankLineItem()],
+      });
+      setHasScanned(false);
+      setActiveEngineLabel('Offline On-Device OCR');
+      setScanError(
+        'Could not detect clear text in this image. Ensure good lighting and straight angle, or edit the blank row below.'
+      );
+      return;
+    }
+
+    setDraft({
+      ...ocrDraft,
+      lineItems: ocrDraft.lineItems.length > 0 ? ocrDraft.lineItems : [createBlankLineItem()],
+    });
+    setHasScanned(true);
+    setActiveEngineLabel('Offline On-Device OCR (Works in APK)');
+    setScanError(null);
+    triggerHaptic('success');
+    showToast(
+      `Extracted ${ocrDraft.lineItems.length} item(s) via On-Device OCR — verify before loading`
+    );
+  };
+
   const runGeminiScan = async (base64: string, mimeType: string, mode: ScanMode) => {
     lastPayloadRef.current = { base64, mimeType, mode };
     setScanning(true);
     setScanError(null);
+    setOcrProgress(null);
+    setRawOcrText('');
+
+    const configuredApiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim()?.replace(/\/+$/, '') || '';
+    const isStandaloneNativeApk = Capacitor.isNativePlatform() && !configuredApiBase;
+    const useOfflineDirectly = scanEnginePref === 'offline' || isStandaloneNativeApk;
+
     try {
-      const resp = await fetch('/api/scan-document', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: base64,
-          mimeType,
-          scanMode: mode,
-        }),
-      });
+      if (useOfflineDirectly) {
+        await runLocalOfflineScan(base64, mimeType, mode);
+        return;
+      }
+
+      setOcrProgress({ pct: 25, stage: 'Analyzing bill with Gemini AI Vision...' });
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 18000);
+
+      let resp: Response;
+      try {
+        resp = await fetch(`${configuredApiBase}/api/scan-document`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            imageBase64: base64,
+            mimeType,
+            scanMode: mode,
+          }),
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
 
       const contentType = resp.headers.get('content-type') || '';
       const data = contentType.includes('application/json')
         ? await resp.json().catch(() => ({ error: 'Invalid JSON returned by AI scanner service.' }))
-        : {
-            error:
-              resp.status === 413
-                ? 'Bill image/PDF is too large. Try taking a closer photo or compressing the PDF.'
-                : `AI Scanner server returned HTTP ${resp.status}. Please check server status and tap Retry.`,
-          };
+        : { error: `AI Scanner server returned HTTP ${resp.status}.` };
 
       if (!resp.ok) {
-        throw new Error(data.error || `Document analysis failed (HTTP ${resp.status}). Please tap Retry.`);
+        // Automatic seamless fallback to On-Device Offline OCR for images!
+        if (mimeType !== 'application/pdf') {
+          await runLocalOfflineScan(base64, mimeType, mode);
+          return;
+        }
+        throw new Error(data.error || `Document analysis failed (HTTP ${resp.status}).`);
       }
 
       const extractedItems: DraftLineItem[] = Array.isArray(data.lineItems)
@@ -265,10 +344,14 @@ export const AIScannerView: React.FC = () => {
       const invoiceDate = String(data.invoiceDate || '05/12/2026').trim();
 
       if (extractedItems.length === 0 && !supplierName && !supplierInvoiceNo) {
+        if (mimeType !== 'application/pdf') {
+          await runLocalOfflineScan(base64, mimeType, mode);
+          return;
+        }
         setDraft(structuredClone(EMPTY_DRAFT));
         setHasScanned(false);
         setScanError(
-          'No readable line items were detected in this image. Please capture a clearer, well-lit bill photo or tap + Add Row manually.'
+          'No readable line items were detected in this PDF. Please try a clearer photo or tap + Add Row manually.'
         );
         return;
       }
@@ -281,27 +364,43 @@ export const AIScannerView: React.FC = () => {
         lineItems: extractedItems.length > 0 ? extractedItems : [createBlankLineItem()],
       });
       setHasScanned(true);
+      setActiveEngineLabel('Gemini AI Vision');
+      triggerHaptic('success');
       showToast(
         extractedItems.length > 0
           ? `Extracted ${extractedItems.length} line item(s) — review before loading`
           : 'Extracted bill header — add line items below before loading'
       );
     } catch (err: unknown) {
+      // Seamless automatic fallback to Built-In On-Device OCR on network/backend errors!
+      if (mimeType !== 'application/pdf') {
+        try {
+          await runLocalOfflineScan(base64, mimeType, mode);
+          return;
+        } catch (ocrErr: unknown) {
+          const ocrMsg = ocrErr instanceof Error ? ocrErr.message : 'Offline OCR failed.';
+          setScanError(`On-device OCR could not read this photo (${ocrMsg}). Tap + Add Row or Retry Scan.`);
+          setHasScanned(false);
+          return;
+        }
+      }
       const rawMsg = err instanceof Error ? err.message : '';
       const msg =
-        rawMsg.toLowerCase().includes('failed to fetch') || rawMsg.toLowerCase().includes('networkerror')
-          ? 'Cannot reach the AI Scanner backend (/api/scan-document). Check internet / server connection and tap Retry Scan.'
-          : rawMsg || 'Unable to analyze this bill image. Please check lighting and tap Retry Scan.';
+        rawMsg.toLowerCase().includes('failed to fetch') || rawMsg.toLowerCase().includes('abort')
+          ? 'Online AI server unreachable for PDF. Take a screenshot/photo of the bill to scan offline on-device.'
+          : rawMsg || 'Unable to analyze this bill. Please check lighting and tap Retry Scan.';
       setScanError(msg);
       setHasScanned(false);
     } finally {
       setScanning(false);
+      setOcrProgress(null);
     }
   };
 
   const handleRetryScan = () => {
     const last = lastPayloadRef.current;
     if (!last || scanning) return;
+    triggerHaptic('tap');
     runGeminiScan(last.base64, last.mimeType, last.mode);
   };
 
@@ -507,45 +606,105 @@ export const AIScannerView: React.FC = () => {
         className="hidden"
       />
 
-      {/* Scan Mode Selector */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {(
-          [
-            { id: 'Purchase Invoice', label: 'Supplier Bill / Invoice' },
-            { id: 'Medicine Pack', label: isPharmacy ? 'Medicine Pack / Strip' : 'Product Box / Label' },
-            { id: 'Barcode', label: 'Barcode / Tag' },
-          ] as Array<{ id: ScanMode; label: string }>
-        ).map((mode) => {
-          const active = scanMode === mode.id;
-          return (
+      {/* Scan Mode & Engine Selector */}
+      <div className="flex flex-col gap-2">
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {(
+            [
+              { id: 'Purchase Invoice', label: 'Supplier Bill / Partial Table' },
+              { id: 'Medicine Pack', label: isPharmacy ? 'Medicine Pack / Strip' : 'Product Box / Label' },
+              { id: 'Barcode', label: 'Barcode / Tag' },
+            ] as Array<{ id: ScanMode; label: string }>
+          ).map((mode) => {
+            const active = scanMode === mode.id;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                disabled={scanning}
+                onClick={() => {
+                  triggerHaptic('tap');
+                  setScanMode(mode.id);
+                }}
+                className={`px-3 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${
+                  active
+                    ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-semibold'
+                    : 'bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                }`}
+              >
+                {mode.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Dual-Engine Switcher (Works Online & 100% Offline in Android APK) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+          <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span className="material-symbols-outlined text-[16px] text-light-secondary" aria-hidden="true">
+              memory
+            </span>
+            <span>OCR Engine:</span>
+          </div>
+          <div className="inline-flex p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant/60">
             <button
-              key={mode.id}
               type="button"
               disabled={scanning}
-              onClick={() => setScanMode(mode.id)}
-              className={`px-3 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${
-                active
+              onClick={() => {
+                triggerHaptic('tap');
+                setScanEnginePref('auto');
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                scanEnginePref === 'auto'
                   ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
-                  : 'bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
               }`}
             >
-              {mode.label}
+              Auto (AI + APK Offline)
             </button>
-          );
-        })}
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => {
+                triggerHaptic('tap');
+                setScanEnginePref('offline');
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                scanEnginePref === 'offline'
+                  ? 'bg-light-secondary text-light-on-secondary'
+                  : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+              }`}
+            >
+              Offline On-Device OCR
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Camera Viewfinder / Image Preview Frame */}
       <section className="relative p-4 rounded-xl bg-light-inverse-surface text-light-inverse-on-surface flex flex-col items-center justify-center gap-3 min-h-[220px] border-2 border-light-secondary overflow-hidden">
         {scanning && (
-          <div className="absolute inset-0 z-10 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 p-4 text-center">
+          <div className="absolute inset-0 z-10 bg-black/80 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 p-4 text-center">
             <span className="w-9 h-9 rounded-full border-3 border-light-secondary border-t-transparent animate-spin" />
             <p className="font-body text-title-sm text-white font-semibold">
-              Reading Supplier Bill with AI Vision...
+              {ocrProgress?.stage || 'Reading Bill Document...'}
             </p>
+            {ocrProgress && (
+              <div className="w-56 h-2 rounded-full bg-white/20 overflow-hidden">
+                <div
+                  className="h-full bg-light-secondary transition-all duration-200"
+                  style={{ width: `${Math.max(8, Math.min(100, ocrProgress.pct))}%` }}
+                />
+              </div>
+            )}
             <p className="text-body-sm text-white/75">
-              Extracting items, batch, expiry, qty, rate, discount &amp; GST
+              Supports full GST bills &amp; cropped partial tables (online AI + offline APK OCR)
             </p>
+            {/* Glowing Laser Scan-Line Sweeping Vertically */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-4 h-1 rounded-full bg-gradient-to-r from-transparent via-emerald-300 to-transparent shadow-[0_0_18px_4px_rgba(52,211,153,0.85)] animate-scanner-laser"
+            />
           </div>
         )}
 
@@ -559,7 +718,9 @@ export const AIScannerView: React.FC = () => {
                 muted
                 className="w-full h-full object-cover"
               />
-              <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-light-secondary/80 rounded-md" />
+              <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-light-secondary/80 rounded-md overflow-hidden">
+                <div className="absolute inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_12px_2px_rgba(52,211,153,0.8)] animate-scanner-laser" />
+              </div>
               <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] font-mono">
                 LIVE · {scanMode}
               </span>
@@ -628,12 +789,21 @@ export const AIScannerView: React.FC = () => {
                 ? 'Image Ready — Re-scan or Capture Another Bill'
                 : `Scan a ${scanMode} with Camera or Gallery`}
             </p>
-            {hasScanned && (draft.supplierName || draft.supplierInvoiceNo) && (
-              <p className="text-body-sm text-light-outline-variant text-center">
-                {[draft.supplierName, draft.supplierInvoiceNo ? `Inv ${draft.supplierInvoiceNo}` : '']
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
+            {hasScanned && (draft.supplierName || draft.supplierInvoiceNo || activeEngineLabel) && (
+              <div className="flex flex-col items-center gap-1">
+                {(draft.supplierName || draft.supplierInvoiceNo) && (
+                  <p className="text-body-sm text-light-outline-variant text-center">
+                    {[draft.supplierName, draft.supplierInvoiceNo ? `Inv ${draft.supplierInvoiceNo}` : '']
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+                {activeEngineLabel && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-emerald-300 text-[11px] font-semibold">
+                    Engine: {activeEngineLabel}
+                  </span>
+                )}
+              </div>
             )}
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
@@ -706,14 +876,32 @@ export const AIScannerView: React.FC = () => {
         </div>
       )}
 
-      {/* Verification Notice */}
-      <div className="p-3 rounded-xl bg-warning-container text-on-warning-container flex items-center gap-2.5">
-        <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
-          verified_user
-        </span>
-        <p className="text-body-sm">
-          Review &amp; edit extracted bill details below before loading into Purchase Entry. AI never saves unverified data.
-        </p>
+      {/* Verification Notice + Optional Raw OCR Inspector */}
+      <div className="p-3 rounded-xl bg-warning-container text-on-warning-container flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
+              verified_user
+            </span>
+            <p className="text-body-sm">
+              Review &amp; edit extracted bill details below before loading into Purchase Entry.
+            </p>
+          </div>
+          {rawOcrText && (
+            <button
+              type="button"
+              onClick={() => setShowRawOcr((v) => !v)}
+              className="px-2.5 py-1 rounded-lg bg-black/10 text-[11px] font-bold shrink-0"
+            >
+              {showRawOcr ? 'Hide Raw OCR' : 'View Raw OCR'}
+            </button>
+          )}
+        </div>
+        {showRawOcr && rawOcrText && (
+          <pre className="p-2.5 rounded-lg bg-black/10 text-[11px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto">
+            {rawOcrText}
+          </pre>
+        )}
       </div>
 
       {/* Editable Extracted Data — Spacious Mobile-First Layout */}

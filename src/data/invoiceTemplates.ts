@@ -1,4 +1,14 @@
-export type InvoiceAccentId = 'navy' | 'emerald' | 'slate';
+export type InvoiceAccentId =
+  | 'navy'
+  | 'navy-blue'
+  | 'parrot-green'
+  | 'dark-green'
+  | 'emerald'
+  | 'crimson'
+  | 'maroon'
+  | 'purple'
+  | 'amber'
+  | 'slate';
 
 export interface InvoiceAccentPalette {
   id: InvoiceAccentId;
@@ -11,12 +21,36 @@ export interface InvoiceAccentPalette {
 
 export const INVOICE_ACCENT_PALETTES: InvoiceAccentPalette[] = [
   {
-    id: 'navy',
+    id: 'navy-blue',
     name: 'Navy Blue',
-    primary: '#001539',
-    softBg: '#EEF3FA',
-    border: '#102A56',
-    rgb: [0, 21, 57],
+    primary: '#1E3A8A',
+    softBg: '#EEF2FF',
+    border: '#172554',
+    rgb: [30, 58, 138],
+  },
+  {
+    id: 'parrot-green',
+    name: 'Parrot Green',
+    primary: '#16A34A',
+    softBg: '#F0FDF4',
+    border: '#15803D',
+    rgb: [22, 163, 74],
+  },
+  {
+    id: 'dark-green',
+    name: 'Deep Dark Green',
+    primary: '#14532D',
+    softBg: '#ECFDF5',
+    border: '#052E16',
+    rgb: [20, 83, 45],
+  },
+  {
+    id: 'navy',
+    name: 'Royal Blue',
+    primary: '#1D4ED8',
+    softBg: '#EFF6FF',
+    border: '#1E40AF',
+    rgb: [29, 78, 216],
   },
   {
     id: 'emerald',
@@ -27,11 +61,43 @@ export const INVOICE_ACCENT_PALETTES: InvoiceAccentPalette[] = [
     rgb: [4, 120, 87],
   },
   {
+    id: 'crimson',
+    name: 'Crimson Red',
+    primary: '#DC2626',
+    softBg: '#FEF2F2',
+    border: '#B91C1C',
+    rgb: [220, 38, 38],
+  },
+  {
+    id: 'maroon',
+    name: 'Deep Maroon',
+    primary: '#7F1D1D',
+    softBg: '#FFF1F2',
+    border: '#691717',
+    rgb: [127, 29, 29],
+  },
+  {
+    id: 'purple',
+    name: 'Royal Purple',
+    primary: '#6D28D9',
+    softBg: '#F5F3FF',
+    border: '#5B21B6',
+    rgb: [109, 40, 217],
+  },
+  {
+    id: 'amber',
+    name: 'Warm Amber',
+    primary: '#B45309',
+    softBg: '#FFFBEB',
+    border: '#92400E',
+    rgb: [180, 83, 9],
+  },
+  {
     id: 'slate',
-    name: 'Classic Slate',
+    name: 'Slate Black',
     primary: '#1E293B',
     softBg: '#F1F5F9',
-    border: '#334155',
+    border: '#0F172A',
     rgb: [30, 41, 59],
   },
 ];

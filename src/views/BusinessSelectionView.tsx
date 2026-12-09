@@ -101,9 +101,10 @@ export const BusinessSelectionView: React.FC = () => {
       bankBranch: '',
       printBankDetails: true,
       address: '',
-      jurisdiction: 'Subject to Local Jurisdiction',
+      jurisdiction: '',
       phone: '',
       email: '',
+      customFields: [],
     });
   };
 
@@ -586,15 +587,18 @@ export const BusinessSelectionView: React.FC = () => {
               </label>
               <label className="flex flex-col gap-1.5">
                 <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Jurisdiction
+                  Jurisdiction <span className="opacity-70 font-normal">(Optional)</span>
                 </span>
                 <input
                   type="text"
                   value={editingFirm.jurisdiction}
                   onChange={(e) => setEditingFirm({ ...editingFirm, jurisdiction: e.target.value })}
-                  placeholder="Subject to Mumbai Jurisdiction"
+                  placeholder="Leave blank to hide on invoices"
                   className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 />
+                <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Printed on invoices only if filled; completely omitted when left blank.
+                </span>
               </label>
             </div>
 
@@ -713,6 +717,136 @@ export const BusinessSelectionView: React.FC = () => {
                   className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 />
               </label>
+            </div>
+
+            {/* Custom Profile Fields (+ Add Custom Field) */}
+            <div className="p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[14px] font-bold text-light-primary dark:text-dark-primary">
+                    Custom Business Fields <span className="font-normal opacity-75">(Optional)</span>
+                  </span>
+                  <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                    Add FSSAI No., MSME / Udyam No., Food License, CIN, or any extra detail — prints automatically on invoices when filled.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingFirm({
+                      ...editingFirm,
+                      customFields: [
+                        ...(editingFirm.customFields || []),
+                        { id: `cf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, label: '', value: '' },
+                      ],
+                    })
+                  }
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-[13px] font-bold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    add_circle
+                  </span>
+                  <span>+ Add Custom Field</span>
+                </button>
+              </div>
+
+              {/* Quick Preset Chips */}
+              <div className="flex flex-wrap gap-1.5">
+                {['FSSAI No.', 'MSME / Udyam No.', 'Food License', 'Trade License', 'CIN No.'].map((presetLabel) => (
+                  <button
+                    key={presetLabel}
+                    type="button"
+                    onClick={() => {
+                      const exists = (editingFirm.customFields || []).some(
+                        (cf) => cf.label.toLowerCase() === presetLabel.toLowerCase()
+                      );
+                      if (exists) return;
+                      setEditingFirm({
+                        ...editingFirm,
+                        customFields: [
+                          ...(editingFirm.customFields || []),
+                          { id: `cf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, label: presetLabel, value: '' },
+                        ],
+                      });
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[12px] font-semibold text-light-primary dark:text-dark-primary hover:border-light-primary"
+                  >
+                    + {presetLabel}
+                  </button>
+                ))}
+              </div>
+
+              {(editingFirm.customFields || []).length > 0 && (
+                <div className="flex flex-col gap-3">
+                  {(editingFirm.customFields || []).map((cf, cfIdx) => (
+                    <div
+                      key={cf.id}
+                      className="p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-bold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          Custom Field #{cfIdx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingFirm({
+                              ...editingFirm,
+                              customFields: (editingFirm.customFields || []).filter((item) => item.id !== cf.id),
+                            })
+                          }
+                          className="inline-flex items-center gap-1 text-[12px] font-semibold text-light-error dark:text-dark-error px-2 py-1 rounded-lg hover:bg-light-error-container/30"
+                        >
+                          <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                            delete
+                          </span>
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Field Label
+                          </span>
+                          <input
+                            type="text"
+                            value={cf.label}
+                            onChange={(e) =>
+                              setEditingFirm({
+                                ...editingFirm,
+                                customFields: (editingFirm.customFields || []).map((item) =>
+                                  item.id === cf.id ? { ...item, label: e.target.value } : item
+                                ),
+                              })
+                            }
+                            placeholder="e.g. FSSAI No."
+                            className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14px] font-semibold focus:outline-none focus:ring-2 focus:ring-light-primary/35"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Field Value
+                          </span>
+                          <input
+                            type="text"
+                            value={cf.value}
+                            onChange={(e) =>
+                              setEditingFirm({
+                                ...editingFirm,
+                                customFields: (editingFirm.customFields || []).map((item) =>
+                                  item.id === cf.id ? { ...item, value: e.target.value } : item
+                                ),
+                              })
+                            }
+                            placeholder="e.g. 11524006000192"
+                            className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </form>
         )}

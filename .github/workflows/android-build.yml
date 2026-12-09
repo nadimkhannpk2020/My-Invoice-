@@ -31,6 +31,7 @@ jobs:
         run: |
           if [ ! -d android ]; then
             npx cap add android
+            npx @capacitor/assets generate --android --iconBackgroundColor "#092D79" --iconBackgroundColorDark "#092D79" || true
           fi
           npx cap sync android
 

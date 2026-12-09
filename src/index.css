@@ -130,13 +130,26 @@
 .text-mono-sm { font-size: 11px; line-height: 14px; letter-spacing: 0px; font-weight: 500; }
 
 /* ==========================================================================
-   App UI Accent Palettes (3 Curated Options: Royal Navy, Emerald, Slate)
+   App UI Accent Palettes (7 Distinct High-Contrast Colors)
    ========================================================================== */
+:root[data-ui-accent="navy"] {
+  --color-light-primary: #1D4ED8;
+  --color-light-primary-container: #1E40AF;
+  --color-light-on-primary-container: #DBEAFE;
+  --color-light-secondary: #0284C7;
+  --color-light-secondary-container: #E0F2FE;
+  --color-light-on-secondary-container: #0C4A6E;
+  --color-dark-primary: #93C5FD;
+  --color-dark-on-primary: #172554;
+  --color-dark-primary-container: #1E3A8A;
+  --color-dark-secondary: #7DD3FC;
+}
+
 :root[data-ui-accent="emerald"] {
-  --color-light-primary: #065F46;
-  --color-light-primary-container: #047857;
+  --color-light-primary: #047857;
+  --color-light-primary-container: #065F46;
   --color-light-on-primary-container: #D1FAE5;
-  --color-light-secondary: #0F766E;
+  --color-light-secondary: #0D9488;
   --color-light-secondary-container: #CCFBF1;
   --color-light-on-secondary-container: #064E3B;
   --color-dark-primary: #6EE7B7;
@@ -145,9 +158,61 @@
   --color-dark-secondary: #5EEAD4;
 }
 
+:root[data-ui-accent="crimson"] {
+  --color-light-primary: #DC2626;
+  --color-light-primary-container: #B91C1C;
+  --color-light-on-primary-container: #FEE2E2;
+  --color-light-secondary: #E11D48;
+  --color-light-secondary-container: #FFE4E6;
+  --color-light-on-secondary-container: #881337;
+  --color-dark-primary: #FCA5A5;
+  --color-dark-on-primary: #450A0A;
+  --color-dark-primary-container: #991B1B;
+  --color-dark-secondary: #FDA4AF;
+}
+
+:root[data-ui-accent="maroon"] {
+  --color-light-primary: #7F1D1D;
+  --color-light-primary-container: #691717;
+  --color-light-on-primary-container: #FCE7F3;
+  --color-light-secondary: #9F1239;
+  --color-light-secondary-container: #FFE4E6;
+  --color-light-on-secondary-container: #4C0519;
+  --color-dark-primary: #FDA4AF;
+  --color-dark-on-primary: #4C0519;
+  --color-dark-primary-container: #7F1D1D;
+  --color-dark-secondary: #F9A8D4;
+}
+
+:root[data-ui-accent="purple"] {
+  --color-light-primary: #6D28D9;
+  --color-light-primary-container: #5B21B6;
+  --color-light-on-primary-container: #EDE9FE;
+  --color-light-secondary: #7C3AED;
+  --color-light-secondary-container: #F3E8FF;
+  --color-light-on-secondary-container: #4C1D95;
+  --color-dark-primary: #C4B5FD;
+  --color-dark-on-primary: #2E1065;
+  --color-dark-primary-container: #5B21B6;
+  --color-dark-secondary: #DDD6FE;
+}
+
+:root[data-ui-accent="amber"] {
+  --color-light-primary: #B45309;
+  --color-light-primary-container: #92400E;
+  --color-light-on-primary-container: #FEF3C7;
+  --color-light-secondary: #D97706;
+  --color-light-secondary-container: #FEF9C3;
+  --color-light-on-secondary-container: #713F12;
+  --color-dark-primary: #FCD34D;
+  --color-dark-on-primary: #451A03;
+  --color-dark-primary-container: #92400E;
+  --color-dark-secondary: #FDE68A;
+}
+
 :root[data-ui-accent="slate"] {
   --color-light-primary: #1E293B;
-  --color-light-primary-container: #334155;
+  --color-light-primary-container: #0F172A;
   --color-light-on-primary-container: #E2E8F0;
   --color-light-secondary: #475569;
   --color-light-secondary-container: #E2E8F0;
@@ -156,6 +221,21 @@
   --color-dark-on-primary: #0F172A;
   --color-dark-primary-container: #334155;
   --color-dark-secondary: #94A3B8;
+}
+
+/* Tactile button press micro-animation */
+button:not(:disabled) {
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 /* ==========================================================================
@@ -293,6 +373,160 @@
   --color-dark-surface-container: #1A2540;
   --color-dark-surface-container-high: #223052;
   --color-dark-outline-variant: #2B3B60;
+}
+
+/* ==========================================================================
+   Lightweight 60fps UI Micro-Animation Suite
+   ========================================================================== */
+@keyframes pageEnter {
+  0% { opacity: 0; transform: translateY(8px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes cardEnter {
+  0% { opacity: 0; transform: translateY(10px) scale(0.985); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes fabPulseRing {
+  0% { transform: scale(1); opacity: 0.55; }
+  70% { transform: scale(1.34); opacity: 0; }
+  100% { transform: scale(1.34); opacity: 0; }
+}
+
+@keyframes micSoundWave {
+  0% { transform: scale(1); opacity: 0.72; }
+  100% { transform: scale(1.82); opacity: 0; }
+}
+
+@keyframes scannerLaserSweep {
+  0% { top: 4%; opacity: 0.9; }
+  50% { top: 92%; opacity: 1; }
+  100% { top: 4%; opacity: 0.9; }
+}
+
+@keyframes firmSwitchGlow {
+  0% { transform: translateX(-8px); opacity: 0.55; box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.75); }
+  45% { transform: translateX(0); opacity: 1; box-shadow: 0 0 0 7px rgba(52, 211, 153, 0.28); }
+  100% { transform: translateX(0); opacity: 1; box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+}
+
+@keyframes paperZoomIn {
+  0% { opacity: 0; transform: scale(0.965) translateY(8px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes stampPop {
+  0% { opacity: 0; transform: scale(1.75) rotate(-14deg); }
+  65% { opacity: 1; transform: scale(0.94) rotate(-5deg); }
+  100% { opacity: 1; transform: scale(1) rotate(-6deg); }
+}
+
+@keyframes skeletonShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@keyframes alertGentlePulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.28); }
+  50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); }
+}
+
+@keyframes alertAmberPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.30); }
+  50% { box-shadow: 0 0 0 6px rgba(217, 119, 6, 0); }
+}
+
+.animate-page-enter {
+  animation: pageEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-card-enter {
+  animation: cardEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-fab-pulse {
+  animation: fabPulseRing 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-mic-ring {
+  animation: micSoundWave 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-mic-ring-delay {
+  animation: micSoundWave 1.35s cubic-bezier(0.16, 1, 0.3, 1) 0.45s infinite;
+}
+
+.animate-scanner-laser {
+  animation: scannerLaserSweep 1.85s ease-in-out infinite;
+}
+
+.animate-firm-glow {
+  animation: firmSwitchGlow 750ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-paper-zoom {
+  animation: paperZoomIn 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-stamp-pop {
+  animation: stampPop 420ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+
+.animate-shimmer {
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.14) 25%, rgba(148, 163, 184, 0.30) 50%, rgba(148, 163, 184, 0.14) 75%);
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.25s linear infinite;
+}
+
+.animate-alert-pulse {
+  animation: alertGentlePulse 2.3s ease-in-out infinite;
+}
+
+.animate-alert-amber-pulse {
+  animation: alertAmberPulse 2.3s ease-in-out infinite;
+}
+
+/* Smooth CSS Grid Accordion Expand / Collapse */
+.accordion-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease;
+}
+
+.accordion-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.accordion-inner {
+  overflow: hidden;
+}
+
+/* Subtle tap ripple accent for buttons */
+button:not(:disabled) {
+  position: relative;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-enter,
+  .animate-card-enter,
+  .animate-fab-pulse,
+  .animate-mic-ring,
+  .animate-mic-ring-delay,
+  .animate-scanner-laser,
+  .animate-firm-glow,
+  .animate-paper-zoom,
+  .animate-stamp-pop,
+  .animate-shimmer,
+  .animate-alert-pulse,
+  .animate-alert-amber-pulse {
+    animation: none !important;
+  }
+  .accordion-grid {
+    transition: none !important;
+  }
 }
 
 /* Print Stylesheet */

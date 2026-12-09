@@ -1,4 +1,11 @@
-export type UiAccentId = 'navy' | 'emerald' | 'slate';
+export type UiAccentId =
+  | 'navy'
+  | 'emerald'
+  | 'crimson'
+  | 'maroon'
+  | 'purple'
+  | 'amber'
+  | 'slate';
 
 export interface UiAccentOption {
   id: UiAccentId;
@@ -14,29 +21,69 @@ export interface UiAccentOption {
 export const UI_ACCENT_OPTIONS: UiAccentOption[] = [
   {
     id: 'navy',
-    name: 'Royal Navy',
-    primary: '#001539',
-    primaryContainer: '#102A56',
-    secondary: '#006A69',
-    secondaryContainer: '#E0F4F3',
-    darkPrimary: '#B0C6FC',
-    swatch: '#001539',
+    name: 'Royal Blue',
+    primary: '#1D4ED8',
+    primaryContainer: '#1E40AF',
+    secondary: '#0284C7',
+    secondaryContainer: '#DBEAFE',
+    darkPrimary: '#93C5FD',
+    swatch: '#1D4ED8',
   },
   {
     id: 'emerald',
-    name: 'Emerald Teal',
-    primary: '#065F46',
-    primaryContainer: '#047857',
-    secondary: '#0F766E',
-    secondaryContainer: '#CCFBF1',
+    name: 'Emerald Green',
+    primary: '#047857',
+    primaryContainer: '#065F46',
+    secondary: '#0D9488',
+    secondaryContainer: '#D1FAE5',
     darkPrimary: '#6EE7B7',
     swatch: '#047857',
   },
   {
+    id: 'crimson',
+    name: 'Crimson Red',
+    primary: '#DC2626',
+    primaryContainer: '#B91C1C',
+    secondary: '#E11D48',
+    secondaryContainer: '#FEE2E2',
+    darkPrimary: '#FCA5A5',
+    swatch: '#DC2626',
+  },
+  {
+    id: 'maroon',
+    name: 'Deep Maroon',
+    primary: '#7F1D1D',
+    primaryContainer: '#691717',
+    secondary: '#9F1239',
+    secondaryContainer: '#FCE7F3',
+    darkPrimary: '#FDA4AF',
+    swatch: '#7F1D1D',
+  },
+  {
+    id: 'purple',
+    name: 'Royal Purple',
+    primary: '#6D28D9',
+    primaryContainer: '#5B21B6',
+    secondary: '#7C3AED',
+    secondaryContainer: '#EDE9FE',
+    darkPrimary: '#C4B5FD',
+    swatch: '#6D28D9',
+  },
+  {
+    id: 'amber',
+    name: 'Warm Amber',
+    primary: '#B45309',
+    primaryContainer: '#92400E',
+    secondary: '#D97706',
+    secondaryContainer: '#FEF3C7',
+    darkPrimary: '#FCD34D',
+    swatch: '#B45309',
+  },
+  {
     id: 'slate',
-    name: 'Classic Slate',
+    name: 'Slate Black',
     primary: '#1E293B',
-    primaryContainer: '#334155',
+    primaryContainer: '#0F172A',
     secondary: '#475569',
     secondaryContainer: '#E2E8F0',
     darkPrimary: '#CBD5E1',

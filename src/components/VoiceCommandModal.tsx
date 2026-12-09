@@ -238,20 +238,34 @@ export const VoiceCommandModal: React.FC<VoiceCommandModalProps> = ({
       {/* Top Compact Row: Pulsing Mic + Mode Toggle + Lang + Close */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={handleToggleMic}
-            title={listening ? 'Pause Microphone' : 'Resume Microphone'}
-            className={`w-10 h-10 rounded-full inline-flex items-center justify-center shrink-0 transition-all shadow-sm ${
-              listening
-                ? 'bg-light-error text-white ring-4 ring-light-error/25 animate-pulse'
-                : 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
-            }`}
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              {listening ? 'mic' : 'mic_off'}
-            </span>
-          </button>
+          <div className="relative shrink-0">
+            {listening && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full bg-light-error/45 animate-mic-ring"
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full bg-light-error/30 animate-mic-ring-delay"
+                />
+              </>
+            )}
+            <button
+              type="button"
+              onClick={handleToggleMic}
+              title={listening ? 'Pause Microphone' : 'Resume Microphone'}
+              className={`relative z-10 w-10 h-10 rounded-full inline-flex items-center justify-center shrink-0 transition-all shadow-sm ${
+                listening
+                  ? 'bg-light-error text-white ring-2 ring-light-error/35'
+                  : 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+              }`}
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                {listening ? 'mic' : 'mic_off'}
+              </span>
+            </button>
+          </div>
 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">

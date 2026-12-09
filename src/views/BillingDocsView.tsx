@@ -727,17 +727,17 @@ export const BillingDocsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={openGenChallanModal}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary text-label-sm shrink-0"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0F766E] text-white text-[13px] font-bold shadow-sm hover:opacity-95 shrink-0"
                   >
-                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                    <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
                       local_shipping
                     </span>
-                    <span>Generate Challan</span>
+                    <span>Delivery Challan</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => navigate('sales-invoice', { invoiceId: activeInvoice.id })}
-                    className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm shrink-0"
+                    className="min-h-[42px] px-3.5 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-[13px] font-bold shrink-0"
                   >
                     New / Edit Bill
                   </button>
