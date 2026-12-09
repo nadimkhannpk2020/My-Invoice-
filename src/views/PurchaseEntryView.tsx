@@ -9,8 +9,8 @@ import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parsePurchaseVoiceItems } from '../utils/voiceCommandUtils';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
-const DRUG_SCHEDULE_OPTIONS: Array<{ value: DrugSchedule | ''; label: string }> = [
-  { value: '', label: 'None' },
+const DRUG_SCHEDULE_OPTIONS: Array<{ value: DrugSchedule; label: string }> = [
+  { value: 'None', label: 'None (Do Not Print)' },
   { value: 'OTC', label: 'OTC' },
   { value: 'H', label: 'Sch H' },
   { value: 'H1', label: 'Sch H1' },
@@ -51,6 +51,7 @@ export const PurchaseEntryView: React.FC = () => {
     itemNameLabel,
     activeFy,
     availableFys,
+    addCustomFy,
     workspace,
     navigate,
     selectedSupplierId,
@@ -80,6 +81,8 @@ export const PurchaseEntryView: React.FC = () => {
   const [barcodeModalOpen, setBarcodeModalOpen] = useState<boolean>(false);
   const [barcodeInput, setBarcodeInput] = useState<string>('');
   const [voiceModalOpen, setVoiceModalOpen] = useState<boolean>(false);
+  const [customFyModalOpen, setCustomFyModalOpen] = useState<boolean>(false);
+  const [customFyInput, setCustomFyInput] = useState<string>('');
   const [orderNo, setOrderNo] = useState<string>('');
   const [orderDate, setOrderDate] = useState<string>('');
   const [remarks, setRemarks] = useState<string>('');
@@ -155,7 +158,7 @@ export const PurchaseEntryView: React.FC = () => {
             qty: li.qty || 1,
             freeQty: li.freeQty || 0,
             gstPercent: li.gstPercent ?? matchedMed?.gstPercent ?? (isPharmacy ? 12 : 18),
-            schedule: isPharmacy ? matchedMed?.schedule || '' : '',
+            schedule: isPharmacy ? matchedMed?.schedule || 'None' : 'None',
             rackLocation: li.rackLocation || matchedMed?.rackLocation || '',
           };
         })
@@ -230,7 +233,7 @@ export const PurchaseEntryView: React.FC = () => {
           qty: 50,
           freeQty: 0,
           gstPercent: med.gstPercent,
-          schedule: isPharmacy ? med.schedule : '',
+          schedule: isPharmacy ? med.schedule || 'None' : 'None',
           rackLocation: med.rackLocation || '',
           customValues: {},
         }
@@ -250,7 +253,7 @@ export const PurchaseEntryView: React.FC = () => {
           qty: 1,
           freeQty: 0,
           gstPercent: isPharmacy ? 5 : 18,
-          schedule: '',
+          schedule: 'None',
           rackLocation: '',
           customValues: {},
         };
@@ -562,7 +565,14 @@ export const PurchaseEntryView: React.FC = () => {
             <span className={LABEL_CLS}>Financial Year</span>
             <select
               value={entryFy}
-              onChange={(e) => setEntryFy(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value === '__ADD_CUSTOM_FY__') {
+                  setCustomFyInput('');
+                  setCustomFyModalOpen(true);
+                  return;
+                }
+                setEntryFy(e.target.value);
+              }}
               className={INPUT_CLS}
             >
               {availableFys.map((fy) => (
@@ -570,6 +580,7 @@ export const PurchaseEntryView: React.FC = () => {
                   {fy}
                 </option>
               ))}
+              <option value="__ADD_CUSTOM_FY__">+ Add Custom Financial Year...</option>
             </select>
           </label>
         </div>
@@ -703,7 +714,9 @@ export const PurchaseEntryView: React.FC = () => {
             if (isColVisible('pack') && it.pack) metaTags.push(`Pack: ${it.pack}`);
             if (isColVisible('rackLocation') && it.rackLocation) metaTags.push(`Rack: ${it.rackLocation}`);
             if (isColVisible('hsn') && it.hsn) metaTags.push(`HSN: ${it.hsn}`);
-            if (isColVisible('drugSchedule') && it.schedule) metaTags.push(`Sch ${it.schedule}`);
+            if (isColVisible('drugSchedule') && it.schedule && it.schedule !== 'None') {
+              metaTags.push(`Sch ${it.schedule}`);
+            }
             if (isColVisible('serialNo') && it.serialNo) metaTags.push(`S/N: ${it.serialNo}`);
             customPurchaseCols.forEach((cc) => {
               const val = it.customValues?.[cc.id]?.trim();
@@ -1132,8 +1145,8 @@ export const PurchaseEntryView: React.FC = () => {
                     <span className={LABEL_CLS}>Drug Schedule (Opt)</span>
                     <select
                       aria-label="Drug Schedule"
-                      value={draftItem.schedule || ''}
-                      onChange={(e) => updateDraft({ schedule: e.target.value as DrugSchedule | '' })}
+                      value={draftItem.schedule || 'None'}
+                      onChange={(e) => updateDraft({ schedule: e.target.value as DrugSchedule })}
                       className={INPUT_CLS}
                     >
                       {DRUG_SCHEDULE_OPTIONS.map((opt) => (
@@ -1263,13 +1276,57 @@ export const PurchaseEntryView: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Continuous Multi-Item Voice Command Modal */}
+      {/* Add Custom Financial Year Modal */}
+      <Modal
+        open={customFyModalOpen}
+        title="Add Custom Financial Year"
+        subtitle="Example: 2028-29, 2029-30, or FY 2030-31"
+        onClose={() => setCustomFyModalOpen(false)}
+        stickyFooter={
+          <button
+            type="submit"
+            form="purchase-custom-fy-form"
+            className="w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold"
+          >
+            Add &amp; Select Financial Year
+          </button>
+        }
+      >
+        <form
+          id="purchase-custom-fy-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const created = addCustomFy(customFyInput);
+            if (created) {
+              setEntryFy(created);
+              setCustomFyModalOpen(false);
+              setCustomFyInput('');
+            }
+          }}
+          className="flex flex-col gap-3"
+        >
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>Financial Year *</span>
+            <input
+              required
+              type="text"
+              value={customFyInput}
+              onChange={(e) => setCustomFyInput(e.target.value)}
+              placeholder="e.g. 2028-29"
+              className={INPUT_CLS}
+              autoFocus
+            />
+          </label>
+        </form>
+      </Modal>
+
+      {/* Compact Floating Multi-Item Voice Command Bar */}
       <VoiceCommandModal
         open={voiceModalOpen}
         title="Voice Purchase Entry"
-        subtitle="Speak one or multiple items continuously with batch, expiry, qty, rate & rack."
+        subtitle="Speak items with batch, expiry, qty, rate & rack while viewing the form."
         placeholder='e.g. "Paracetamol 500 batch A12 expiry 08/28 qty 10 rate 45 rack R2"'
-        submitLabel="Parse & Add Items to Purchase"
+        submitLabel="Add to Purchase"
         defaultLang={language === 'hi' ? 'hi-IN' : 'en-IN'}
         examplePhrases={
           isPharmacy
@@ -1282,6 +1339,65 @@ export const PurchaseEntryView: React.FC = () => {
                 'Engine Oil 5W30 qty 20 rate 620 rack A3, next Oil Filter qty 30 rate 140 rack B1',
               ]
         }
+        guidedSteps={[
+          {
+            id: 'supplier',
+            label: 'Supplier / Stockist',
+            hint: 'Speak supplier name',
+            currentValue: supplier?.name,
+            onValue: (spoken) => {
+              const lower = spoken.toLowerCase();
+              const matched = workspace.suppliers.find(
+                (s) =>
+                  s.name.toLowerCase().includes(lower) ||
+                  lower.includes(s.name.toLowerCase().split(' ')[0] || '')
+              );
+              if (matched) {
+                setSupplierId(matched.id);
+                showToast(`Selected supplier: ${matched.name}`);
+              } else {
+                showToast(`No supplier matched "${spoken}"`);
+              }
+            },
+          },
+          {
+            id: 'invNo',
+            label: 'Supplier Invoice No',
+            hint: 'Speak bill number',
+            currentValue: supplierInvNo,
+            onValue: (spoken) => {
+              const cleaned = spoken.replace(/\s+/g, '').toUpperCase();
+              if (cleaned) {
+                setSupplierInvNo(cleaned);
+                showToast(`Supplier Inv No: ${cleaned}`);
+              }
+            },
+          },
+          {
+            id: 'item',
+            label: `Add ${itemLabel} (Name, Qty, Rate)`,
+            hint: isPharmacy ? 'e.g. "Dolo 650 batch B1 qty 50 rate 22 rack R1"' : 'e.g. "Brake Pad qty 15 rate 480"',
+            currentValue: `${items.length} item(s)`,
+            onValue: (spoken) => {
+              const parsedItems = parsePurchaseVoiceItems(spoken, workspace.medicines, isPharmacy).map(
+                (item) => ({ ...item, specialDiscPercent: 0 })
+              );
+              if (parsedItems.length > 0) {
+                setItems((prev) => [...prev, ...parsedItems]);
+                showToast(`Added ${parsedItems.map((x) => `${x.qty}× ${x.medicineName}`).join(', ')}`);
+              } else {
+                showToast('Speak item name, qty & rate to add');
+              }
+            },
+          },
+          {
+            id: 'remarks',
+            label: 'Remarks (Opt)',
+            hint: 'Speak optional note or Skip',
+            currentValue: remarks || 'None',
+            onValue: (spoken) => setRemarks(spoken.trim()),
+          },
+        ]}
         onClose={() => setVoiceModalOpen(false)}
         onApply={handleVoiceApply}
       />

@@ -129,6 +129,172 @@
 .text-mono-md { font-size: 12px; line-height: 16px; letter-spacing: 0px; font-weight: 500; }
 .text-mono-sm { font-size: 11px; line-height: 14px; letter-spacing: 0px; font-weight: 500; }
 
+/* ==========================================================================
+   App UI Accent Palettes (3 Curated Options: Royal Navy, Emerald, Slate)
+   ========================================================================== */
+:root[data-ui-accent="emerald"] {
+  --color-light-primary: #065F46;
+  --color-light-primary-container: #047857;
+  --color-light-on-primary-container: #D1FAE5;
+  --color-light-secondary: #0F766E;
+  --color-light-secondary-container: #CCFBF1;
+  --color-light-on-secondary-container: #064E3B;
+  --color-dark-primary: #6EE7B7;
+  --color-dark-on-primary: #052E16;
+  --color-dark-primary-container: #065F46;
+  --color-dark-secondary: #5EEAD4;
+}
+
+:root[data-ui-accent="slate"] {
+  --color-light-primary: #1E293B;
+  --color-light-primary-container: #334155;
+  --color-light-on-primary-container: #E2E8F0;
+  --color-light-secondary: #475569;
+  --color-light-secondary-container: #E2E8F0;
+  --color-light-on-secondary-container: #1E293B;
+  --color-dark-primary: #CBD5E1;
+  --color-dark-on-primary: #0F172A;
+  --color-dark-primary-container: #334155;
+  --color-dark-secondary: #94A3B8;
+}
+
+/* ==========================================================================
+   14 Distinct Structural App UI Presets
+   ========================================================================== */
+:root[data-ui-style="classic-erp"] {
+  --color-light-background: #F1F5F9;
+  --color-light-surface: #F1F5F9;
+  --color-light-outline-variant: #94A3B8;
+}
+:root[data-ui-style="classic-erp"] main section,
+:root[data-ui-style="classic-erp"] main article {
+  border-radius: 6px !important;
+  box-shadow: none !important;
+}
+
+:root[data-ui-style="minimal-white"] {
+  --color-light-background: #FFFFFF;
+  --color-light-surface: #FFFFFF;
+  --color-light-surface-container-low: #F9FAFB;
+  --color-light-surface-container: #F3F4F6;
+  --color-light-outline-variant: #E5E7EB;
+}
+:root[data-ui-style="minimal-white"] main section,
+:root[data-ui-style="minimal-white"] main article {
+  box-shadow: none !important;
+}
+
+:root[data-ui-style="soft-glass"] {
+  --color-light-background: #EEF2FF;
+  --color-light-surface: #EEF2FF;
+  --color-light-surface-container-low: #E6ECFF;
+  --color-light-outline-variant: #C7D2FE;
+}
+:root[data-ui-style="soft-glass"] main section,
+:root[data-ui-style="soft-glass"] main article {
+  border-radius: 18px !important;
+  box-shadow: 0 6px 20px -8px rgba(15, 23, 42, 0.12);
+}
+
+:root[data-ui-style="warm-ledger"] {
+  --color-light-background: #FAF6EE;
+  --color-light-surface: #FAF6EE;
+  --color-light-surface-container-lowest: #FFFDF8;
+  --color-light-surface-container-low: #F4EFE4;
+  --color-light-surface-container: #ECE5D6;
+  --color-light-outline-variant: #D6CCBA;
+}
+:root[data-ui-style="warm-ledger"] main section,
+:root[data-ui-style="warm-ledger"] main article {
+  border-radius: 8px !important;
+}
+
+:root[data-ui-style="high-contrast"] {
+  --color-light-background: #F8FAFC;
+  --color-light-surface: #F8FAFC;
+  --color-light-outline-variant: #475569;
+  --color-light-on-surface-variant: #1E293B;
+}
+:root[data-ui-style="high-contrast"] main section,
+:root[data-ui-style="high-contrast"] main article {
+  border-width: 1.5px !important;
+  border-radius: 8px !important;
+}
+
+:root[data-ui-style="compact-pro"] {
+  --color-light-background: #F3F4F6;
+  --color-light-surface: #F3F4F6;
+  --color-light-outline-variant: #CBD5E1;
+}
+:root[data-ui-style="compact-pro"] main section,
+:root[data-ui-style="compact-pro"] main article {
+  border-radius: 6px !important;
+}
+
+:root[data-ui-style="material-crisp"] {
+  --color-light-background: #F4F7FB;
+  --color-light-surface: #F4F7FB;
+  --color-light-outline-variant: #D0D7E5;
+}
+:root[data-ui-style="material-crisp"] main section,
+:root[data-ui-style="material-crisp"] main article {
+  border-radius: 16px !important;
+  box-shadow: 0 2px 10px -3px rgba(0, 21, 57, 0.08);
+}
+
+:root[data-ui-style="bordered-business"] {
+  --color-light-background: #EDF1F7;
+  --color-light-surface: #EDF1F7;
+  --color-light-outline-variant: #7C8CA4;
+}
+:root[data-ui-style="bordered-business"] main section,
+:root[data-ui-style="bordered-business"] main article {
+  border-radius: 6px !important;
+  border-width: 1.5px !important;
+}
+
+:root[data-ui-style="neumorphic-soft"] {
+  --color-light-background: #EEF2F7;
+  --color-light-surface: #EEF2F7;
+  --color-light-surface-container-lowest: #F7F9FC;
+  --color-light-outline-variant: #DCE3EE;
+}
+:root[data-ui-style="neumorphic-soft"] main section,
+:root[data-ui-style="neumorphic-soft"] main article {
+  border-radius: 16px !important;
+  box-shadow: 5px 5px 14px rgba(15, 23, 42, 0.07), -4px -4px 12px rgba(255, 255, 255, 0.85);
+}
+
+:root[data-ui-style="mint-clinic"] {
+  --color-light-background: #F1FAF7;
+  --color-light-surface: #F1FAF7;
+  --color-light-surface-container-low: #E5F5F0;
+  --color-light-surface-container: #D9EFE8;
+  --color-light-outline-variant: #B3DDD1;
+}
+
+:root[data-ui-style="tally-classic"] {
+  --color-light-background: #EDF5EE;
+  --color-light-surface: #EDF5EE;
+  --color-light-surface-container-low: #E2EFE4;
+  --color-light-outline-variant: #88B899;
+}
+:root[data-ui-style="tally-classic"] main section,
+:root[data-ui-style="tally-classic"] main article {
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+:root[data-ui-style="midnight-indigo"].dark {
+  --color-dark-background: #0B1120;
+  --color-dark-surface: #0B1120;
+  --color-dark-surface-container-lowest: #080D19;
+  --color-dark-surface-container-low: #131C31;
+  --color-dark-surface-container: #1A2540;
+  --color-dark-surface-container-high: #223052;
+  --color-dark-outline-variant: #2B3B60;
+}
+
 /* Print Stylesheet */
 @media print {
   body {

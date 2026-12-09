@@ -13,8 +13,11 @@ import {
 type ComplianceTab = 'H1' | 'H' | 'X' | 'inspector';
 
 export const DrugComplianceView: React.FC = () => {
-  const { activeFirm, activeFy, availableFys, setActiveFy, workspace, showToast } = useApp();
+  const { activeFirm, activeFy, availableFys, setActiveFy, addCustomFy, workspace, showToast } = useApp();
   const [tab, setTab] = useState<ComplianceTab>('H1');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showManualFy, setShowManualFy] = useState(false);
+  const [manualFyInput, setManualFyInput] = useState('');
 
   const periodLabel = activeFy === 'ALL' ? 'All Financial Years' : activeFy;
 
@@ -24,22 +27,42 @@ export const DrugComplianceView: React.FC = () => {
   );
 
   const records = useMemo(() => {
-    if (tab === 'inspector') {
-      return fyComplianceRecords;
-    }
-    return fyComplianceRecords.filter((r) => r.schedule === tab);
-  }, [fyComplianceRecords, tab]);
+    const base = tab === 'inspector' ? fyComplianceRecords : fyComplianceRecords.filter((r) => r.schedule === tab);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (r) =>
+        r.medicineName.toLowerCase().includes(q) ||
+        r.batchNo.toLowerCase().includes(q) ||
+        r.invoiceNo.toLowerCase().includes(q) ||
+        r.buyerName.toLowerCase().includes(q) ||
+        (r.prescriber || '').toLowerCase().includes(q)
+    );
+  }, [fyComplianceRecords, tab, searchQuery]);
 
   const counts = useMemo(() => {
     const h1 = fyComplianceRecords.filter((r) => r.schedule === 'H1').length;
+    const h = fyComplianceRecords.filter((r) => r.schedule === 'H').length;
     const x = fyComplianceRecords.filter((r) => r.schedule === 'X').length;
     const purLogs = fyComplianceRecords.filter((r) => r.recordType === 'purchase').length;
     return {
       h1,
+      h,
       x,
       purLogs,
     };
   }, [fyComplianceRecords]);
+
+  const handleSaveManualFy = () => {
+    const added = addCustomFy(manualFyInput);
+    if (!added) {
+      showToast('Enter a valid Financial Year (e.g. FY 2028-29 or 2028-29)');
+      return;
+    }
+    setManualFyInput('');
+    setShowManualFy(false);
+    showToast(`Switched to ${added}`);
+  };
 
   const complianceHeaders = [
     'Date',
@@ -161,13 +184,158 @@ export const DrugComplianceView: React.FC = () => {
         </div>
       }
     >
+      {/* Summary KPI Strip */}
+      <div className="grid grid-cols-3 gap-3 tabular-nums">
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-light-on-surface-variant">Sch H1 Logs</span>
+          <span className="font-headline text-headline-sm text-light-primary dark:text-dark-primary">
+            {counts.h1}
+          </span>
+        </div>
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-light-on-surface-variant">Sch X Logs</span>
+          <span className="font-headline text-headline-sm text-light-error dark:text-dark-error">
+            {counts.x}
+          </span>
+        </div>
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1">
+          <span className="text-[12px] font-semibold text-light-on-surface-variant">Purchase Logs</span>
+          <span className="font-headline text-headline-sm text-light-secondary dark:text-dark-secondary">
+            {counts.purLogs}
+          </span>
+        </div>
+      </div>
+
+      {/* Batch Traceability, Financial Year & Quick Export Controls */}
+      <section className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <h2 className="font-headline text-title-md text-light-primary dark:text-dark-primary">
+              Drug Inspector Traceability
+            </h2>
+            <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Batch-wise purchase-to-sale trail, Supplier/Buyer DL &amp; GSTIN, expiry &amp; stock movement audit.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                picture_as_pdf
+              </span>
+              <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSharePdf}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-md font-semibold"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                share
+              </span>
+              <span>Share</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                table_view
+              </span>
+              <span>Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-light-outline-variant text-label-md font-medium"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                download
+              </span>
+              <span>CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {/* FY Selector & Search Row */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant/60">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter Drug Compliance by Financial Year"
+              value={activeFy}
+              onChange={(e) => {
+                if (e.target.value === '__ADD_CUSTOM_FY__') {
+                  setShowManualFy(true);
+                  return;
+                }
+                setActiveFy(e.target.value);
+              }}
+              className="flex-1 min-h-[46px] px-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14px] font-semibold"
+            >
+              <option value="ALL">All Financial Years</option>
+              {availableFys.map((fy) => (
+                <option key={fy} value={fy}>
+                  {fy}
+                </option>
+              ))}
+              <option value="__ADD_CUSTOM_FY__">+ Add Custom Financial Year...</option>
+            </select>
+            {showManualFy && (
+              <div className="flex items-center gap-1.5 w-full">
+                <input
+                  type="text"
+                  value={manualFyInput}
+                  onChange={(e) => setManualFyInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSaveManualFy();
+                  }}
+                  placeholder="e.g. 2028-29"
+                  className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveManualFy}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
+                >
+                  Apply
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowManualFy(false)}
+                  className="min-h-[44px] px-3 rounded-xl border border-light-outline-variant text-label-md"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="relative">
+            <span className="material-symbols-outlined text-title-md text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true">
+              search
+            </span>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search medicine, batch, invoice, party, prescriber..."
+              className="w-full min-h-[46px] pl-10 pr-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14px]"
+            />
+          </div>
+        </div>
+      </section>
+
       {/* Schedule Tabs */}
-      <div role="tablist" aria-label="Drug Schedules" className="flex items-center gap-1 border-b border-light-outline-variant dark:border-dark-outline-variant overflow-x-auto">
+      <div role="tablist" aria-label="Drug Schedules" className="flex items-center gap-2 overflow-x-auto pb-1">
         {[
-          { id: 'H1' as const, label: 'Schedule H1' },
-          { id: 'H' as const, label: 'Schedule H' },
-          { id: 'X' as const, label: 'Schedule X' },
-          { id: 'inspector' as const, label: 'Inspector Log' },
+          { id: 'H1' as const, label: 'Schedule H1', count: counts.h1 },
+          { id: 'H' as const, label: 'Schedule H', count: counts.h },
+          { id: 'X' as const, label: 'Schedule X', count: counts.x },
+          { id: 'inspector' as const, label: 'Inspector Log', count: fyComplianceRecords.length },
         ].map((item) => {
           const active = tab === item.id;
           return (
@@ -177,134 +345,121 @@ export const DrugComplianceView: React.FC = () => {
               role="tab"
               aria-selected={active}
               onClick={() => setTab(item.id)}
-              className={`px-3 py-2 border-b-2 whitespace-nowrap text-label-md transition-colors ${
+              className={`min-h-[44px] px-4 py-2 rounded-xl border whitespace-nowrap text-label-md font-semibold transition-all inline-flex items-center gap-2 ${
                 active
-                  ? 'border-light-primary text-light-primary dark:border-dark-primary dark:text-dark-primary'
-                  : 'border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  ? 'bg-light-primary text-light-on-primary border-light-primary dark:bg-dark-primary dark:text-dark-on-primary shadow-sm'
+                  : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant'
               }`}
             >
-              {item.label}
+              <span>{item.label}</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                  active
+                    ? 'bg-white/20 text-white'
+                    : 'bg-light-surface-container-high dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface'
+                }`}
+              >
+                {item.count}
+              </span>
             </button>
           );
         })}
       </div>
 
-      {/* Batch Traceability & Drug Inspector Readiness */}
-      <section className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-body text-label-md text-light-primary dark:text-dark-primary">
-              Drug Inspector Traceability
-            </span>
-            <select
-              aria-label="Filter Drug Compliance by Financial Year"
-              value={activeFy}
-              onChange={(e) => setActiveFy(e.target.value)}
-              className="px-2 py-0.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[11px] font-medium"
-            >
-              <option value="ALL">All Financial Years</option>
-              {availableFys.map((fy) => (
-                <option key={fy} value={fy}>
-                  {fy}
-                </option>
-              ))}
-            </select>
+      {/* Mobile Statutory Register Cards */}
+      <div className="md:hidden print:hidden flex flex-col gap-2.5 tabular-nums">
+        {records.map((r) => (
+          <div
+            key={r.id}
+            className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-semibold text-[14px] text-light-on-surface dark:text-dark-on-surface truncate">
+                  {r.medicineName}
+                </p>
+                <p className="font-mono text-[12px] text-light-on-surface-variant">
+                  Batch: {r.batchNo} · Inv: {r.invoiceNo}
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                  r.schedule === 'X'
+                    ? 'bg-light-error-container text-light-on-error-container'
+                    : r.schedule === 'H'
+                      ? 'bg-warning-container text-on-warning-container'
+                      : 'bg-light-secondary-container text-light-on-secondary-container'
+                }`}
+              >
+                Sch {r.schedule}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 text-[12px]">
+              <div>
+                <span className="block text-[10px] text-light-on-surface-variant">Party / Buyer</span>
+                <span className="font-medium block truncate">{r.buyerName}</span>
+              </div>
+              <div>
+                <span className="block text-[10px] text-light-on-surface-variant">Prescriber / DL</span>
+                <span className="block truncate">{r.prescriber || '—'}</span>
+              </div>
+              <div>
+                <span className="block text-[10px] text-light-on-surface-variant">Date · Type</span>
+                <span className="capitalize">
+                  {r.date} · {r.recordType}
+                </span>
+              </div>
+              <div className="text-right">
+                <span className="block text-[10px] text-light-on-surface-variant">Quantity</span>
+                <span className="font-headline text-title-sm">{r.qty}</span>
+              </div>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              className="px-2.5 py-1 rounded-sm bg-light-primary text-light-on-primary text-[11px]"
-            >
-              Save PDF
-            </button>
-            <button
-              type="button"
-              onClick={handleSharePdf}
-              className="px-2.5 py-1 rounded-sm bg-light-secondary-container text-light-on-secondary-container text-[11px] font-medium"
-            >
-              Share PDF
-            </button>
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="px-2.5 py-1 rounded-sm bg-light-secondary text-light-on-secondary text-[11px]"
-            >
-              Excel (.xlsx)
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="px-2.5 py-1 rounded-sm border border-light-outline-variant text-[11px]"
-            >
-              CSV
-            </button>
+        ))}
+        {records.length === 0 && (
+          <div className="p-6 rounded-2xl border border-dashed border-light-outline-variant text-center text-body-sm text-light-on-surface-variant">
+            No entries recorded under Schedule {tab} yet.
           </div>
-        </div>
-        <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          Batch-wise purchase-to-sale trail, Supplier/Buyer DL &amp; GSTIN, expiry/non-moving &amp; stock movement summary.
-        </p>
-      </section>
-
-      {/* Summary KPI Strip */}
-      <div className="grid grid-cols-3 gap-2.5">
-        <div className="p-3 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
-          <span className="block text-[11px] text-light-on-surface-variant">Sch H1 Logs</span>
-          <span className="font-headline text-title-lg text-light-primary dark:text-dark-primary tabular-nums">
-            {counts.h1}
-          </span>
-        </div>
-        <div className="p-3 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
-          <span className="block text-[11px] text-light-on-surface-variant">Sch X Logs</span>
-          <span className="font-headline text-title-lg text-light-error dark:text-dark-error tabular-nums">
-            {counts.x}
-          </span>
-        </div>
-        <div className="p-3 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
-          <span className="block text-[11px] text-light-on-surface-variant">Purchase Logs</span>
-          <span className="font-headline text-title-lg text-light-secondary dark:text-dark-secondary tabular-nums">
-            {counts.purLogs}
-          </span>
-        </div>
+        )}
       </div>
 
-      {/* Statutory Register Table */}
-      <div className="print-only-sheet w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
+      {/* Statutory Register Table (Desktop / Tablet & Print) */}
+      <div className="print-only-sheet hidden md:block print:block w-full overflow-x-auto rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface">
         <table className="w-full text-left border-collapse text-body-sm tabular-nums">
           <thead className="bg-light-primary text-light-on-primary">
             <tr>
-              <th className="px-2.5 py-2 whitespace-nowrap">Date / Inv</th>
-              <th className="px-2.5 py-2 whitespace-nowrap">Medicine &amp; Batch</th>
-              <th className="px-2.5 py-2 whitespace-nowrap">Buyer / Prescriber</th>
-              <th className="px-2.5 py-2 whitespace-nowrap text-right">Qty</th>
-              <th className="px-2.5 py-2 whitespace-nowrap">Sch</th>
+              <th className="px-3.5 py-3 whitespace-nowrap">Date / Inv</th>
+              <th className="px-3.5 py-3 whitespace-nowrap">Medicine &amp; Batch</th>
+              <th className="px-3.5 py-3 whitespace-nowrap">Buyer / Prescriber</th>
+              <th className="px-3.5 py-3 whitespace-nowrap text-right">Qty</th>
+              <th className="px-3.5 py-3 whitespace-nowrap">Sch</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
             {records.map((r) => (
               <tr key={r.id}>
-                <td className="px-2.5 py-2 whitespace-nowrap">
+                <td className="px-3.5 py-2.5 whitespace-nowrap">
                   {r.date}
                   <span className="block font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     {r.invoiceNo}
                   </span>
                 </td>
-                <td className="px-2.5 py-2 whitespace-nowrap font-medium">
+                <td className="px-3.5 py-2.5 whitespace-nowrap font-medium">
                   {r.medicineName}
                   <span className="block font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     {r.batchNo}
                   </span>
                 </td>
-                <td className="px-2.5 py-2 whitespace-nowrap">
+                <td className="px-3.5 py-2.5 whitespace-nowrap">
                   {r.buyerName}
                   <span className="block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     {r.prescriber}
                   </span>
                 </td>
-                <td className="px-2.5 py-2 text-right font-semibold">{r.qty}</td>
-                <td className="px-2.5 py-2">
+                <td className="px-3.5 py-2.5 text-right font-semibold">{r.qty}</td>
+                <td className="px-3.5 py-2.5">
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[11px] ${
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
                       r.schedule === 'X'
                         ? 'bg-light-error-container text-light-on-error-container'
                         : r.schedule === 'H'
@@ -319,7 +474,7 @@ export const DrugComplianceView: React.FC = () => {
             ))}
             {records.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-4 py-6 text-center text-light-on-surface-variant">
+                <td colSpan={5} className="px-4 py-8 text-center text-light-on-surface-variant">
                   No entries recorded under Schedule {tab} yet.
                 </td>
               </tr>
@@ -329,11 +484,11 @@ export const DrugComplianceView: React.FC = () => {
       </div>
 
       {/* Other Statutory Registers Quick Links */}
-      <section className="flex flex-col gap-2">
-        <h2 className="font-body text-label-md text-light-on-surface dark:text-dark-on-surface">
+      <section className="flex flex-col gap-2.5">
+        <h2 className="font-headline text-title-sm text-light-on-surface dark:text-dark-on-surface">
           More Statutory Registers
         </h2>
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             type="button"
             onClick={() => {
@@ -349,9 +504,9 @@ export const DrugComplianceView: React.FC = () => {
               );
               showToast(`Downloaded Drug Purchase Register (${periodLabel})`);
             }}
-            className="p-3 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between hover:border-light-primary"
+            className="min-h-[54px] p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between hover:border-light-primary"
           >
-            <span className="text-body-sm font-medium">Drug Purchase Reg</span>
+            <span className="text-label-md font-semibold">Drug Purchase Register (CSV)</span>
             <span className="material-symbols-outlined text-title-md text-light-secondary" aria-hidden="true">
               chevron_right
             </span>
@@ -359,9 +514,9 @@ export const DrugComplianceView: React.FC = () => {
           <button
             type="button"
             onClick={() => setTab('inspector')}
-            className="p-3 rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between hover:border-light-primary"
+            className="min-h-[54px] p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between hover:border-light-primary"
           >
-            <span className="text-body-sm font-medium">Inspector Audit Log</span>
+            <span className="text-label-md font-semibold">Inspector Audit Log</span>
             <span className="material-symbols-outlined text-title-md text-light-secondary" aria-hidden="true">
               chevron_right
             </span>

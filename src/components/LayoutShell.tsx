@@ -2,6 +2,7 @@ import React from 'react';
 import { useApp } from '../context/AppContext';
 import { ScreenId } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
+import { Modal } from './Modal';
 
 export const LOGO_SRC = '/pwa-192x192.png';
 
@@ -135,6 +136,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   const sidebarGroups = React.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
 
   const [addingCustomFy, setAddingCustomFy] = React.useState(false);
+  const [customFyModalOpen, setCustomFyModalOpen] = React.useState(false);
   const [customFyInput, setCustomFyInput] = React.useState('');
 
   const handleSaveCustomFy = () => {
@@ -142,6 +144,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     addCustomFy(customFyInput.trim());
     setCustomFyInput('');
     setAddingCustomFy(false);
+    setCustomFyModalOpen(false);
   };
 
   const bottomActiveTab = (): 'home' | 'sales' | 'purchase' | 'inventory' | 'more' => {
@@ -218,7 +221,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                   All Financial Years
                 </option>
                 <option value="__CUSTOM__" className="text-slate-900">
-                  + Enter Custom FY...
+                  + Add Custom Financial Year...
                 </option>
               </select>
               <button
@@ -342,8 +345,14 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 <select
                   aria-label="Select Financial Year"
                   value={activeFy}
-                  onChange={(e) => setActiveFy(e.target.value)}
-                  className="md:hidden h-8 max-w-[96px] px-1.5 rounded-md bg-light-primary-container text-light-on-primary text-[11px] font-medium border border-white/20"
+                  onChange={(e) => {
+                    if (e.target.value === '__CUSTOM__') {
+                      setCustomFyModalOpen(true);
+                    } else {
+                      setActiveFy(e.target.value);
+                    }
+                  }}
+                  className="md:hidden h-9 max-w-[104px] px-2 rounded-lg bg-light-primary-container text-light-on-primary text-[11px] font-medium border border-white/20"
                 >
                   {availableFys.map((fy) => (
                     <option key={fy} value={fy} className="text-slate-900">
@@ -352,6 +361,9 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                   ))}
                   <option value="ALL" className="text-slate-900">
                     All FYs
+                  </option>
+                  <option value="__CUSTOM__" className="text-slate-900">
+                    + Add Custom FY...
                   </option>
                 </select>
                 <div className="md:hidden">
@@ -383,10 +395,11 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                   type="button"
                   onClick={onOpenSettings}
                   aria-label="Settings"
+                  title="Settings & App Appearance"
                   className="inline-flex items-center justify-center w-9 h-9 rounded-full hover:bg-light-primary-container"
                 >
                   <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                    tune
+                    settings
                   </span>
                 </button>
               </div>
@@ -488,6 +501,62 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           <span>{toastMessage}</span>
         </div>
       )}
+      {/* Add Custom Financial Year Modal (Mobile & Desktop) */}
+      <Modal
+        open={customFyModalOpen}
+        title="Add Custom Financial Year"
+        subtitle="Create a future or past financial year with isolated ledgers & reports"
+        onClose={() => setCustomFyModalOpen(false)}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSaveCustomFy();
+          }}
+          className="flex flex-col gap-4"
+        >
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Financial Year Label *
+            </span>
+            <input
+              type="text"
+              required
+              value={customFyInput}
+              onChange={(e) => setCustomFyInput(e.target.value)}
+              placeholder="e.g. 2028-29 or FY 2029-30"
+              className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] font-mono"
+            />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {['FY 2027-28', 'FY 2028-29', 'FY 2029-30', 'FY 2030-31'].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setCustomFyInput(preset)}
+                className="px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[13px] font-mono font-medium border border-light-outline-variant dark:border-dark-outline-variant"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => setCustomFyModalOpen(false)}
+              className="flex-1 min-h-[48px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="flex-1 min-h-[48px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold"
+            >
+              Add &amp; Switch FY
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

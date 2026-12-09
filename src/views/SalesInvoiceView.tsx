@@ -45,6 +45,7 @@ export const SalesInvoiceView: React.FC = () => {
     itemNameLabel,
     activeFy,
     availableFys,
+    addCustomFy,
     workspace,
     navigate,
     selectedCustomerId,
@@ -94,6 +95,8 @@ export const SalesInvoiceView: React.FC = () => {
   const [challanReceiver, setChallanReceiver] = useState<string>('');
   const [challanDate, setChallanDate] = useState<string>('05/12/2026');
   const [challanNoInput, setChallanNoInput] = useState<string>('');
+  const [customFyModalOpen, setCustomFyModalOpen] = useState<boolean>(false);
+  const [customFyInput, setCustomFyInput] = useState<string>('');
 
   const [items, setItems] = useState<InvoiceLineItem[]>(() =>
     initialSeedInv?.items
@@ -167,6 +170,22 @@ export const SalesInvoiceView: React.FC = () => {
     return anyBatch?.avail ?? 0;
   };
 
+  // Screen-only rack/shelf lookup for fast picking during billing (NEVER printed on invoice/PDF)
+  const getRackForMedicine = (medicineId: string, batchNo?: string): string => {
+    if (batchNo) {
+      const exactBatch = workspace.batches.find(
+        (b) => b.medicineId === medicineId && b.batchNo === batchNo && b.rackLocation?.trim()
+      );
+      if (exactBatch?.rackLocation?.trim()) return exactBatch.rackLocation.trim();
+    }
+    const anyBatch = workspace.batches.find(
+      (b) => b.medicineId === medicineId && b.rackLocation?.trim()
+    );
+    if (anyBatch?.rackLocation?.trim()) return anyBatch.rackLocation.trim();
+    const med = workspace.medicines.find((m) => m.id === medicineId);
+    return med?.rackLocation?.trim() || '';
+  };
+
   const openAddItemModal = (medId?: string, manualName?: string) => {
     const med = medId ? workspace.medicines.find((m) => m.id === medId) : undefined;
     if (med) {
@@ -192,7 +211,7 @@ export const SalesInvoiceView: React.FC = () => {
         genDiscPercent: 0,
         splDiscPercent: 0,
         gstPercent: med.gstPercent,
-        schedule: isPharmacy ? med.schedule : 'OTC',
+        schedule: isPharmacy ? med.schedule || 'None' : 'None',
       };
       setItemModalMode('add');
       setItemModalDraft(draft);
@@ -219,7 +238,7 @@ export const SalesInvoiceView: React.FC = () => {
       genDiscPercent: 0,
       splDiscPercent: 0,
       gstPercent: isPharmacy ? 5 : 18,
-      schedule: 'OTC',
+      schedule: 'None',
     };
     setItemModalMode('add');
     setItemModalDraft(draft);
@@ -256,7 +275,7 @@ export const SalesInvoiceView: React.FC = () => {
         mrp: matched.mrp,
         rate: matched.saleRate,
         gstPercent: matched.gstPercent,
-        schedule: isPharmacy ? matched.schedule : 'OTC',
+        schedule: isPharmacy ? matched.schedule || 'None' : 'None',
       });
     } else {
       updateDraftItem({ medicineName: rawName });
@@ -554,7 +573,14 @@ export const SalesInvoiceView: React.FC = () => {
               <span className={LABEL_CLS}>Financial Year</span>
               <select
                 value={invoiceFy}
-                onChange={(e) => setInvoiceFy(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value === '__ADD_CUSTOM_FY__') {
+                    setCustomFyInput('');
+                    setCustomFyModalOpen(true);
+                    return;
+                  }
+                  setInvoiceFy(e.target.value);
+                }}
                 className={INPUT_CLS}
               >
                 {availableFys.map((fy) => (
@@ -562,6 +588,7 @@ export const SalesInvoiceView: React.FC = () => {
                     {fy}
                   </option>
                 ))}
+                <option value="__ADD_CUSTOM_FY__">+ Add Custom Financial Year...</option>
               </select>
             </label>
           </div>
@@ -697,11 +724,15 @@ export const SalesInvoiceView: React.FC = () => {
 
       {/* Dynamic Item Search & Hybrid Manual Add */}
       <datalist id="sales-med-suggestions">
-        {workspace.medicines.map((m) => (
-          <option key={m.id} value={m.name}>
-            {m.manufacturer} · {m.pack} · ₹{m.saleRate}
-          </option>
-        ))}
+        {workspace.medicines.map((m) => {
+          const rack = getRackForMedicine(m.id);
+          return (
+            <option key={m.id} value={m.name}>
+              {m.manufacturer} · {m.pack} · ₹{m.saleRate}
+              {rack ? ` · Rack: ${rack}` : ''}
+            </option>
+          );
+        })}
       </datalist>
 
       <section className="relative flex flex-col gap-1.5">
@@ -764,24 +795,37 @@ export const SalesInvoiceView: React.FC = () => {
 
         {(matchingMedicines.length > 0 || searchQuery.trim().length > 0) && (
           <div className="mt-1 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low shadow-lg divide-y divide-light-outline-variant dark:divide-dark-outline-variant z-20 overflow-hidden">
-            {matchingMedicines.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => openAddItemModal(m.id)}
-                className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-              >
-                <div>
-                  <p className="text-body-md font-semibold">{m.name}</p>
-                  <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {m.manufacturer} · {m.pack} · Avail: {getAvailForBatch(m.id)}
-                  </p>
-                </div>
-                <span className="font-mono text-mono-sm font-semibold text-light-primary dark:text-dark-primary tabular-nums">
-                  {formatINR(m.saleRate)}
-                </span>
-              </button>
-            ))}
+            {matchingMedicines.map((m) => {
+              const rack = getRackForMedicine(m.id);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => openAddItemModal(m.id)}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-body-md font-semibold truncate">{m.name}</p>
+                      {rack && (
+                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-light-secondary-container/80 text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-mono text-[11px] font-bold shrink-0">
+                          <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                            shelves
+                          </span>
+                          <span>Rack: {rack}</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {m.manufacturer} · {m.pack} · Avail: {getAvailForBatch(m.id)}
+                    </p>
+                  </div>
+                  <span className="font-mono text-mono-sm font-semibold text-light-primary dark:text-dark-primary tabular-nums shrink-0">
+                    {formatINR(m.saleRate)}
+                  </span>
+                </button>
+              );
+            })}
             {searchQuery.trim().length > 0 && (
               <button
                 type="button"
@@ -886,6 +930,7 @@ export const SalesInvoiceView: React.FC = () => {
         <div className="flex flex-col gap-3">
           {items.map((item, idx) => {
             const avail = getAvailForBatch(item.medicineId, item.batchNo);
+            const rack = getRackForMedicine(item.medicineId, item.batchNo);
             const { gstAmt, grossAmt } = computeSalesLineTotals(item, taxMode);
 
             const metaTags: string[] = [];
@@ -895,6 +940,9 @@ export const SalesInvoiceView: React.FC = () => {
             if (isColVisible('hsn') && item.hsn) metaTags.push(`HSN: ${item.hsn}`);
             if (isColVisible('mfg') && item.mfg) metaTags.push(item.mfg);
             if (isColVisible('code') && item.code) metaTags.push(`#${item.code}`);
+            if (isPharmacy && item.schedule && item.schedule !== 'None') {
+              metaTags.push(`Sch ${item.schedule}`);
+            }
             customColumns.forEach((cc) => {
               const v = item.customValues?.[cc.id];
               if (v) metaTags.push(`${cc.label}: ${v}`);
@@ -915,7 +963,7 @@ export const SalesInvoiceView: React.FC = () => {
                 className="p-4 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low hover:border-light-primary dark:hover:border-dark-primary transition-colors cursor-pointer flex items-start justify-between gap-3"
               >
                 <div className="min-w-0 flex-1 flex flex-col gap-1.5">
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-light-primary/10 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary font-mono text-label-sm font-bold shrink-0">
                       {idx + 1}
                     </span>
@@ -925,6 +973,17 @@ export const SalesInvoiceView: React.FC = () => {
                     <span className="text-[11px] text-success dark:text-dark-secondary font-medium shrink-0">
                       · Avail {avail}
                     </span>
+                    {rack && (
+                      <span
+                        title="Screen-only picking guide — not printed on invoice or PDF"
+                        className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-light-secondary-container/80 text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-mono text-[11px] font-bold shrink-0"
+                      >
+                        <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                          shelves
+                        </span>
+                        <span>Rack: {rack}</span>
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
@@ -1172,12 +1231,19 @@ export const SalesInvoiceView: React.FC = () => {
         const draftCalc = draft ? computeSalesLineTotals(draft, taxMode) : null;
         const draftHasCustomGst = draft ? !GST_RATE_OPTIONS.includes(draft.gstPercent) : false;
         const draftAvail = draft ? getAvailForBatch(draft.medicineId, draft.batchNo) : 0;
+        const draftRack = draft ? getRackForMedicine(draft.medicineId, draft.batchNo) : '';
 
         return (
           <Modal
             open={Boolean(draft)}
             title={itemModalMode === 'add' ? `Add ${itemLabel}` : `Edit ${itemLabel}`}
-            subtitle={draft ? `Avail Stock: ${draftAvail} · ${taxMode === 'incl' ? 'Including GST' : 'Excluding GST'}` : undefined}
+            subtitle={
+              draft
+                ? `Avail Stock: ${draftAvail}${draftRack ? ` · Rack: ${draftRack}` : ''} · ${
+                    taxMode === 'incl' ? 'Including GST' : 'Excluding GST'
+                  }`
+                : undefined
+            }
             onClose={() => setItemModalDraft(null)}
             fullScreenMobile
             maxWidthClass="max-w-xl"
@@ -1220,6 +1286,23 @@ export const SalesInvoiceView: React.FC = () => {
                     className={`${INPUT_CLS} font-medium`}
                   />
                 </label>
+
+                {draftRack && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-light-secondary-container/50 dark:bg-dark-secondary-container/40 border border-light-secondary/30 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-light-on-secondary-container dark:text-dark-on-secondary-container">
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        shelves
+                      </span>
+                      <span>
+                        Shelf / Rack Location:{' '}
+                        <strong className="font-mono">{draftRack}</strong>
+                      </span>
+                    </span>
+                    <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      Screen only · Not printed
+                    </span>
+                  </div>
+                )}
 
                 {/* Batch No + Expiry Date */}
                 {isColVisible('batchExpiry') && (
@@ -1440,12 +1523,13 @@ export const SalesInvoiceView: React.FC = () => {
                     <label className="flex flex-col gap-1.5">
                       <span className={LABEL_CLS}>Drug Schedule</span>
                       <select
-                        value={draft.schedule}
+                        value={draft.schedule || 'None'}
                         onChange={(e) =>
                           updateDraftItem({ schedule: e.target.value as InvoiceLineItem['schedule'] })
                         }
                         className={INPUT_CLS}
                       >
+                        <option value="None">None (Do Not Print)</option>
                         <option value="OTC">OTC</option>
                         <option value="H">Sch H</option>
                         <option value="H1">Sch H1</option>
@@ -1713,13 +1797,57 @@ export const SalesInvoiceView: React.FC = () => {
           </label>
         </form>
       </Modal>
-      {/* Continuous Voice Command Billing Modal */}
+      {/* Add Custom Financial Year Modal */}
+      <Modal
+        open={customFyModalOpen}
+        title="Add Custom Financial Year"
+        subtitle="Example: 2028-29, 2029-30, or FY 2030-31"
+        onClose={() => setCustomFyModalOpen(false)}
+        stickyFooter={
+          <button
+            type="submit"
+            form="sales-custom-fy-form"
+            className="w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold"
+          >
+            Add &amp; Select Financial Year
+          </button>
+        }
+      >
+        <form
+          id="sales-custom-fy-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const created = addCustomFy(customFyInput);
+            if (created) {
+              setInvoiceFy(created);
+              setCustomFyModalOpen(false);
+              setCustomFyInput('');
+            }
+          }}
+          className="flex flex-col gap-3"
+        >
+          <label className="flex flex-col gap-1.5">
+            <span className={LABEL_CLS}>Financial Year *</span>
+            <input
+              required
+              type="text"
+              value={customFyInput}
+              onChange={(e) => setCustomFyInput(e.target.value)}
+              placeholder="e.g. 2028-29"
+              className={INPUT_CLS}
+              autoFocus
+            />
+          </label>
+        </form>
+      </Modal>
+
+      {/* Compact Floating Voice Command Bar */}
       <VoiceCommandModal
         open={voiceModalOpen}
         title="Voice Sales Billing"
-        subtitle="Speak customer name and multiple items with quantities to auto-match from stock."
+        subtitle="Speak customer & items while watching fields fill live."
         placeholder='e.g. "Add Dolo 650 2 strips, Azithral 500 1 strip"'
-        submitLabel="Match & Add to Invoice"
+        submitLabel="Add to Invoice"
         defaultLang={language === 'hi' ? 'hi-IN' : 'en-IN'}
         examplePhrases={
           isPharmacy
@@ -1732,6 +1860,93 @@ export const SalesInvoiceView: React.FC = () => {
                 'Add Oil Filter 4 pcs and Spark Plug 6 pcs',
               ]
         }
+        guidedSteps={[
+          {
+            id: 'customer',
+            label: isPharmacy ? 'Buyer / Pharmacy' : 'Customer / Party',
+            hint: 'Speak customer name',
+            currentValue: selectedCustomer?.name,
+            onValue: (spoken) => {
+              const lower = spoken.toLowerCase();
+              const matched = workspace.customers.find(
+                (c) =>
+                  c.name.toLowerCase().includes(lower) ||
+                  lower.includes(c.name.toLowerCase().split(' ')[0] || '')
+              );
+              if (matched) {
+                setCustomerId(matched.id);
+                setCustomerPhone(matched.phone || '');
+                setCustomerEmail(matched.email || '');
+                showToast(`Selected customer: ${matched.name}`);
+              } else {
+                showToast(`No customer matched "${spoken}"`);
+              }
+            },
+          },
+          {
+            id: 'item',
+            label: `Add ${itemLabel} (Name + Qty)`,
+            hint: isPharmacy ? 'e.g. "Dolo 650 2 strips"' : 'e.g. "Brake Pad 2 pcs"',
+            currentValue: `${items.length} item(s)`,
+            onValue: (spoken) => {
+              const parsed = parseSalesVoiceCommand(
+                spoken,
+                workspace.customers,
+                workspace.medicines,
+                workspace.batches,
+                isPharmacy,
+                0
+              );
+              if (parsed.items.length > 0) {
+                setItems((prev) => [...prev, ...parsed.items]);
+                showToast(`Added ${parsed.items.map((x) => `${x.qty}× ${x.medicineName}`).join(', ')}`);
+              } else {
+                showToast('Speak item name & quantity to add');
+              }
+            },
+          },
+          ...(isPharmacy
+            ? [
+                {
+                  id: 'prescriber',
+                  label: 'Prescribed By (Opt)',
+                  hint: 'Speak doctor name or Skip',
+                  currentValue: prescriber || 'Blank',
+                  onValue: (spoken: string) => {
+                    setPrescriber(spoken.trim());
+                    showToast(`Prescriber set: ${spoken.trim()}`);
+                  },
+                },
+              ]
+            : []),
+          {
+            id: 'payment',
+            label: 'Payment Mode',
+            hint: 'Say Credit, UPI, Cash, or NEFT',
+            currentValue: paymentMode,
+            onValue: (spoken) => {
+              const s = spoken.toLowerCase();
+              if (s.includes('upi') || s.includes('online') || s.includes('gpay') || s.includes('phonepe')) {
+                setPaymentMode('UPI');
+              } else if (s.includes('cash')) {
+                setPaymentMode('Cash');
+              } else if (s.includes('neft') || s.includes('bank') || s.includes('rtgs')) {
+                setPaymentMode('NEFT');
+              } else if (s.includes('credit')) {
+                setPaymentMode('Credit');
+              }
+            },
+          },
+          {
+            id: 'remarks',
+            label: 'Remarks (Opt)',
+            hint: 'Speak optional delivery note',
+            currentValue: remarks || 'None',
+            onValue: (spoken) => {
+              setRemarks(spoken.trim());
+            },
+          },
+        ]}
         onClose={() => setVoiceModalOpen(false)}
         onApply={handleVoiceBillingApply}
       />

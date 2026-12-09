@@ -128,6 +128,7 @@ export const AIScannerView: React.FC = () => {
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const lastPayloadRef = useRef<{ base64: string; mimeType: string; mode: ScanMode } | null>(null);
 
   const [scanMode, setScanMode] = useState<ScanMode>('Purchase Invoice');
   const [draft, setDraft] = useState<ScannedPurchaseDraft>(structuredClone(EMPTY_DRAFT));
@@ -213,6 +214,7 @@ export const AIScannerView: React.FC = () => {
   };
 
   const runGeminiScan = async (base64: string, mimeType: string, mode: ScanMode) => {
+    lastPayloadRef.current = { base64, mimeType, mode };
     setScanning(true);
     setScanError(null);
     try {
@@ -226,9 +228,18 @@ export const AIScannerView: React.FC = () => {
         }),
       });
 
-      const data = await resp.json().catch(() => ({ error: 'Invalid response from AI scanner service.' }));
+      const contentType = resp.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await resp.json().catch(() => ({ error: 'Invalid JSON returned by AI scanner service.' }))
+        : {
+            error:
+              resp.status === 413
+                ? 'Bill image/PDF is too large. Try taking a closer photo or compressing the PDF.'
+                : `AI Scanner server returned HTTP ${resp.status}. Please check server status and tap Retry.`,
+          };
+
       if (!resp.ok) {
-        throw new Error(data.error || 'Document analysis failed. Please try a clearer photo.');
+        throw new Error(data.error || `Document analysis failed (HTTP ${resp.status}). Please tap Retry.`);
       }
 
       const extractedItems: DraftLineItem[] = Array.isArray(data.lineItems)
@@ -249,34 +260,49 @@ export const AIScannerView: React.FC = () => {
           }))
         : [];
 
-      if (extractedItems.length === 0) {
+      const supplierName = String(data.supplierName || '').trim();
+      const supplierInvoiceNo = String(data.supplierInvoiceNo || '').trim();
+      const invoiceDate = String(data.invoiceDate || '05/12/2026').trim();
+
+      if (extractedItems.length === 0 && !supplierName && !supplierInvoiceNo) {
         setDraft(structuredClone(EMPTY_DRAFT));
         setHasScanned(false);
         setScanError(
-          'No line items could be extracted from this image. Please capture a clearer, well-lit bill photo or add rows manually.'
+          'No readable line items were detected in this image. Please capture a clearer, well-lit bill photo or tap + Add Row manually.'
         );
         return;
       }
 
       setDraft({
-        supplierName: String(data.supplierName || '').trim(),
-        supplierInvoiceNo: String(data.supplierInvoiceNo || '').trim(),
-        invoiceDate: String(data.invoiceDate || '05/12/2026').trim(),
+        supplierName,
+        supplierInvoiceNo,
+        invoiceDate,
         confidence: typeof data.confidence === 'number' ? data.confidence : 92,
-        lineItems: extractedItems,
+        lineItems: extractedItems.length > 0 ? extractedItems : [createBlankLineItem()],
       });
       setHasScanned(true);
-      showToast(`Extracted ${extractedItems.length} line item(s) — verify before loading`);
+      showToast(
+        extractedItems.length > 0
+          ? `Extracted ${extractedItems.length} line item(s) — review before loading`
+          : 'Extracted bill header — add line items below before loading'
+      );
     } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : '';
       const msg =
-        err instanceof Error
-          ? err.message
-          : 'Unable to analyze this bill image. Please check lighting and try again.';
+        rawMsg.toLowerCase().includes('failed to fetch') || rawMsg.toLowerCase().includes('networkerror')
+          ? 'Cannot reach the AI Scanner backend (/api/scan-document). Check internet / server connection and tap Retry Scan.'
+          : rawMsg || 'Unable to analyze this bill image. Please check lighting and tap Retry Scan.';
       setScanError(msg);
       setHasScanned(false);
     } finally {
       setScanning(false);
     }
+  };
+
+  const handleRetryScan = () => {
+    const last = lastPayloadRef.current;
+    if (!last || scanning) return;
+    runGeminiScan(last.base64, last.mimeType, last.mode);
   };
 
   const handleCaptureFrame = async () => {
@@ -657,16 +683,31 @@ export const AIScannerView: React.FC = () => {
       </section>
 
       {scanError && (
-        <div className="p-3 rounded-md bg-light-error-container text-light-on-error-container flex items-start gap-2 text-body-sm">
-          <span className="material-symbols-outlined text-title-md shrink-0 mt-0.5" aria-hidden="true">
-            error
-          </span>
-          <span>{scanError}</span>
+        <div className="p-3.5 rounded-xl bg-light-error-container text-light-on-error-container flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-body-sm">
+          <div className="flex items-start gap-2">
+            <span className="material-symbols-outlined text-title-md shrink-0 mt-0.5" aria-hidden="true">
+              error
+            </span>
+            <span>{scanError}</span>
+          </div>
+          {lastPayloadRef.current && (
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={handleRetryScan}
+              className="inline-flex items-center justify-center gap-1 min-h-[40px] px-3.5 rounded-lg bg-light-error text-white text-label-sm font-semibold shrink-0 hover:opacity-90 disabled:opacity-50"
+            >
+              <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
+                refresh
+              </span>
+              <span>Retry Scan</span>
+            </button>
+          )}
         </div>
       )}
 
       {/* Verification Notice */}
-      <div className="p-3 rounded-md bg-warning-container text-on-warning-container flex items-center gap-2.5">
+      <div className="p-3 rounded-xl bg-warning-container text-on-warning-container flex items-center gap-2.5">
         <span className="material-symbols-outlined text-title-md shrink-0" aria-hidden="true">
           verified_user
         </span>
@@ -675,14 +716,14 @@ export const AIScannerView: React.FC = () => {
         </p>
       </div>
 
-      {/* Editable Extracted Data */}
-      <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-        <h2 className="font-body text-label-md text-light-primary dark:text-dark-primary">
+      {/* Editable Extracted Data — Spacious Mobile-First Layout */}
+      <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4">
+        <h2 className="font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary">
           Extracted Bill Header
         </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        <div className="flex flex-col gap-3.5">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
               Supplier Name
             </span>
             <input
@@ -690,45 +731,47 @@ export const AIScannerView: React.FC = () => {
               placeholder="Extracted supplier..."
               value={draft.supplierName}
               onChange={(e) => setDraft({ ...draft, supplierName: e.target.value })}
-              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm"
+              className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
             />
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Supplier Inv No
-            </span>
-            <input
-              type="text"
-              placeholder="e.g. INV/26/104"
-              value={draft.supplierInvoiceNo}
-              onChange={(e) => setDraft({ ...draft, supplierInvoiceNo: e.target.value })}
-              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Invoice Date
-            </span>
-            <input
-              type="text"
-              placeholder="DD/MM/YYYY"
-              value={draft.invoiceDate}
-              onChange={(e) => setDraft({ ...draft, invoiceDate: e.target.value })}
-              className="px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-mono-sm"
-            />
-          </label>
+          <div className="grid grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Supplier Inv No
+              </span>
+              <input
+                type="text"
+                placeholder="e.g. INV/26/104"
+                value={draft.supplierInvoiceNo}
+                onChange={(e) => setDraft({ ...draft, supplierInvoiceNo: e.target.value })}
+                className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
+              />
+            </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Invoice Date
+              </span>
+              <input
+                type="text"
+                placeholder="DD/MM/YYYY"
+                value={draft.invoiceDate}
+                onChange={(e) => setDraft({ ...draft, invoiceDate: e.target.value })}
+                className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
+              />
+            </label>
+          </div>
         </div>
 
-        <div className="flex items-center justify-between pt-1">
-          <h3 className="font-body text-label-md text-light-primary dark:text-dark-primary">
+        <div className="flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+          <h3 className="font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary">
             Extracted Line Items ({draft.lineItems.length})
           </h3>
           <button
             type="button"
             onClick={addEmptyRow}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-light-primary/40 text-light-primary dark:text-dark-primary text-label-sm hover:bg-light-primary/5"
+            className="inline-flex items-center gap-1 min-h-[40px] px-3.5 rounded-xl border border-light-primary/40 text-light-primary dark:text-dark-primary text-label-md font-semibold hover:bg-light-primary/5"
           >
-            <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               add
             </span>
             <span>Add Row</span>
@@ -736,7 +779,7 @@ export const AIScannerView: React.FC = () => {
         </div>
 
         {draft.lineItems.length === 0 ? (
-          <div className="p-6 rounded-lg border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center flex flex-col items-center gap-1.5 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          <div className="p-6 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center flex flex-col items-center gap-1.5 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
             <span className="material-symbols-outlined text-headline-sm opacity-60" aria-hidden="true">
               receipt_long
             </span>
@@ -748,130 +791,158 @@ export const AIScannerView: React.FC = () => {
             </p>
           </div>
         ) : (
-          <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-3.5">
             {draft.lineItems.map((li, idx) => {
               const discPct = li.discountPercent || 0;
               const baseAfterDisc = li.qty * li.purchaseRate * (1 - discPct / 100);
               const lineTotal = baseAfterDisc * (1 + (li.gstPercent || 0) / 100);
+              const cellInputCls =
+                'w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant/80 dark:border-dark-outline-variant bg-white dark:bg-dark-surface text-[15px] text-light-on-surface dark:text-dark-on-surface';
+              const cellLabelCls =
+                'text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant';
               return (
                 <div
                   key={idx}
-                  className="p-3 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2 text-body-sm tabular-nums"
+                  className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5 tabular-nums"
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="text-label-sm font-mono text-light-on-surface-variant">
-                      #{idx + 1}
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                    <span className="inline-flex items-center gap-1.5 text-label-md font-bold text-light-primary dark:text-dark-primary">
+                      <span className="w-6 h-6 rounded-md bg-light-primary/10 dark:bg-dark-primary/20 inline-flex items-center justify-center font-mono text-label-sm">
+                        {idx + 1}
+                      </span>
+                      <span>Item #{idx + 1}</span>
                     </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-headline text-title-md text-light-primary dark:text-dark-primary">
+                        ₹{lineTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeLineItem(idx)}
+                        title="Remove line item"
+                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-light-error hover:bg-light-error-container/50"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          delete
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Full-width Item Name */}
+                  <label className="flex flex-col gap-1.5">
+                    <span className={cellLabelCls}>{itemNameLabel}</span>
                     <input
                       type="text"
                       placeholder={itemNameLabel}
                       value={li.medicineName}
                       onChange={(e) => updateLineItem(idx, { medicineName: e.target.value })}
-                      className="flex-1 px-2 py-1 rounded border border-light-outline-variant/70 bg-white dark:bg-dark-surface text-body-sm font-medium"
+                      className={`${cellInputCls} font-semibold`}
                     />
-                    <span className="font-semibold shrink-0 text-light-primary dark:text-dark-primary">
-                      ₹{lineTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeLineItem(idx)}
-                      title="Remove line item"
-                      className="p-1 rounded text-light-error hover:bg-light-error-container/50"
-                    >
-                      <span className="material-symbols-outlined text-body-lg" aria-hidden="true">
-                        delete
-                      </span>
-                    </button>
-                  </div>
+                  </label>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    <label className="flex flex-col gap-0.5">
-                      <span>Pack</span>
+                  {/* Pack + HSN */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>Pack</span>
                       <input
                         type="text"
                         placeholder="1x10"
                         value={li.pack}
                         onChange={(e) => updateLineItem(idx, { pack: e.target.value })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                        className={cellInputCls}
                       />
                     </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span>Batch (Opt)</span>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>HSN Code</span>
+                      <input
+                        type="text"
+                        placeholder="30049099"
+                        value={li.hsnCode}
+                        onChange={(e) => updateLineItem(idx, { hsnCode: e.target.value })}
+                        className={`${cellInputCls} font-mono`}
+                      />
+                    </label>
+                  </div>
+
+                  {/* Batch + Expiry */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>Batch No (Opt)</span>
                       <input
                         type="text"
                         placeholder="Batch No"
                         value={li.batchNo}
                         onChange={(e) => updateLineItem(idx, { batchNo: e.target.value })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface font-mono"
+                        className={`${cellInputCls} font-mono`}
                       />
                     </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span>Expiry (Opt)</span>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>Expiry (Opt)</span>
                       <input
                         type="text"
                         placeholder="MM/YYYY"
                         value={li.expiry}
                         onChange={(e) => updateLineItem(idx, { expiry: e.target.value })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface font-mono"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span>Rack / Shelf</span>
-                      <input
-                        type="text"
-                        placeholder="e.g. A-02"
-                        value={li.rackLocation || ''}
-                        onChange={(e) => updateLineItem(idx, { rackLocation: e.target.value })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface font-mono"
+                        className={`${cellInputCls} font-mono`}
                       />
                     </label>
                   </div>
 
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    <label className="flex flex-col gap-0.5">
-                      <span>Qty</span>
+                  {/* Qty + Free Qty */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>Qty</span>
                       <input
                         type="number"
                         min={0}
                         value={li.qty}
                         onChange={(e) => updateLineItem(idx, { qty: Math.max(0, Number(e.target.value)) })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                        className={`${cellInputCls} font-semibold`}
                       />
                     </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span>Free Qty</span>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>Free Qty</span>
                       <input
                         type="number"
                         min={0}
                         value={li.freeQty}
                         onChange={(e) => updateLineItem(idx, { freeQty: Math.max(0, Number(e.target.value)) })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                        className={cellInputCls}
                       />
                     </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span>MRP</span>
+                  </div>
+
+                  {/* MRP + Purchase Rate */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>MRP (₹)</span>
                       <input
                         type="number"
                         min={0}
                         step="0.01"
                         value={li.mrp}
                         onChange={(e) => updateLineItem(idx, { mrp: Math.max(0, Number(e.target.value)) })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                        className={cellInputCls}
                       />
                     </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span>Pur Rate</span>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>Purchase Rate (₹)</span>
                       <input
                         type="number"
                         min={0}
                         step="0.01"
                         value={li.purchaseRate}
                         onChange={(e) => updateLineItem(idx, { purchaseRate: Math.max(0, Number(e.target.value)) })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                        className={`${cellInputCls} font-semibold`}
                       />
                     </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span>Disc %</span>
+                  </div>
+
+                  {/* Disc % + GST % */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>Disc %</span>
                       <input
                         type="number"
                         min={0}
@@ -881,21 +952,33 @@ export const AIScannerView: React.FC = () => {
                         onChange={(e) =>
                           updateLineItem(idx, { discountPercent: Math.max(0, Math.min(100, Number(e.target.value))) })
                         }
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                        className={cellInputCls}
                       />
                     </label>
-                    <label className="flex flex-col gap-0.5">
-                      <span>GST %</span>
+                    <label className="flex flex-col gap-1.5">
+                      <span className={cellLabelCls}>GST %</span>
                       <input
                         type="number"
                         min={0}
                         max={28}
                         value={li.gstPercent}
                         onChange={(e) => updateLineItem(idx, { gstPercent: Math.max(0, Number(e.target.value)) })}
-                        className="px-1.5 py-1 rounded border border-light-outline-variant/60 bg-white dark:bg-dark-surface"
+                        className={cellInputCls}
                       />
                     </label>
                   </div>
+
+                  {/* Rack / Shelf Location */}
+                  <label className="flex flex-col gap-1.5">
+                    <span className={cellLabelCls}>Rack / Shelf Location (Opt)</span>
+                    <input
+                      type="text"
+                      placeholder="e.g. R1-A, Shelf 3"
+                      value={li.rackLocation || ''}
+                      onChange={(e) => updateLineItem(idx, { rackLocation: e.target.value.toUpperCase() })}
+                      className={`${cellInputCls} font-mono uppercase`}
+                    />
+                  </label>
                 </div>
               );
             })}

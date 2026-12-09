@@ -23,6 +23,8 @@ import { SupplierLedgerView } from './views/SupplierLedgerView';
 import { DrugComplianceView } from './views/DrugComplianceView';
 import { GSTReportView } from './views/GSTReportView';
 import { MoreReportsView } from './views/MoreReportsView';
+import { SplashScreen } from './components/SplashScreen';
+import { SaveSuccessOverlay } from './components/SaveSuccessOverlay';
 
 const ActiveScreenRouter: React.FC = () => {
   const { screen, activeFirmId } = useApp();
@@ -31,7 +33,7 @@ const ActiveScreenRouter: React.FC = () => {
     return <BusinessSelectionView />;
   }
 
-  // Key every firm-scoped screen by activeFirmId so switching between the 3 firms
+  // Key every firm-scoped screen by activeFirmId so switching between the 8 firms
   // always resets local form/draft state with zero cross-firm data leakage.
   switch (screen) {
     case 'dashboard':
@@ -76,6 +78,8 @@ const ActiveScreenRouter: React.FC = () => {
 export default function App() {
   return (
     <AppProvider>
+      <SplashScreen />
+      <SaveSuccessOverlay />
       <ActiveScreenRouter />
     </AppProvider>
   );

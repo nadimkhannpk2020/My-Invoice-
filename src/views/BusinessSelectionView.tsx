@@ -370,28 +370,57 @@ export const BusinessSelectionView: React.FC = () => {
       <Modal
         open={Boolean(editingFirm)}
         title={editingFirm && firms.some((f) => f.id === editingFirm.id) ? 'Edit Business Profile' : 'Add Business Profile'}
+        subtitle={editingFirm ? `Firm Slot ${editingFirm.slotNumber} · Isolated Workspace` : undefined}
+        fullScreenMobile
+        maxWidthClass="max-w-2xl"
         onClose={() => {
           setLogoError(null);
           setEditingFirm(null);
         }}
+        stickyFooter={
+          editingFirm ? (
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setLogoError(null);
+                  setEditingFirm(null);
+                }}
+                className="min-h-[52px] px-5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="business-profile-form"
+                className="flex-1 min-h-[52px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[15px] font-bold shadow-sm inline-flex items-center justify-center gap-2"
+              >
+                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                  check_circle
+                </span>
+                <span>Save Business Profile</span>
+              </button>
+            </div>
+          ) : undefined
+        }
       >
         {editingFirm && (
-          <form onSubmit={handleSaveFirm} className="flex flex-col gap-3.5">
+          <form id="business-profile-form" onSubmit={handleSaveFirm} className="flex flex-col gap-4">
             {/* Per-Firm Business Logo Upload (Optional) */}
-            <div className="p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
+            <div className="p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-label-md font-semibold text-light-primary dark:text-dark-primary">
+                <span className="text-[14px] font-bold text-light-primary dark:text-dark-primary">
                   Business Firm Logo <span className="font-normal opacity-75">(Optional)</span>
                 </span>
                 {editingFirm.logoDataUrl && (
-                  <span className="text-[11px] font-medium text-light-secondary dark:text-dark-secondary">
+                  <span className="text-[12px] font-semibold text-light-secondary dark:text-dark-secondary">
                     Uploaded · Prints on Docs
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3.5">
                 {editingFirm.logoDataUrl ? (
-                  <div className="w-16 h-16 rounded-lg bg-white border border-light-outline-variant dark:border-dark-outline-variant p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
+                  <div className="w-18 h-18 rounded-xl bg-white border border-light-outline-variant dark:border-dark-outline-variant p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
                     <img
                       src={editingFirm.logoDataUrl}
                       alt="Business firm logo preview"
@@ -399,7 +428,7 @@ export const BusinessSelectionView: React.FC = () => {
                     />
                   </div>
                 ) : (
-                  <div className="w-16 h-16 rounded-lg border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                  <div className="w-16 h-16 rounded-xl border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
                     <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                       add_photo_alternate
                     </span>
@@ -418,9 +447,9 @@ export const BusinessSelectionView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => logoInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-light-primary text-light-on-primary text-label-md hover:opacity-95"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary text-[14px] font-semibold hover:opacity-95"
                     >
-                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                         upload
                       </span>
                       <span>{editingFirm.logoDataUrl ? 'Change Logo' : 'Upload Logo'}</span>
@@ -429,39 +458,46 @@ export const BusinessSelectionView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setEditingFirm({ ...editingFirm, logoDataUrl: undefined })}
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-light-error/40 text-light-error dark:text-dark-error text-label-md hover:bg-light-error-container/30"
+                        className="inline-flex items-center gap-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-light-error/40 text-light-error dark:text-dark-error text-[14px] font-semibold hover:bg-light-error-container/30"
                       >
-                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                           delete
                         </span>
                         <span>Remove</span>
                       </button>
                     )}
                   </div>
-                  <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-snug">
-                    Stored per firm. Prints cleanly on Invoices, Quotations, Challans, Credit/Debit Notes &amp; Letterhead. When blank, no placeholder box is printed.
+                  <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-snug">
+                    Stored per firm. Prints cleanly on Invoices, Quotations, Challans &amp; Letterhead.
                   </p>
                 </div>
               </div>
               {logoError && (
-                <p className="text-label-sm text-light-error dark:text-dark-error">{logoError}</p>
+                <p className="text-[12px] font-medium text-light-error dark:text-dark-error">{logoError}</p>
               )}
             </div>
 
+            {/* Full-Width Business Name */}
             <label className="flex flex-col gap-1.5">
-              <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Business / Firm Name *</span>
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Business / Firm Name *
+              </span>
               <input
                 required
                 type="text"
                 value={editingFirm.name}
                 onChange={(e) => setEditingFirm({ ...editingFirm, name: e.target.value })}
                 placeholder="e.g. Sahyadri Surgical Supplies"
-                className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] font-semibold focus:outline-none focus:ring-2 focus:ring-light-primary/35"
               />
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+            {/* Business Type + Owner Name */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <label className="flex flex-col gap-1.5">
-                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Type</span>
+                <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Business Type
+                </span>
                 <select
                   value={editingFirm.businessType}
                   onChange={(e) => {
@@ -480,7 +516,7 @@ export const BusinessSelectionView: React.FC = () => {
                       firmType: nextFirmType,
                     });
                   }}
-                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                  className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 >
                   <option value="Pharmacy / Medicine">Pharmacy / Medicine</option>
                   <option value="General Supplier">General Supplier</option>
@@ -491,80 +527,98 @@ export const BusinessSelectionView: React.FC = () => {
                 </select>
               </label>
               <label className="flex flex-col gap-1.5">
-                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Owner Name</span>
+                <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Owner / Proprietor Name
+                </span>
                 <input
                   type="text"
                   value={editingFirm.owner}
                   onChange={(e) => setEditingFirm({ ...editingFirm, owner: e.target.value })}
-                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                  placeholder="e.g. Rajesh Deshmukh"
+                  className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 />
               </label>
             </div>
-            <div className={`grid ${isPharmacyFirm(editingFirm) ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'} gap-3`}>
+
+            {/* GSTIN + Drug Licence (Pharmacy Only) */}
+            <div className={`grid ${isPharmacyFirm(editingFirm) ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'} gap-3.5`}>
               <label className="flex flex-col gap-1.5">
-                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">GSTIN</span>
+                <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  GSTIN
+                </span>
                 <input
                   type="text"
                   value={editingFirm.gstin}
                   onChange={(e) => setEditingFirm({ ...editingFirm, gstin: e.target.value.toUpperCase() })}
-                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                  placeholder="e.g. 27AABCM1234F1Z5"
+                  className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px] uppercase focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 />
               </label>
               {isPharmacyFirm(editingFirm) && (
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Drug Licence No</span>
+                  <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Drug Licence No
+                  </span>
                   <input
                     type="text"
                     value={editingFirm.drugLicence}
                     onChange={(e) => setEditingFirm({ ...editingFirm, drugLicence: e.target.value.toUpperCase() })}
-                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                    placeholder="e.g. MH-MZ4-20B-112233"
+                    className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px] uppercase focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                   />
                 </label>
               )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+            {/* Invoice Prefix + Jurisdiction */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <label className="flex flex-col gap-1.5">
-                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Invoice Prefix</span>
+                <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Invoice Prefix
+                </span>
                 <input
                   type="text"
                   value={editingFirm.invoicePrefix}
                   onChange={(e) => setEditingFirm({ ...editingFirm, invoicePrefix: e.target.value })}
-                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                  placeholder="e.g. INV/26-27/"
+                  className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 />
               </label>
               <label className="flex flex-col gap-1.5">
-                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Jurisdiction</span>
+                <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Jurisdiction
+                </span>
                 <input
                   type="text"
                   value={editingFirm.jurisdiction}
                   onChange={(e) => setEditingFirm({ ...editingFirm, jurisdiction: e.target.value })}
                   placeholder="Subject to Mumbai Jurisdiction"
-                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                  className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 />
               </label>
             </div>
 
             {/* 4 Separate Optional Bank Account Fields + Conditional Invoice Print Toggle */}
-            <div className="p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+            <div className="p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-label-md font-semibold text-light-primary dark:text-dark-primary">
+                <span className="text-[14px] font-bold text-light-primary dark:text-dark-primary">
                   Bank Account Details <span className="font-normal opacity-75">(Optional)</span>
                 </span>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer text-label-sm text-light-on-surface dark:text-dark-on-surface">
+                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px] text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface">
                   <input
                     type="checkbox"
                     checked={editingFirm.printBankDetails !== false}
                     onChange={(e) =>
                       setEditingFirm({ ...editingFirm, printBankDetails: e.target.checked })
                     }
-                    className="w-4 h-4 rounded accent-light-primary"
+                    className="w-5 h-5 rounded accent-light-primary"
                   />
                   <span>Print Bank Details on Invoice</span>
                 </label>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     1. Bank Name
                   </span>
                   <input
@@ -572,11 +626,11 @@ export const BusinessSelectionView: React.FC = () => {
                     value={editingFirm.bankName || ''}
                     onChange={(e) => setEditingFirm({ ...editingFirm, bankName: e.target.value })}
                     placeholder="e.g. HDFC Bank"
-                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-md"
+                    className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                   />
                 </label>
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     2. Account Number
                   </span>
                   <input
@@ -584,11 +638,11 @@ export const BusinessSelectionView: React.FC = () => {
                     value={editingFirm.bankAccount || ''}
                     onChange={(e) => setEditingFirm({ ...editingFirm, bankAccount: e.target.value })}
                     placeholder="e.g. 50200048219901"
-                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-mono-sm"
+                    className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                   />
                 </label>
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     3. IFSC Code
                   </span>
                   <input
@@ -598,11 +652,11 @@ export const BusinessSelectionView: React.FC = () => {
                       setEditingFirm({ ...editingFirm, bankIfsc: e.target.value.toUpperCase() })
                     }
                     placeholder="e.g. HDFC0000142"
-                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-mono-sm uppercase"
+                    className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-mono text-[15px] uppercase focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                   />
                 </label>
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     4. Bank Branch
                   </span>
                   <input
@@ -610,66 +664,55 @@ export const BusinessSelectionView: React.FC = () => {
                     value={editingFirm.bankBranch || ''}
                     onChange={(e) => setEditingFirm({ ...editingFirm, bankBranch: e.target.value })}
                     placeholder="e.g. Andheri East, Mumbai"
-                    className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-body-md"
+                    className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                   />
                 </label>
               </div>
-              <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 If unchecked or all 4 fields are left blank, the Bank Account section is completely hidden from printed &amp; PDF invoices.
               </p>
             </div>
+
+            {/* Full-Width Business Address */}
             <label className="flex flex-col gap-1.5">
-              <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">Business Address</span>
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Business Address
+              </span>
               <input
                 type="text"
                 value={editingFirm.address}
                 onChange={(e) => setEditingFirm({ ...editingFirm, address: e.target.value })}
-                className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                placeholder="Shop / Building, Street, City, PIN"
+                className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
               />
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+            {/* Phone + Email */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <label className="flex flex-col gap-1.5">
-                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Phone Number <span className="opacity-70">(Optional)</span>
+                <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Phone Number <span className="opacity-70 font-normal">(Optional)</span>
                 </span>
                 <input
                   type="tel"
                   value={editingFirm.phone || ''}
                   onChange={(e) => setEditingFirm({ ...editingFirm, phone: e.target.value })}
                   placeholder="e.g. +91 98201 44510"
-                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-mono-sm"
+                  className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 />
               </label>
               <label className="flex flex-col gap-1.5">
-                <span className="text-label-sm font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Email <span className="opacity-70">(Optional)</span>
+                <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Email <span className="opacity-70 font-normal">(Optional)</span>
                 </span>
                 <input
                   type="email"
                   value={editingFirm.email || ''}
                   onChange={(e) => setEditingFirm({ ...editingFirm, email: e.target.value })}
                   placeholder="e.g. billing@yourfirm.com"
-                  className="w-full min-h-[42px] px-3 py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                  className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                 />
               </label>
-            </div>
-            <div className="flex gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setLogoError(null);
-                  setEditingFirm(null);
-                }}
-                className="flex-1 min-h-[44px] py-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-label-md"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="flex-1 min-h-[44px] py-2.5 rounded-lg bg-light-primary text-light-on-primary text-label-lg"
-              >
-                Save Firm
-              </button>
             </div>
           </form>
         )}

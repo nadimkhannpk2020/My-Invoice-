@@ -11,6 +11,7 @@ import {
   parseFlexibleDate,
 } from '../utils/dateFyUtils';
 import { ScreenId } from '../types';
+import { UI_ACCENT_OPTIONS, UI_STYLE_PRESETS } from '../data/uiThemes';
 
 interface QuickActionDef {
   id: string;
@@ -50,6 +51,10 @@ export const DashboardView: React.FC = () => {
     navigate,
     darkMode,
     toggleDarkMode,
+    uiStyleId,
+    setUiStyleId,
+    uiAccentId,
+    setUiAccentId,
     language,
     toggleLanguage,
     t,
@@ -242,27 +247,27 @@ export const DashboardView: React.FC = () => {
 
         {/* Custom Date Range Picker (shown when Custom Date Range is selected) */}
         {periodId === 'custom' && (
-          <div className="p-3 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-end gap-3">
-            <label className="flex flex-col gap-1 flex-1 min-w-[130px]">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          <div className="p-3.5 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 From Date
               </span>
               <input
                 type="date"
                 value={customStart}
                 onChange={(e) => setCustomStart(e.target.value)}
-                className="h-9 px-2.5 rounded-md border border-light-outline dark:border-dark-outline bg-transparent text-body-md"
+                className="w-full min-h-[48px] px-3 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14px]"
               />
             </label>
-            <label className="flex flex-col gap-1 flex-1 min-w-[130px]">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 To Date
               </span>
               <input
                 type="date"
                 value={customEnd}
                 onChange={(e) => setCustomEnd(e.target.value)}
-                className="h-9 px-2.5 rounded-md border border-light-outline dark:border-dark-outline bg-transparent text-body-md"
+                className="w-full min-h-[48px] px-3 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14px]"
               />
             </label>
           </div>
@@ -755,67 +760,204 @@ export const DashboardView: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Settings Modal */}
-      <Modal open={settingsOpen} title="App Preferences & Firm Tools" onClose={() => setSettingsOpen(false)}>
-        <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between p-3 rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
-            <div>
-              <p className="text-title-md">Dark Mode Theme</p>
-              <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Switch between clinical light and slate dark mode
-              </p>
+      {/* Settings & App UI Appearance Modal */}
+      <Modal
+        open={settingsOpen}
+        title="Settings & App Appearance"
+        subtitle="14 UI Styles · 3 Accent Colors · Financial Year · Language"
+        fullScreenMobile
+        maxWidthClass="max-w-2xl"
+        onClose={() => setSettingsOpen(false)}
+        stickyFooter={
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(false)}
+            className="w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold"
+          >
+            Done
+          </button>
+        }
+      >
+        <div className="flex flex-col gap-5">
+          {/* 3 Curated Accent Colors */}
+          <div className="p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[15px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                  Brand Accent Color
+                </p>
+                <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Pairs cleanly with any of the 14 App UI interface styles below
+                </p>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={toggleDarkMode}
-              className="px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary text-label-md"
-            >
-              {darkMode ? 'Dark On' : 'Light On'}
-            </button>
+            <div className="grid grid-cols-3 gap-2.5">
+              {UI_ACCENT_OPTIONS.map((opt) => {
+                const active = uiAccentId === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setUiAccentId(opt.id)}
+                    className={`min-h-[52px] px-3 py-2.5 rounded-xl border flex items-center justify-center gap-2 text-[13px] font-semibold transition-all ${
+                      active
+                        ? 'border-2 border-light-primary dark:border-dark-primary bg-light-surface-container-lowest dark:bg-dark-surface-container-low shadow-sm'
+                        : 'border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest/60 dark:bg-dark-surface-container-low/60'
+                    }`}
+                  >
+                    <span
+                      className="w-4 h-4 rounded-full shrink-0 ring-2 ring-white dark:ring-slate-800 shadow-sm"
+                      style={{ backgroundColor: opt.swatch }}
+                    />
+                    <span className="truncate">{opt.name}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="flex items-center justify-between p-3 rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
-            <div>
-              <p className="text-title-md">Display Language</p>
-              <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Toggle English / Hindi (हिन्दी) labels
-              </p>
+
+          {/* 14 Distinct App UI Interface Presets */}
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[15px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                  App UI Interface Style ({UI_STYLE_PRESETS.length} Themes)
+                </p>
+                <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Switch card style, surface contrast, borders &amp; ERP density live
+                </p>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={toggleLanguage}
-              className="px-3 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-md"
-            >
-              {language === 'en' ? 'English' : 'हिन्दी'}
-            </button>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {UI_STYLE_PRESETS.map((preset) => {
+                const active = uiStyleId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setUiStyleId(preset.id)}
+                    className={`p-3 rounded-xl text-left transition-all flex flex-col gap-2 ${
+                      active
+                        ? 'border-2 border-light-primary dark:border-dark-primary bg-light-primary/5 dark:bg-dark-primary/10 shadow-sm'
+                        : 'border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low hover:border-light-primary/60'
+                    }`}
+                  >
+                    {/* Mini visual UI thumbnail */}
+                    <div
+                      className="w-full h-11 p-1.5 flex flex-col justify-between overflow-hidden"
+                      style={{
+                        backgroundColor: preset.previewBg,
+                        border: `1.5px solid ${preset.previewBorder}`,
+                        borderRadius: preset.previewRadius,
+                      }}
+                    >
+                      <div
+                        className="h-2 w-10 rounded-full"
+                        style={{ backgroundColor: preset.previewAccentBar }}
+                      />
+                      <div className="flex gap-1">
+                        <div
+                          className="h-4 flex-1"
+                          style={{
+                            backgroundColor: preset.previewCard,
+                            border: `1px solid ${preset.previewBorder}`,
+                            borderRadius: '3px',
+                          }}
+                        />
+                        <div
+                          className="h-4 flex-1"
+                          style={{
+                            backgroundColor: preset.previewCard,
+                            border: `1px solid ${preset.previewBorder}`,
+                            borderRadius: '3px',
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="text-[13px] font-bold text-light-on-surface dark:text-dark-on-surface truncate">
+                          {preset.name}
+                        </p>
+                        {active && (
+                          <span className="material-symbols-outlined text-[16px] text-light-primary dark:text-dark-primary shrink-0">
+                            check_circle
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant line-clamp-1 mt-0.5">
+                        {preset.tagline}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="p-3 rounded-md border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
-            <div>
-              <p className="text-title-md">Financial Year (Active: {activeFy === 'ALL' ? 'All FYs' : activeFy})</p>
-              <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Switch FY or enter a custom Financial Year manually
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <select
-                value={activeFy}
-                onChange={(e) => setActiveFy(e.target.value)}
-                className="flex-1 h-9 px-2.5 rounded-md border border-light-outline dark:border-dark-outline bg-transparent text-body-md"
+
+          {/* Dark Mode & Language Toggles */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex items-center justify-between p-3.5 rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant">
+              <div>
+                <p className="text-[14px] font-bold">Dark Mode</p>
+                <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Light / Dark toggle
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={toggleDarkMode}
+                className="min-h-[42px] px-4 rounded-xl bg-light-primary text-light-on-primary text-[13px] font-bold"
               >
-                {availableFys.map((fy) => (
-                  <option key={fy} value={fy}>
-                    {fy}
-                  </option>
-                ))}
-                <option value="ALL">All Financial Years</option>
-              </select>
+                {darkMode ? 'Dark On' : 'Light On'}
+              </button>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between p-3.5 rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant">
+              <div>
+                <p className="text-[14px] font-bold">Language</p>
+                <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  English / हिन्दी
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={toggleLanguage}
+                className="min-h-[42px] px-4 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-[13px] font-bold"
+              >
+                {language === 'en' ? 'English' : 'हिन्दी'}
+              </button>
+            </div>
+          </div>
+
+          {/* Financial Year Selector + Add Custom Financial Year */}
+          <div className="p-4 rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container flex flex-col gap-3">
+            <div>
+              <p className="text-[15px] font-bold">
+                Financial Year ({activeFy === 'ALL' ? 'All FYs' : activeFy})
+              </p>
+              <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Switch active FY or manually add any future financial year (e.g. 2028-29, 2029-30)
+              </p>
+            </div>
+            <select
+              value={activeFy}
+              onChange={(e) => setActiveFy(e.target.value)}
+              className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[15px] font-semibold"
+            >
+              {availableFys.map((fy) => (
+                <option key={fy} value={fy}>
+                  {fy}
+                </option>
+              ))}
+              <option value="ALL">All Financial Years</option>
+            </select>
+            <div className="flex flex-col sm:flex-row gap-2.5">
               <input
                 type="text"
                 value={manualFyInput}
                 onChange={(e) => setManualFyInput(e.target.value)}
-                placeholder="Manual FY (e.g. FY 2028-29)"
-                className="flex-1 h-9 px-2.5 rounded-md border border-light-outline dark:border-dark-outline bg-transparent text-body-md"
+                placeholder="Type custom FY (e.g. 2028-29 or 2029-30)"
+                className="flex-1 min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[15px] font-mono"
               />
               <button
                 type="button"
@@ -824,50 +966,58 @@ export const DashboardView: React.FC = () => {
                   addCustomFy(manualFyInput.trim());
                   setManualFyInput('');
                 }}
-                className="h-9 px-3 rounded-md bg-light-secondary text-light-on-secondary text-label-md"
+                className="min-h-[50px] px-5 rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold whitespace-nowrap"
               >
-                Apply FY
+                + Add Custom FY
               </button>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsOpen(false);
-              navigate('business-selection');
-            }}
-            className="w-full py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-lg"
-          >
-            Switch / Edit Business Firm
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              resetDemoData();
-              setSettingsOpen(false);
-            }}
-            className="w-full py-2.5 rounded-md bg-light-error-container text-light-on-error-container text-label-md"
-          >
-            Reset Demo Data
-          </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen(false);
+                navigate('business-selection');
+              }}
+              className="w-full min-h-[48px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold"
+            >
+              Switch / Edit Business Firm
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                resetDemoData();
+                setSettingsOpen(false);
+              }}
+              className="w-full min-h-[48px] rounded-xl bg-light-error-container text-light-on-error-container text-[14px] font-semibold"
+            >
+              Reset Demo Data
+            </button>
+          </div>
         </div>
       </Modal>
 
       {/* Customize Quick Actions Modal */}
-      <Modal open={customQuickOpen} title="Customize Quick Actions (Up to 8)" onClose={() => setCustomQuickOpen(false)}>
-        <div className="flex flex-col gap-2">
+      <Modal
+        open={customQuickOpen}
+        title="Customize Quick Actions (Up to 8)"
+        fullScreenMobile
+        onClose={() => setCustomQuickOpen(false)}
+      >
+        <div className="flex flex-col gap-2.5">
           {ALL_QUICK_ACTIONS.map((qa) => {
             const selected = (workspace.quickActionIds || []).includes(qa.id);
             return (
               <label
                 key={qa.id}
-                className="flex items-center justify-between p-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant cursor-pointer"
+                className="flex items-center justify-between min-h-[52px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant cursor-pointer"
               >
-                <span className="flex items-center gap-2.5">
+                <span className="flex items-center gap-3">
                   <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
                     {qa.icon}
                   </span>
-                  <span className="text-body-md font-medium">{qa.label}</span>
+                  <span className="text-[15px] font-medium">{qa.label}</span>
                 </span>
                 <input
                   type="checkbox"

@@ -105,12 +105,12 @@ export const MedicineMasterView: React.FC = () => {
       mrp,
       purRate,
       saleRate,
-      schedule: isPharmacy ? 'H' : 'OTC',
+      schedule: 'None',
       barcode: '',
       rackLocation: parsed.rackLocation || '',
       minStock: 20,
       reorderLevel: 50,
-      rxRequired: isPharmacy,
+      rxRequired: false,
       active: true,
       formType: isPharmacy ? 'pharma' : 'general',
     });
@@ -161,7 +161,7 @@ export const MedicineMasterView: React.FC = () => {
     >
       {/* Search */}
       <div className="relative">
-        <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-title-md" aria-hidden="true">
+        <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-[20px]" aria-hidden="true">
           search
         </span>
         <input
@@ -173,15 +173,16 @@ export const MedicineMasterView: React.FC = () => {
               ? 'Search brand, generic, rack/shelf, HSN, barcode...'
               : 'Search product name, SKU code, rack/shelf, HSN...'
           }
-          className="w-full pl-9 pr-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-body-md"
+          className="w-full min-h-[48px] pl-10 pr-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
         />
       </div>
 
       {/* Schedule Filter Chips (Pharmacy Only) */}
       {isPharmacy && (
-        <div className="flex gap-1.5 overflow-x-auto pb-1">
+        <div className="flex gap-2 overflow-x-auto pb-1">
           {[
             { id: 'ALL' as const, label: `All (${workspace.medicines.length})`, cls: 'bg-light-primary text-light-on-primary' },
+            { id: 'None' as const, label: 'None', cls: 'bg-light-surface-container text-light-on-surface-variant' },
             { id: 'H1' as const, label: 'Schedule H1', cls: 'bg-light-secondary-container text-light-on-secondary-container' },
             { id: 'H' as const, label: 'Schedule H', cls: 'bg-warning-container text-on-warning-container' },
             { id: 'X' as const, label: 'Schedule X', cls: 'bg-light-error-container text-light-on-error-container' },
@@ -223,19 +224,21 @@ export const MedicineMasterView: React.FC = () => {
               </div>
               <div className="flex flex-col items-end gap-1 shrink-0">
                 {isPharmacy ? (
-                  <span
-                    className={`px-2 py-0.5 rounded text-label-sm ${
-                      m.schedule === 'H1'
-                        ? 'bg-light-secondary-container text-light-on-secondary-container'
-                        : m.schedule === 'H'
-                          ? 'bg-warning-container text-on-warning-container'
-                          : m.schedule === 'X'
-                            ? 'bg-light-error-container text-light-on-error-container'
-                            : 'bg-light-surface-container text-light-on-surface-variant'
-                    }`}
-                  >
-                    {m.schedule === 'OTC' ? 'OTC' : `Sch ${m.schedule}`}
-                  </span>
+                  m.schedule && m.schedule !== 'None' ? (
+                    <span
+                      className={`px-2 py-0.5 rounded text-label-sm ${
+                        m.schedule === 'H1'
+                          ? 'bg-light-secondary-container text-light-on-secondary-container'
+                          : m.schedule === 'H'
+                            ? 'bg-warning-container text-on-warning-container'
+                            : m.schedule === 'X'
+                              ? 'bg-light-error-container text-light-on-error-container'
+                              : 'bg-light-surface-container text-light-on-surface-variant'
+                      }`}
+                    >
+                      {m.schedule === 'OTC' ? 'OTC' : `Sch ${m.schedule}`}
+                    </span>
+                  ) : null
                 ) : (
                   <span className="px-2 py-0.5 rounded text-label-sm bg-light-surface-container text-light-on-surface-variant font-mono">
                     {m.code}
@@ -301,6 +304,7 @@ export const MedicineMasterView: React.FC = () => {
       <Modal
         open={Boolean(rackItem)}
         title="Assign Rack / Shelf Location"
+        subtitle={rackItem?.name}
         onClose={() => setRackItem(null)}
       >
         {rackItem && (
@@ -311,33 +315,38 @@ export const MedicineMasterView: React.FC = () => {
               saveMedicine({ ...rest, rackLocation: rackInput.trim().toUpperCase() }, id);
               setRackItem(null);
             }}
-            className="flex flex-col gap-3"
+            className="flex flex-col gap-4"
           >
-            <p className="text-body-sm text-light-on-surface-variant">
-              Set optional rack/shelf location for <strong>{rackItem.name}</strong>. Updates both {itemLabel} Master and Batch Stock automatically.
+            <p className="text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Set optional rack/shelf location for <strong>{rackItem.name}</strong>. Syncs with {itemLabel} Master, Stock &amp; Sales screen lookup (never printed on invoice).
             </p>
-            <input
-              type="text"
-              value={rackInput}
-              onChange={(e) => setRackInput(e.target.value.toUpperCase())}
-              placeholder="e.g. R1-A, Shelf 2"
-              className="px-3 py-2 rounded-md border border-light-outline-variant bg-white dark:bg-dark-surface font-mono text-body-md uppercase"
-            />
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Rack / Shelf Code
+              </span>
+              <input
+                type="text"
+                value={rackInput}
+                onChange={(e) => setRackInput(e.target.value.toUpperCase())}
+                placeholder="e.g. R1-A, Shelf 2"
+                className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px] uppercase"
+              />
+            </label>
             {existingRacks.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {existingRacks.slice(0, 12).map((rack) => (
                   <button
                     key={rack}
                     type="button"
                     onClick={() => setRackInput(rack)}
-                    className="px-2 py-0.5 rounded bg-light-surface-container dark:bg-dark-surface-container text-[11px] font-mono border border-light-outline-variant"
+                    className="px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[12px] font-mono font-semibold border border-light-outline-variant dark:border-dark-outline-variant"
                   >
                     {rack}
                   </button>
                 ))}
               </div>
             )}
-            <div className="flex gap-2">
+            <div className="flex gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => {
@@ -345,13 +354,13 @@ export const MedicineMasterView: React.FC = () => {
                   saveMedicine({ ...rest, rackLocation: '' }, id);
                   setRackItem(null);
                 }}
-                className="px-4 py-2 rounded-md border border-light-outline-variant text-label-md"
+                className="min-h-[48px] px-4 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold"
               >
                 Clear
               </button>
               <button
                 type="submit"
-                className="flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg font-semibold"
+                className="flex-1 min-h-[48px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold"
               >
                 Save Rack Location
               </button>

@@ -93,11 +93,12 @@ function addFirmHeader(
   docTitle: string,
   rightLines: string[],
   showDrugLicence = true,
-  showLogo = true
+  showLogo = true,
+  accentRgb: [number, number, number] = [0, 21, 57]
 ): number {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pharmacy = isPharmacyFirm(firm);
-  doc.setFillColor(0, 21, 57); // #001539 Deep Royal Navy
+  doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
   doc.rect(0, 0, pageWidth, 27, 'F');
 
   let textX = 12;
@@ -151,11 +152,19 @@ export function generateInvoicePDFBlob(
   firm: FirmProfile,
   inv: SalesInvoiceRecord,
   customColumns?: ColumnConfig[],
-  options?: { showBank?: boolean; showSignatory?: boolean; showDrugLicence?: boolean; showLogo?: boolean }
+  options?: {
+    showBank?: boolean;
+    showSignatory?: boolean;
+    showDrugLicence?: boolean;
+    showLogo?: boolean;
+    accentRgb?: [number, number, number];
+    tableStyle?: string;
+  }
 ): Blob {
   const pharmacy = isPharmacyFirm(firm);
   const showDl = options?.showDrugLicence !== false;
   const showLogo = options?.showLogo !== false;
+  const accentRgb: [number, number, number] = options?.accentRgb || [0, 21, 57];
   const visibleCustomCols = (customColumns || []).filter((c) => c.visible && c.isCustom);
   const showBatchExp =
     pharmacy || inv.items.some((item) => Boolean(item.batchNo?.trim() || item.expiry?.trim()));
@@ -187,7 +196,8 @@ export function generateInvoicePDFBlob(
     'TAX INVOICE',
     [`Invoice No: ${inv.invoiceNo}`, `Date: ${inv.date}  |  ${inv.fy || firm.fy}`],
     showDl,
-    showLogo
+    showLogo,
+    accentRgb
   );
 
   // Buyer & Tax Mode block
@@ -272,9 +282,14 @@ export function generateInvoicePDFBlob(
       inv.taxMode === 'incl' ? afterDisc - taxable : afterDisc * ((item.gstPercent || 0) / 100);
     const grossAmt = inv.taxMode === 'incl' ? afterDisc : afterDisc + gstAmt;
 
+    const scheduleSuffix =
+      pharmacy && item.schedule && item.schedule !== 'None'
+        ? ` [${item.schedule === 'OTC' ? 'OTC' : `Sch ${item.schedule}`}]`
+        : '';
+
     return [
       String(idx + 1),
-      item.medicineName,
+      `${item.medicineName}${scheduleSuffix}`,
       ...(showBatchExp ? [item.batchNo || '-', item.expiry || '-'] : []),
       item.hsn || '-',
       item.freeQty > 0 ? `${item.qty}+${item.freeQty}` : String(item.qty),
@@ -303,13 +318,20 @@ export function generateInvoicePDFBlob(
     [qtyIdx + 6 + splOffset]: { halign: 'right', fontStyle: 'bold' },
   };
 
+  const autoTableTheme =
+    options?.tableStyle === 'striped-zebra'
+      ? 'striped'
+      : options?.tableStyle === 'minimal-lines' || options?.tableStyle === 'ruled-ledger'
+        ? 'plain'
+        : 'grid';
+
   runAutoTable(doc, {
     startY: y,
     head: [headers],
     body: tableRows,
     margin: { left: 12, right: 12 },
-    theme: 'grid',
-    headStyles: { fillColor: [0, 21, 57], textColor: [255, 255, 255], fontSize: 7.5 },
+    theme: autoTableTheme,
+    headStyles: { fillColor: accentRgb, textColor: [255, 255, 255], fontSize: 7.5 },
     bodyStyles: { fontSize: 7.5, textColor: [27, 27, 31] },
     columnStyles: colStyles,
   });
@@ -366,7 +388,7 @@ export function generateInvoicePDFBlob(
     sy += 5;
   });
 
-  doc.setFillColor(0, 106, 105); // #006A69 Teal
+  doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
   doc.rect(summaryX - 2, sy - 1, 68, 8, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
@@ -395,7 +417,8 @@ export function generatePurchasePDFBlob(
   const taxMode = purchase.taxMode || 'excl';
   const showBatchExp =
     pharmacy || purchase.items.some((it) => Boolean(it.batchNo?.trim() || it.expiry?.trim()));
-  const showSchedule = pharmacy && purchase.items.some((it) => Boolean(it.schedule));
+  const showSchedule =
+    pharmacy && purchase.items.some((it) => Boolean(it.schedule && it.schedule !== 'None'));
   const hasGenDisc =
     purchase.items.some((it) => (it.discountPercent || 0) > 0) || (purchase.genDiscountAmt || 0) > 0;
   const hasSplDisc =
@@ -509,7 +532,7 @@ export function generatePurchasePDFBlob(
       item.medicineName,
       item.pack || '-',
       ...(showBatchExp ? [item.batchNo || '-', item.expiry || '-'] : []),
-      ...(showSchedule ? [item.schedule || '-'] : []),
+      ...(showSchedule ? [item.schedule && item.schedule !== 'None' ? item.schedule : '-'] : []),
       item.hsn || '-',
       item.purRate.toFixed(2),
       String(item.qty),
@@ -676,9 +699,10 @@ export function generateLedgerPDFBlob(opts: {
 export function generateQuotationPDFBlob(
   firm: FirmProfile,
   quote: QuotationRecord,
-  options?: { showLogo?: boolean; showDrugLicence?: boolean }
+  options?: { showLogo?: boolean; showDrugLicence?: boolean; accentRgb?: [number, number, number] }
 ): Blob {
   const pharmacy = isPharmacyFirm(firm);
+  const accentRgb: [number, number, number] = options?.accentRgb || [0, 21, 57];
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   let y = addFirmHeader(
@@ -687,7 +711,8 @@ export function generateQuotationPDFBlob(
     'QUOTATION / ESTIMATE',
     [`Quote No: ${quote.quoteNo}`, `Valid Till: ${quote.validTill}`],
     options?.showDrugLicence !== false,
-    options?.showLogo !== false
+    options?.showLogo !== false,
+    accentRgb
   );
 
   doc.setFont('helvetica', 'bold');
@@ -727,9 +752,10 @@ export function generateQuotationPDFBlob(
 export function generateChallanPDFBlob(
   firm: FirmProfile,
   challan: DeliveryChallanRecord,
-  options?: { showLogo?: boolean; showDrugLicence?: boolean }
+  options?: { showLogo?: boolean; showDrugLicence?: boolean; accentRgb?: [number, number, number] }
 ): Blob {
   const pharmacy = isPharmacyFirm(firm);
+  const accentRgb: [number, number, number] = options?.accentRgb || [0, 21, 57];
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   let y = addFirmHeader(
@@ -738,7 +764,8 @@ export function generateChallanPDFBlob(
     'DELIVERY CHALLAN',
     [`Challan No: ${challan.challanNo}`, `Date: ${challan.date}  |  Status: ${challan.status}`],
     options?.showDrugLicence !== false,
-    options?.showLogo !== false
+    options?.showLogo !== false,
+    accentRgb
   );
 
   doc.setFillColor(246, 248, 252);

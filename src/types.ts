@@ -23,7 +23,7 @@ export type FirmIndustryType = 'pharmacy' | 'general' | 'autoparts';
 export type SupplyType = 'intra' | 'inter';
 export type TaxMode = 'excl' | 'incl';
 export type PaymentMode = 'Credit' | 'UPI' | 'Cash' | 'NEFT';
-export type DrugSchedule = 'H1' | 'H' | 'X' | 'OTC';
+export type DrugSchedule = 'None' | 'H1' | 'H' | 'X' | 'OTC';
 
 export type ColumnTarget =
   | 'pharma'

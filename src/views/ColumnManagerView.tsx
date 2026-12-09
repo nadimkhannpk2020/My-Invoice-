@@ -167,13 +167,13 @@ export const ColumnManagerView: React.FC = () => {
                 ? 'Enter custom column name (e.g. Rack No, Cold Chain, Doctor Ref)'
                 : 'Enter custom column name (e.g. Part No, Vehicle Model, Warranty, Color)'
             }
-            className="flex-1 px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-body-md"
+            className="flex-1 min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
           />
           <button
             type="submit"
-            className="px-4 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1"
+            className="min-h-[50px] px-5 py-2.5 rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
               add_circle
             </span>
             <span>Add &amp; Enable Column</span>
@@ -294,20 +294,22 @@ export const ColumnManagerView: React.FC = () => {
             setCustomLabel('');
             setCustomModalOpen(false);
           }}
-          className="flex flex-col gap-3"
+          className="flex flex-col gap-4"
         >
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant">Column Title</span>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Column Title *
+            </span>
             <input
               required
               type="text"
               value={customLabel}
               onChange={(e) => setCustomLabel(e.target.value)}
               placeholder="e.g. Part No, Rack No, Vehicle Model, Warranty"
-              className="px-3 py-2 rounded-md border border-light-outline-variant bg-white dark:bg-dark-surface text-body-md"
+              className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
             />
           </label>
-          <button type="submit" className="py-2.5 rounded-md bg-light-primary text-light-on-primary text-label-lg">
+          <button type="submit" className="min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold">
             Add &amp; Enable Column in {targets.find((tItem) => tItem.id === target)?.label}
           </button>
         </form>

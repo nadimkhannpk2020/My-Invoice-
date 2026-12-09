@@ -31,6 +31,8 @@ import {
   getFinancialYearFromDate,
   normalizeFyLabel,
 } from '../utils/dateFyUtils';
+import { getUiStyleById, UiAccentId } from '../data/uiThemes';
+import { InvoiceAccentId } from '../data/invoiceTemplates';
 
 const STORAGE_KEY = 'my_invoice_erp_state_v1';
 
@@ -68,6 +70,14 @@ interface AppContextValue {
   setScannedDraft: (draft: ScannedPurchaseDraft | null) => void;
   printThemeId: string;
   setPrintThemeId: (id: string) => void;
+  printColorId: InvoiceAccentId;
+  setPrintColorId: (id: InvoiceAccentId) => void;
+  uiStyleId: string;
+  setUiStyleId: (id: string) => void;
+  uiAccentId: UiAccentId;
+  setUiAccentId: (id: UiAccentId) => void;
+  saveSuccessBanner: { id: number; title: string; subtitle?: string } | null;
+  triggerSaveSuccess: (title: string, subtitle?: string) => void;
 
   // Actions
   saveSalesInvoice: (inv: Omit<SalesInvoiceRecord, 'id'>) => SalesInvoiceRecord;
@@ -119,6 +129,9 @@ export interface PersistedState {
   darkMode: boolean;
   language: 'en' | 'hi';
   printThemeId: string;
+  printColorId?: InvoiceAccentId;
+  uiStyleId?: string;
+  uiAccentId?: UiAccentId;
   activeFy?: string;
   customFys?: string[];
 }
@@ -314,6 +327,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [darkMode, setDarkMode] = useState<boolean>(initial.darkMode);
   const [language, setLanguage] = useState<'en' | 'hi'>(initial.language);
   const [printThemeId, setPrintThemeId] = useState<string>(initial.printThemeId || 'classic-pharma');
+  const [printColorId, setPrintColorId] = useState<InvoiceAccentId>(initial.printColorId || 'navy');
+  const [uiStyleId, setUiStyleIdState] = useState<string>(initial.uiStyleId || 'modern-rounded');
+  const [uiAccentId, setUiAccentId] = useState<UiAccentId>(initial.uiAccentId || 'navy');
   const [activeFy, setActiveFyState] = useState<string>(
     initial.activeFy ? normalizeFyLabel(initial.activeFy) : 'FY 2026-27'
   );
@@ -334,13 +350,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [scannedDraft, setScannedDraft] = useState<ScannedPurchaseDraft | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [saveSuccessBanner, setSaveSuccessBanner] = useState<{
+    id: number;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string>(() =>
     new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
   );
 
+  const setUiStyleId = (id: string) => {
+    setUiStyleIdState(id);
+    const preset = getUiStyleById(id);
+    if (preset.prefersDark) {
+      setDarkMode(true);
+    } else if (darkMode && (uiStyleId === 'dark-executive' || uiStyleId === 'midnight-indigo')) {
+      setDarkMode(false);
+    }
+  };
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-ui-style', uiStyleId);
+    document.documentElement.setAttribute('data-ui-accent', uiAccentId);
+  }, [uiStyleId, uiAccentId]);
 
   useEffect(() => {
     try {
@@ -351,6 +387,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         darkMode,
         language,
         printThemeId,
+        printColorId,
+        uiStyleId,
+        uiAccentId,
         activeFy,
         customFys,
       };
@@ -359,13 +398,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore quota error
     }
-  }, [firms, activeFirmId, workspaces, darkMode, language, printThemeId, activeFy, customFys]);
+  }, [firms, activeFirmId, workspaces, darkMode, language, printThemeId, printColorId, uiStyleId, uiAccentId, activeFy, customFys]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((curr) => (curr === msg ? null : curr));
     }, 3200);
+  };
+
+  const triggerSaveSuccess = (title: string, subtitle?: string) => {
+    const id = Date.now();
+    setSaveSuccessBanner({ id, title, subtitle });
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(32);
+      }
+    } catch {
+      // ignore unsupported vibrate
+    }
+    window.setTimeout(() => {
+      setSaveSuccessBanner((curr) => (curr?.id === id ? null : curr));
+    }, 1500);
   };
 
   const activeFirm = useMemo(
@@ -504,6 +558,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Saved profile for ${normalizedFirm.name}`);
+    triggerSaveSuccess('Business Profile Saved', normalizedFirm.name);
   };
 
   const toggleDarkMode = () => setDarkMode((d) => !d);
@@ -604,6 +659,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     setSelectedInvoiceId(newInv.id);
     showToast(`Saved ${newInv.invoiceNo} · Stock & Ledger updated`);
+    triggerSaveSuccess('Invoice Saved Successfully', `${newInv.invoiceNo} · ${newInv.customerName}`);
     return newInv;
   };
 
@@ -670,7 +726,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             mrp: item.mrp || Math.round(item.purRate * 1.35 * 100) / 100,
             purRate: item.purRate,
             saleRate: Math.round(item.purRate * 1.15 * 100) / 100,
-            schedule: isPharmacy && item.schedule ? item.schedule : 'OTC',
+            schedule: isPharmacy && item.schedule ? item.schedule : 'None',
             barcode: '',
             rackLocation: cleanRack,
             minStock: 20,
@@ -790,6 +846,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Posted ${newPur.purchaseNo} to ${itemLabel} Master, Stock & Supplier Ledger`);
+    triggerSaveSuccess('Purchase Saved Successfully', `${newPur.purchaseNo} · Stock Updated`);
     return newPur;
   };
 
@@ -822,6 +879,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     setEditingMedicineId(null);
     showToast(`Saved ${saved.name} to ${itemLabel} Master`);
+    triggerSaveSuccess(`${itemLabel} Saved`, saved.name);
     return saved;
   };
 
@@ -889,6 +947,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customers: [created, ...prev.customers],
     }));
     showToast(`Added customer ${created.name}`);
+    triggerSaveSuccess('Customer Saved', created.name);
     return created;
   };
 
@@ -912,6 +971,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customers: prev.customers.map((c) => (c.id === id ? updated : c)),
     }));
     showToast(`Updated customer ${updated.name}`);
+    triggerSaveSuccess('Customer Updated', updated.name);
     return updated;
   };
 
@@ -940,6 +1000,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       suppliers: [created, ...prev.suppliers],
     }));
     showToast(`Added supplier ${created.name}`);
+    triggerSaveSuccess('Supplier Saved', created.name);
     return created;
   };
 
@@ -1085,6 +1146,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Saved quotation ${saved.quoteNo}`);
+    triggerSaveSuccess('Quotation Saved', saved.quoteNo);
     return saved;
   };
 
@@ -1105,6 +1167,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Saved delivery challan ${saved.challanNo}`);
+    triggerSaveSuccess('Challan Saved', saved.challanNo);
     return saved;
   };
 
@@ -1287,6 +1350,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     showToast(`Posted ${created.noteNo} · Stock & Ledger updated`);
+    triggerSaveSuccess('Return Note Saved', created.noteNo);
   };
 
   const updateQuickActionIds = (ids: string[]) => {
@@ -1303,6 +1367,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         darkMode,
         language,
         printThemeId,
+        printColorId,
+        uiStyleId,
+        uiAccentId,
         activeFy,
         customFys,
       };
@@ -1310,6 +1377,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
       setLastSavedAt(now);
       showToast(`All ${firms.length} firm workspaces saved locally (${now})`);
+      triggerSaveSuccess('Workspace Saved', `All ${firms.length} firms synced locally`);
     } catch {
       showToast('Unable to write to local storage — export a JSON/Excel backup');
     }
@@ -1322,6 +1390,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     darkMode,
     language,
     printThemeId,
+    printColorId,
+    uiStyleId,
+    uiAccentId,
     activeFy,
     customFys,
   });
@@ -1340,6 +1411,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (typeof payload.darkMode === 'boolean') setDarkMode(payload.darkMode);
     if (payload.language === 'en' || payload.language === 'hi') setLanguage(payload.language);
     if (payload.printThemeId) setPrintThemeId(payload.printThemeId);
+    if (payload.printColorId) setPrintColorId(payload.printColorId);
+    if (payload.uiStyleId) setUiStyleIdState(payload.uiStyleId);
+    if (payload.uiAccentId) setUiAccentId(payload.uiAccentId);
     if (payload.activeFy) setActiveFyState(normalizeFyLabel(payload.activeFy));
     if (Array.isArray(payload.customFys)) setCustomFys(payload.customFys);
     const nextWs = payload.workspaces[nextFirmId];
@@ -1399,6 +1473,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setScannedDraft,
         printThemeId,
         setPrintThemeId,
+        printColorId,
+        setPrintColorId,
+        uiStyleId,
+        setUiStyleId,
+        uiAccentId,
+        setUiAccentId,
+        saveSuccessBanner,
+        triggerSaveSuccess,
         saveSalesInvoice,
         savePurchaseEntry,
         saveMedicine,

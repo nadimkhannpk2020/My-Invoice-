@@ -48,13 +48,13 @@ export const AddMedicineView: React.FC = () => {
   const [purRate, setPurRate] = useState<number>(existing?.purRate ?? (isPharmacy ? 152.0 : 0));
   const [saleRate, setSaleRate] = useState<number>(existing?.saleRate ?? (isPharmacy ? 168.0 : 0));
   const [schedule, setSchedule] = useState<DrugSchedule>(
-    existing?.schedule ?? (isPharmacy ? 'H' : 'OTC')
+    existing?.schedule ?? 'None'
   );
   const [barcode, setBarcode] = useState(existing?.barcode ?? '');
   const [rackLocation, setRackLocation] = useState(existing?.rackLocation ?? '');
   const [minStock, setMinStock] = useState<number>(existing?.minStock ?? 20);
   const [reorderLevel, setReorderLevel] = useState<number>(existing?.reorderLevel ?? 50);
-  const [rxRequired, setRxRequired] = useState<boolean>(existing?.rxRequired ?? isPharmacy);
+  const [rxRequired, setRxRequired] = useState<boolean>(existing?.rxRequired ?? false);
   const [active, setActive] = useState<boolean>(existing?.active ?? true);
 
   const handleVoiceFill = (transcript: string) => {
@@ -97,7 +97,7 @@ export const AddMedicineView: React.FC = () => {
         mrp,
         purRate,
         saleRate,
-        schedule: isPharmacy ? schedule : 'OTC',
+        schedule: isPharmacy ? schedule : 'None',
         barcode: barcode.trim(),
         rackLocation: rackLocation.trim().toUpperCase(),
         minStock,
@@ -327,10 +327,11 @@ export const AddMedicineView: React.FC = () => {
                     onChange={(e) => setSchedule(e.target.value as DrugSchedule)}
                     className={INPUT_CLS}
                   >
+                    <option value="None">None (Do Not Print)</option>
+                    <option value="OTC">OTC / General</option>
                     <option value="H">Schedule H</option>
                     <option value="H1">Schedule H1</option>
                     <option value="X">Schedule X</option>
-                    <option value="OTC">OTC / General</option>
                   </select>
                 </label>
               )}
@@ -404,13 +405,13 @@ export const AddMedicineView: React.FC = () => {
       <VoiceCommandModal
         open={voiceModalOpen}
         title={`Voice Fill ${itemLabel} Form`}
-        subtitle="Speak item name, pack, HSN, GST %, MRP, and rack location to auto-fill."
+        subtitle="Speak item name, pack, HSN, GST %, MRP, and rack location while watching fields update."
         placeholder={
           isPharmacy
             ? 'e.g. "Telma 40 pack 1x15 HSN 30049099 GST 12 MRP 224 rack R2-B"'
             : 'e.g. "Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1"'
         }
-        submitLabel="Auto-Fill Form Fields"
+        submitLabel="Auto-Fill Form"
         defaultLang={language === 'hi' ? 'hi-IN' : 'en-IN'}
         examplePhrases={
           isPharmacy
@@ -423,6 +424,59 @@ export const AddMedicineView: React.FC = () => {
                 'LED Flood Light 50W company Philips pack 1 Pc GST 18 MRP 1250 rack A3',
               ]
         }
+        guidedSteps={[
+          {
+            id: 'name',
+            label: `${itemLabel} Name`,
+            hint: `Speak ${itemLabel.toLowerCase()} name`,
+            currentValue: name || 'Empty',
+            onValue: (spoken) => setName(spoken.trim()),
+          },
+          {
+            id: 'pack',
+            label: 'Pack / Unit',
+            hint: isPharmacy ? 'e.g. "1x10" or "100 ml"' : 'e.g. "1 Pc" or "1 Box"',
+            currentValue: pack,
+            onValue: (spoken) => setPack(spoken.trim()),
+          },
+          {
+            id: 'hsn',
+            label: 'HSN / SAC Code',
+            hint: 'Speak HSN digits',
+            currentValue: hsn || 'Empty',
+            onValue: (spoken) => {
+              const digits = spoken.replace(/\D/g, '');
+              if (digits) setHsn(digits);
+            },
+          },
+          {
+            id: 'mrp',
+            label: 'MRP (₹)',
+            hint: 'Speak MRP number',
+            currentValue: mrp ? `₹${mrp}` : '0',
+            onValue: (spoken) => {
+              const num = parseFloat(spoken.replace(/[^0-9.]/g, ''));
+              if (Number.isFinite(num) && num >= 0) setMrp(num);
+            },
+          },
+          {
+            id: 'saleRate',
+            label: 'Selling Rate (₹)',
+            hint: 'Speak selling rate',
+            currentValue: saleRate ? `₹${saleRate}` : '0',
+            onValue: (spoken) => {
+              const num = parseFloat(spoken.replace(/[^0-9.]/g, ''));
+              if (Number.isFinite(num) && num >= 0) setSaleRate(num);
+            },
+          },
+          {
+            id: 'rack',
+            label: 'Rack / Shelf Location',
+            hint: 'e.g. "R1-A" or "Shelf 3"',
+            currentValue: rackLocation || 'Optional',
+            onValue: (spoken) => setRackLocation(spoken.trim().toUpperCase()),
+          },
+        ]}
         onClose={() => setVoiceModalOpen(false)}
         onApply={handleVoiceFill}
       />

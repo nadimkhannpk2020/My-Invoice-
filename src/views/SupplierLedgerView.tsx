@@ -307,16 +307,16 @@ export const SupplierLedgerView: React.FC = () => {
         title={`Pay Supplier · ${supplier.name}`}
         onClose={() => setShowPayModal(false)}
       >
-        <form onSubmit={handlePaySubmit} className="flex flex-col gap-3">
-          <div className="p-2.5 rounded-md bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-between text-body-sm tabular-nums">
-            <span>Net Payable</span>
-            <strong className="text-light-primary dark:text-dark-primary">
+        <form onSubmit={handlePaySubmit} className="flex flex-col gap-4">
+          <div className="p-3.5 rounded-xl bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-between text-[14px] tabular-nums">
+            <span className="font-medium">Net Payable</span>
+            <strong className="text-[16px] text-light-primary dark:text-dark-primary">
               {formatINR(supplier.currentBalance)} Cr
             </strong>
           </div>
 
-          <label className="flex flex-col gap-1">
-            <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
               Settlement Amount (₹) *
             </span>
             <input
@@ -327,19 +327,19 @@ export const SupplierLedgerView: React.FC = () => {
               value={payAmount}
               onChange={(e) => setPayAmount(e.target.value)}
               placeholder="25000"
-              className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md tabular-nums"
+              className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[16px] font-semibold tabular-nums"
             />
           </label>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          <div className="grid grid-cols-2 gap-3.5">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 Settlement Mode
               </span>
               <select
                 value={payMode}
                 onChange={(e) => setPayMode(e.target.value)}
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-md"
+                className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
               >
                 <option value="NEFT">NEFT</option>
                 <option value="RTGS">RTGS</option>
@@ -347,8 +347,8 @@ export const SupplierLedgerView: React.FC = () => {
                 <option value="UPI">UPI</option>
               </select>
             </label>
-            <label className="flex flex-col gap-1">
-              <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 UTR / Cheque Ref
               </span>
               <input
@@ -356,22 +356,22 @@ export const SupplierLedgerView: React.FC = () => {
                 value={payRef}
                 onChange={(e) => setPayRef(e.target.value)}
                 placeholder="Auto PAY-#"
-                className="px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container font-mono text-body-sm"
+                className="w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
               />
             </label>
           </div>
 
-          <div className="flex gap-2 pt-2">
+          <div className="flex gap-3 pt-1">
             <button
               type="button"
               onClick={() => setShowPayModal(false)}
-              className="flex-1 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-lg"
+              className="flex-1 min-h-[50px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-lg"
+              className="flex-1 min-h-[50px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[15px] font-bold"
             >
               Record Payout
             </button>

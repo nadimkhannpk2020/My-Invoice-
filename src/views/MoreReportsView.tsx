@@ -655,7 +655,7 @@ export const MoreReportsView: React.FC = () => {
   const handleDownloadJsonBackup = () => {
     const stamp = new Date().toISOString().slice(0, 10);
     downloadJSONBackup(`MY_INVOICE_Backup_${stamp}.json`, exportBackupPayload());
-    showToast('Downloaded full 5-firm JSON backup');
+    showToast('Downloaded full 8-firm JSON backup');
   };
 
   const handleRestoreJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -820,7 +820,7 @@ export const MoreReportsView: React.FC = () => {
     {
       screen: 'invoice-print-preview',
       title: 'Print Preview & Themes',
-      subtitle: '30 Templates · A4 / A5 Auto-Fit',
+      subtitle: '32 Layouts · A4 / A5 Auto-Fit',
       icon: 'print',
     },
     {
@@ -881,18 +881,97 @@ export const MoreReportsView: React.FC = () => {
         className="hidden"
       />
 
+      {/* Executive Business Overview KPI Cards */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Total Sales
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-light-primary/10 text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                trending_up
+              </span>
+            </span>
+          </div>
+          <span className="font-headline text-title-lg sm:text-headline-sm text-light-primary dark:text-dark-primary leading-tight">
+            {formatINR(metrics.totalSales)}
+          </span>
+          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {filteredSales.length} invoices · Tax {formatINR(metrics.outwardGst, false)}
+          </span>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Total Purchase
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-light-secondary/15 text-light-secondary dark:text-dark-secondary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                shopping_cart
+              </span>
+            </span>
+          </div>
+          <span className="font-headline text-title-lg sm:text-headline-sm text-light-secondary dark:text-dark-secondary leading-tight">
+            {formatINR(metrics.totalPurchase)}
+          </span>
+          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {filteredPurchases.length} bills · ITC {formatINR(metrics.inputCredit, false)}
+          </span>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-light-secondary-container/45 dark:bg-dark-secondary-container/30 border border-light-primary/25 dark:border-dark-primary/35 shadow-sm flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-light-on-secondary-container dark:text-dark-on-secondary-container">
+              Net GST Payable
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-light-primary text-light-on-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                account_balance
+              </span>
+            </span>
+          </div>
+          <span className="font-headline text-title-lg sm:text-headline-sm text-light-on-surface dark:text-dark-on-surface leading-tight">
+            {formatINR(metrics.netPayable)}
+          </span>
+          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Out {formatINR(metrics.outwardGst, false)} − ITC {formatINR(metrics.inputCredit, false)}
+          </span>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Stock Valuation
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                inventory_2
+              </span>
+            </span>
+          </div>
+          <span className="font-headline text-title-lg sm:text-headline-sm text-light-on-surface dark:text-dark-on-surface leading-tight">
+            {formatLakhs(metrics.stockValuation)}
+          </span>
+          <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Rec: {formatINR(metrics.receivables, false)} · Pay: {formatINR(metrics.payables, false)}
+          </span>
+        </div>
+      </section>
+
       {/* Dedicated Standalone GST Report Head Banner */}
-      <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-2 border-light-primary/30 dark:border-dark-primary/40 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-lg bg-light-primary text-light-on-primary flex items-center justify-center shrink-0">
+      <section className="p-4 sm:p-5 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-2 border-light-primary/25 dark:border-dark-primary/35 shadow-sm flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-light-primary text-light-on-primary flex items-center justify-center shrink-0 shadow-sm">
               <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                 account_balance
               </span>
             </div>
             <div>
               <h2 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
-                GST Report (Dedicated Section)
+                GST Report &amp; Tax Filings
               </h2>
               <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 GSTR-1 Outward, GSTR-3B Input Credit, Rate-Wise Tax Breakdown &amp; HSN Summary
@@ -902,7 +981,7 @@ export const MoreReportsView: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate('gst-report')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-md font-semibold"
+            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-md font-semibold shadow-sm"
           >
             <span>Open Full GST Report</span>
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -910,61 +989,26 @@ export const MoreReportsView: React.FC = () => {
             </span>
           </button>
         </div>
-
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 tabular-nums">
-          <div className="p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container">
-            <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              GSTR-1 Outward Tax
-            </span>
-            <span className="font-headline text-title-md text-light-primary dark:text-dark-primary">
-              {formatINR(metrics.outwardGst)}
-            </span>
-          </div>
-          <div className="p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container">
-            <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              GSTR-3B Input Credit
-            </span>
-            <span className="font-headline text-title-md text-light-secondary dark:text-dark-secondary">
-              {formatINR(metrics.inputCredit)}
-            </span>
-          </div>
-          <div className="p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container">
-            <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Net GST Payable
-            </span>
-            <span className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
-              {formatINR(metrics.netPayable)}
-            </span>
-          </div>
-          <div className="p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container">
-            <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Batch Stock Valuation
-            </span>
-            <span className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
-              {formatLakhs(metrics.stockValuation)}
-            </span>
-          </div>
-        </div>
       </section>
 
       {/* Expanded Business & Inventory Reports Section */}
-      <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <section className="p-4 sm:p-5 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <h2 className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
-              Business &amp; Inventory Reports
+            <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+              Central Register &amp; Business Reports
             </h2>
             <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Sales, Purchase, Sales Return, Purchase Return, Stock Valuation, Expiry/Reorder &amp; Party Balances
+              Sales, Purchase, Returns, Stock Valuation, Expiry/Reorder &amp; Party Balances
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleExportCurrentPDF}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary text-light-on-primary text-label-sm"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold shadow-sm"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 picture_as_pdf
               </span>
               <span>PDF</span>
@@ -972,9 +1016,9 @@ export const MoreReportsView: React.FC = () => {
             <button
               type="button"
               onClick={handleShareCurrentPDF}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-medium"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-md font-semibold"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 share
               </span>
               <span>Share</span>
@@ -982,19 +1026,19 @@ export const MoreReportsView: React.FC = () => {
             <button
               type="button"
               onClick={handleExportCurrentExcel}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-label-md font-semibold"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 table_view
               </span>
-              <span>Excel (.xlsx)</span>
+              <span>Excel</span>
             </button>
             <button
               type="button"
               onClick={handleExportCurrentCSV}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-sm hover:bg-light-surface-container"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-medium hover:bg-light-surface-container"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 download
               </span>
               <span>CSV</span>
@@ -1002,9 +1046,9 @@ export const MoreReportsView: React.FC = () => {
             <button
               type="button"
               onClick={requestDriveUploadCurrentReport}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 cloud_upload
               </span>
               <span>Drive</span>
@@ -1013,10 +1057,10 @@ export const MoreReportsView: React.FC = () => {
         </div>
 
         {/* Financial Year Selector Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-label-sm font-semibold text-light-primary dark:text-dark-primary flex items-center gap-1">
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-label-md font-semibold text-light-primary dark:text-dark-primary flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                 calendar_month
               </span>
               Financial Year:
@@ -1024,8 +1068,14 @@ export const MoreReportsView: React.FC = () => {
             <select
               aria-label="Filter Business Reports by Financial Year"
               value={activeFy}
-              onChange={(e) => setActiveFy(e.target.value)}
-              className="px-2.5 py-1 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-label-sm font-medium"
+              onChange={(e) => {
+                if (e.target.value === '__ADD_CUSTOM_FY__') {
+                  setShowManualFy(true);
+                  return;
+                }
+                setActiveFy(e.target.value);
+              }}
+              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px] font-semibold"
             >
               <option value="ALL">All Financial Years</option>
               {availableFys.map((fy) => (
@@ -1033,17 +1083,18 @@ export const MoreReportsView: React.FC = () => {
                   {fy}
                 </option>
               ))}
+              <option value="__ADD_CUSTOM_FY__">+ Add Custom Financial Year...</option>
             </select>
             {!showManualFy ? (
               <button
                 type="button"
                 onClick={() => setShowManualFy(true)}
-                className="px-2 py-1 rounded-md border border-dashed border-light-primary/50 text-[11px] font-medium text-light-primary dark:text-dark-primary"
+                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-dashed border-light-primary/60 text-label-md font-semibold text-light-primary dark:text-dark-primary"
               >
-                + Manual FY
+                + Custom FY
               </button>
             ) : (
-              <div className="inline-flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
                   value={manualFyInput}
@@ -1051,28 +1102,28 @@ export const MoreReportsView: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleSaveManualFy();
                   }}
-                  placeholder="FY 2027-28"
-                  className="w-28 px-2 py-1 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-label-sm"
+                  placeholder="e.g. 2028-29"
+                  className="w-36 min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px]"
                 />
                 <button
                   type="button"
                   onClick={handleSaveManualFy}
-                  className="px-2 py-1 rounded-md bg-light-primary text-light-on-primary text-[11px]"
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
                 >
                   Apply
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowManualFy(false)}
-                  className="px-1.5 py-1 text-[11px] text-light-on-surface-variant"
+                  className="min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant text-label-md text-light-on-surface-variant"
                 >
                   Cancel
                 </button>
               </div>
             )}
           </div>
-          <span className="text-[11px] text-light-on-surface-variant">
-            Period: <strong className="text-light-on-surface dark:text-dark-on-surface">{periodLabel}</strong>
+          <span className="text-[12px] text-light-on-surface-variant">
+            Active Period: <strong className="text-light-on-surface dark:text-dark-on-surface">{periodLabel}</strong>
           </span>
         </div>
 
@@ -1080,7 +1131,7 @@ export const MoreReportsView: React.FC = () => {
         <div
           role="tablist"
           aria-label="Business Reports"
-          className="flex gap-1.5 overflow-x-auto pb-1"
+          className="flex gap-2 overflow-x-auto pb-1"
         >
           {reportTabs.map((rt) => {
             const selected = activeReport === rt.id;
@@ -1091,13 +1142,22 @@ export const MoreReportsView: React.FC = () => {
                 role="tab"
                 aria-selected={selected}
                 onClick={() => setActiveReport(rt.id)}
-                className={`px-3 py-1.5 rounded-md text-label-sm whitespace-nowrap border transition-colors ${
+                className={`min-h-[44px] px-4 py-2 rounded-xl text-label-md font-semibold whitespace-nowrap border transition-all inline-flex items-center gap-2 ${
                   selected
-                    ? 'bg-light-primary text-light-on-primary border-light-primary dark:bg-dark-primary dark:text-dark-on-primary'
-                    : 'bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                    ? 'bg-light-primary text-light-on-primary border-light-primary dark:bg-dark-primary dark:text-dark-on-primary shadow-sm'
+                    : 'bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary/50'
                 }`}
               >
-                {rt.label} ({rt.count})
+                <span>{rt.label}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                    selected
+                      ? 'bg-white/20 text-white'
+                      : 'bg-light-surface-container-highest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface'
+                  }`}
+                >
+                  {rt.count}
+                </span>
               </button>
             );
           })}
@@ -1198,16 +1258,16 @@ export const MoreReportsView: React.FC = () => {
         )}
 
         {/* Summary KPI Bar for Selected Report */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container text-body-sm tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant/60 text-body-sm tabular-nums">
           <span className="font-semibold text-light-primary dark:text-dark-primary">
             {activeSheet.name} · {activeFirm.name}
             {(activeReport === 'sales' || activeReport === 'purchase') && (
               <span className="ml-2 text-[11px] font-normal text-light-secondary dark:text-dark-secondary">
-                (Click any row to open &amp; re-generate PDF)
+                (Tap any entry to inspect &amp; re-generate PDF)
               </span>
             )}
           </span>
-          <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          <span className="font-semibold text-light-on-surface dark:text-dark-on-surface">
             {activeReport === 'sales' && `Matching Sales: ${formatINR(searchedSalesTotals.totalSales)} (GST: ${formatINR(searchedSalesTotals.gst)})`}
             {activeReport === 'purchase' && `Matching Purchase: ${formatINR(searchedPurchaseTotals.totalPurchase)} (ITC: ${formatINR(searchedPurchaseTotals.itc)})`}
             {activeReport === 'sales-return' && `Total Credit Notes: ${formatINR(metrics.salesReturnsTotal)}`}
@@ -1218,18 +1278,127 @@ export const MoreReportsView: React.FC = () => {
           </span>
         </div>
 
-        {/* Active Report Table */}
-        <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant">
+        {/* Mobile-First Spacious Summary Cards (shown on phones) */}
+        <div className="md:hidden flex flex-col gap-2.5 tabular-nums">
+          {activeSheet.rows.map((row, rIdx) => {
+            const isClickable = activeReport === 'sales' || activeReport === 'purchase';
+            const handleCardClick = () => {
+              if (activeReport === 'sales') {
+                const inv = searchedSales[rIdx];
+                if (inv) setSelectedInvoiceForModal(inv);
+              } else if (activeReport === 'purchase') {
+                const pur = searchedPurchases[rIdx];
+                if (pur) setSelectedPurchaseForModal(pur);
+              }
+            };
+            const formatCell = (cell: string | number, cIdx: number) => {
+              const h = (activeSheet.headers[cIdx] || '').toLowerCase();
+              if (
+                typeof cell === 'number' &&
+                (h.includes('total') ||
+                  h.includes('amount') ||
+                  h.includes('value') ||
+                  h.includes('balance') ||
+                  h.includes('gst') ||
+                  h.includes('tax') ||
+                  h.includes('rate') ||
+                  h.includes('ptr') ||
+                  h.includes('mrp') ||
+                  h.includes('discount') ||
+                  h.includes('credit') ||
+                  h.includes('debit') ||
+                  h.includes('valuation'))
+              ) {
+                return formatINR(cell);
+              }
+              return String(cell ?? '—');
+            };
+            const primaryTitle = formatCell(row[0], 0);
+            const secondarySubtitle = row.length > 2 ? `${formatCell(row[2], 2)} · ${formatCell(row[1], 1)}` : formatCell(row[1], 1);
+            const lastIdx = row.length - 1;
+            const highlightVal = formatCell(row[lastIdx], lastIdx);
+            const highlightLabel = activeSheet.headers[lastIdx] || 'Value';
+
+            return (
+              <div
+                key={rIdx}
+                onClick={isClickable ? handleCardClick : undefined}
+                className={`p-3.5 rounded-2xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low/60 dark:bg-dark-surface-container/60 flex flex-col gap-2.5 ${
+                  isClickable ? 'active:scale-[0.99] cursor-pointer hover:border-light-primary' : ''
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-mono text-[13px] font-bold text-light-primary dark:text-dark-primary truncate">
+                      {primaryTitle}
+                    </p>
+                    <p className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+                      {secondarySubtitle}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wide text-light-on-surface-variant">
+                      {highlightLabel}
+                    </span>
+                    <span className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
+                      {highlightVal}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 text-[12px]">
+                  {row.slice(3, Math.min(row.length - 1, 9)).map((cell, offset) => {
+                    const actualIdx = offset + 3;
+                    return (
+                      <div key={actualIdx} className="min-w-0">
+                        <span className="block text-[10px] text-light-on-surface-variant truncate">
+                          {activeSheet.headers[actualIdx]}
+                        </span>
+                        <span className="font-medium text-light-on-surface dark:text-dark-on-surface truncate block">
+                          {formatCell(cell, actualIdx)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {isClickable && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCardClick();
+                    }}
+                    className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
+                  >
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                      picture_as_pdf
+                    </span>
+                    <span>Inspect &amp; Generate PDF</span>
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {activeSheet.rows.length === 0 && (
+            <div className="p-6 rounded-2xl border border-dashed border-light-outline-variant text-center text-body-sm text-light-on-surface-variant">
+              No matching records in {activeSheet.name} for {activeFirm.name}.
+            </div>
+          )}
+        </div>
+
+        {/* Active Report Table (Desktop / Tablet & Print) */}
+        <div className="hidden md:block w-full overflow-x-auto rounded-xl border border-light-outline-variant dark:border-dark-outline-variant">
           <table className="w-full text-left border-collapse text-body-sm tabular-nums">
             <thead className="bg-light-primary text-light-on-primary">
               <tr>
                 {activeSheet.headers.map((h) => (
-                  <th key={h} className="px-3 py-2 whitespace-nowrap text-label-sm">
+                  <th key={h} className="px-3.5 py-3 whitespace-nowrap text-label-sm font-semibold">
                     {h}
                   </th>
                 ))}
                 {(activeReport === 'sales' || activeReport === 'purchase') && (
-                  <th className="px-3 py-2 whitespace-nowrap text-label-sm text-right">
+                  <th className="px-3.5 py-3 whitespace-nowrap text-label-sm font-semibold text-right">
                     Open / PDF
                   </th>
                 )}
@@ -1260,7 +1429,7 @@ export const MoreReportsView: React.FC = () => {
                     {row.map((cell, cIdx) => (
                       <td
                         key={cIdx}
-                        className={`px-3 py-2 whitespace-nowrap ${
+                        className={`px-3.5 py-2.5 whitespace-nowrap ${
                           isClickable && cIdx === 0
                             ? 'font-mono font-semibold text-light-primary dark:text-dark-primary underline'
                             : ''
@@ -1285,16 +1454,16 @@ export const MoreReportsView: React.FC = () => {
                       </td>
                     ))}
                     {isClickable && (
-                      <td className="px-3 py-2 whitespace-nowrap text-right">
+                      <td className="px-3.5 py-2.5 whitespace-nowrap text-right">
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             handleRowClick();
                           }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-light-primary text-light-on-primary text-[11px] font-medium"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-light-primary text-light-on-primary text-[12px] font-semibold"
                         >
-                          <span className="material-symbols-outlined text-body-sm" aria-hidden="true">
+                          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                             picture_as_pdf
                           </span>
                           <span>View / PDF</span>
@@ -1308,7 +1477,7 @@ export const MoreReportsView: React.FC = () => {
                 <tr>
                   <td
                     colSpan={activeSheet.headers.length + (activeReport === 'sales' || activeReport === 'purchase' ? 1 : 0)}
-                    className="px-4 py-6 text-center text-light-on-surface-variant"
+                    className="px-4 py-8 text-center text-light-on-surface-variant"
                   >
                     No matching records in {activeSheet.name} for {activeFirm.name}.
                   </td>

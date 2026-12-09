@@ -475,7 +475,7 @@ export function parseSalesVoiceCommand(
       genDiscPercent: discMatch ? parseFloat(discMatch[1]) : isPharmacy ? 5 : 0,
       splDiscPercent: specialDisc,
       gstPercent: matchedMed?.gstPercent ?? (isPharmacy ? 12 : 18),
-      schedule: isPharmacy ? matchedMed?.schedule || 'OTC' : 'OTC',
+      schedule: isPharmacy ? matchedMed?.schedule || 'None' : 'None',
     });
   });
 

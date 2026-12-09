@@ -547,59 +547,90 @@ export const GSTReportView: React.FC = () => {
       }
     >
       {/* Top GST Position KPI Strip */}
-      <section className="grid grid-cols-2 md:grid-cols-4 gap-2.5 tabular-nums">
-        <div className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
-          <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            GSTR-1 Output Tax
-          </span>
-          <span className="font-headline text-title-lg text-light-primary dark:text-dark-primary">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              GSTR-1 Output Tax
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-light-primary/10 text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                receipt_long
+              </span>
+            </span>
+          </div>
+          <span className="font-headline text-title-lg sm:text-headline-sm text-light-primary dark:text-dark-primary leading-tight">
             {formatINR(gstData.totalOutputGst)}
           </span>
-          <span className="block text-[11px] text-light-on-surface-variant mt-0.5">
+          <span className="text-[11px] text-light-on-surface-variant">
             Taxable: {formatINR(gstData.outwardTaxable, false)}
           </span>
         </div>
-        <div className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
-          <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            GSTR-3B Input Credit (ITC)
-          </span>
-          <span className="font-headline text-title-lg text-light-secondary dark:text-dark-secondary">
+
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              GSTR-3B Input Credit
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-light-secondary/15 text-light-secondary dark:text-dark-secondary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                savings
+              </span>
+            </span>
+          </div>
+          <span className="font-headline text-title-lg sm:text-headline-sm text-light-secondary dark:text-dark-secondary leading-tight">
             {formatINR(gstData.inputCredit)}
           </span>
-          <span className="block text-[11px] text-light-on-surface-variant mt-0.5">
+          <span className="text-[11px] text-light-on-surface-variant">
             Purchases: {formatINR(gstData.purchaseTaxable, false)}
           </span>
         </div>
-        <div className="p-3.5 rounded-xl bg-light-secondary-container/60 dark:bg-dark-secondary-container/40 border border-light-outline-variant dark:border-dark-outline-variant">
-          <span className="block text-label-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">
-            {gstData.netGstPayable > 0 ? 'Net GST Payable' : 'ITC Credit Available'}
-          </span>
-          <span className="font-headline text-title-lg text-light-on-secondary-container dark:text-dark-on-secondary-container">
+
+        <div className="p-4 rounded-2xl bg-light-secondary-container/55 dark:bg-dark-secondary-container/35 border border-light-primary/25 dark:border-dark-primary/35 shadow-sm flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-light-on-secondary-container dark:text-dark-on-secondary-container">
+              {gstData.netGstPayable > 0 ? 'Net GST Payable' : 'ITC Credit Available'}
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-light-primary text-light-on-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                account_balance
+              </span>
+            </span>
+          </div>
+          <span className="font-headline text-title-lg sm:text-headline-sm text-light-on-secondary-container dark:text-dark-on-secondary-container leading-tight">
             {formatINR(gstData.netGstPayable > 0 ? gstData.netGstPayable : gstData.itcCarryForward)}
           </span>
-          <span className="block text-[11px] text-light-on-secondary-container/80 mt-0.5">
+          <span className="text-[11px] text-light-on-secondary-container/80">
             CGST {formatINR(gstData.totalCgst, false)} · SGST {formatINR(gstData.totalSgst, false)} · IGST {formatINR(gstData.totalIgst, false)}
           </span>
         </div>
-        <div className="p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
-          <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            Returns Adjustment
-          </span>
-          <span className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
+
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Returns Adjustment
+            </span>
+            <span className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                assignment_return
+              </span>
+            </span>
+          </div>
+          <span className="font-headline text-title-lg sm:text-headline-sm text-light-on-surface dark:text-dark-on-surface leading-tight">
             {formatINR(gstData.salesReturnAmt + gstData.purchaseReturnAmt, false)}
           </span>
-          <span className="block text-[11px] text-light-on-surface-variant mt-0.5">
+          <span className="text-[11px] text-light-on-surface-variant">
             CN: {formatINR(gstData.salesReturnAmt, false)} · DN: {formatINR(gstData.purchaseReturnAmt, false)}
           </span>
         </div>
       </section>
 
       {/* Financial Year, Export, Share & Google Drive Toolbar */}
-      <section className="no-print p-3 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-label-sm font-semibold text-light-primary dark:text-dark-primary flex items-center gap-1">
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+      <section className="no-print p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-label-md font-semibold text-light-primary dark:text-dark-primary flex items-center gap-1.5">
+              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                 calendar_month
               </span>
               Financial Year:
@@ -607,8 +638,14 @@ export const GSTReportView: React.FC = () => {
             <select
               aria-label="Filter GST Report by Financial Year"
               value={activeFy}
-              onChange={(e) => setActiveFy(e.target.value)}
-              className="px-2.5 py-1 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-label-sm font-medium"
+              onChange={(e) => {
+                if (e.target.value === '__ADD_CUSTOM_FY__') {
+                  setShowManualFy(true);
+                  return;
+                }
+                setActiveFy(e.target.value);
+              }}
+              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14px] font-semibold"
             >
               <option value="ALL">All Financial Years</option>
               {availableFys.map((fy) => (
@@ -616,17 +653,18 @@ export const GSTReportView: React.FC = () => {
                   {fy}
                 </option>
               ))}
+              <option value="__ADD_CUSTOM_FY__">+ Add Custom Financial Year...</option>
             </select>
             {!showManualFy ? (
               <button
                 type="button"
                 onClick={() => setShowManualFy(true)}
-                className="px-2 py-1 rounded-md border border-dashed border-light-primary/50 text-[11px] font-medium text-light-primary dark:text-dark-primary"
+                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-dashed border-light-primary/60 text-label-md font-semibold text-light-primary dark:text-dark-primary"
               >
-                + Manual FY
+                + Custom FY
               </button>
             ) : (
-              <div className="inline-flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
                   value={manualFyInput}
@@ -634,39 +672,39 @@ export const GSTReportView: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleSaveManualFy();
                   }}
-                  placeholder="FY 2027-28"
-                  className="w-28 px-2 py-1 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-transparent text-label-sm"
+                  placeholder="e.g. 2028-29"
+                  className="w-36 min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-transparent text-[14px]"
                 />
                 <button
                   type="button"
                   onClick={handleSaveManualFy}
-                  className="px-2 py-1 rounded-md bg-light-primary text-light-on-primary text-[11px]"
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold"
                 >
                   Apply
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowManualFy(false)}
-                  className="px-1.5 py-1 text-[11px] text-light-on-surface-variant"
+                  className="min-h-[44px] px-3 py-2 rounded-xl border border-light-outline-variant text-label-md text-light-on-surface-variant"
                 >
                   Cancel
                 </button>
               </div>
             )}
           </div>
-          <span className="text-[11px] text-light-on-surface-variant">
-            Showing {filteredSales.length} sales &amp; {filteredPurchases.length} purchases ({periodLabel})
+          <span className="text-[12px] text-light-on-surface-variant">
+            Showing <strong>{filteredSales.length}</strong> sales &amp; <strong>{filteredPurchases.length}</strong> purchases ({periodLabel})
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleExportCurrentPDF}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary text-label-sm"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold shadow-sm"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 picture_as_pdf
               </span>
               <span>Export PDF</span>
@@ -674,9 +712,9 @@ export const GSTReportView: React.FC = () => {
             <button
               type="button"
               onClick={handleShareCurrentPDF}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-medium"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-md font-semibold"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 share
               </span>
               <span>Share PDF</span>
@@ -684,9 +722,9 @@ export const GSTReportView: React.FC = () => {
             <button
               type="button"
               onClick={handleExportFullExcel}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-label-md font-semibold"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 table_view
               </span>
               <span>Excel (.xlsx)</span>
@@ -694,9 +732,9 @@ export const GSTReportView: React.FC = () => {
             <button
               type="button"
               onClick={handleExportCurrentCSV}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-label-sm hover:bg-light-surface-container"
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-medium hover:bg-light-surface-container"
             >
-              <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 download
               </span>
               <span>CSV</span>
@@ -705,9 +743,9 @@ export const GSTReportView: React.FC = () => {
               <button
                 type="button"
                 onClick={handleRequestDriveUpload}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
               >
-                <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                   cloud_upload
                 </span>
                 <span>Save to Drive</span>
@@ -720,7 +758,7 @@ export const GSTReportView: React.FC = () => {
               />
             )}
           </div>
-          <div className="flex items-center gap-2 text-body-sm">
+          <div className="flex items-center gap-3 text-body-sm">
             {driveConnected && driveUser && (
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-light-on-surface-variant truncate max-w-[180px]">
@@ -738,7 +776,7 @@ export const GSTReportView: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('more-reports')}
-              className="text-label-sm text-light-primary dark:text-dark-primary underline"
+              className="text-label-md font-semibold text-light-primary dark:text-dark-primary underline"
             >
               All Business Reports
             </button>
@@ -750,7 +788,7 @@ export const GSTReportView: React.FC = () => {
       <div
         role="tablist"
         aria-label="GST Report Sections"
-        className="flex items-center gap-1 border-b border-light-outline-variant dark:border-dark-outline-variant overflow-x-auto"
+        className="flex items-center gap-2 overflow-x-auto pb-1"
       >
         {(
           [
@@ -768,10 +806,10 @@ export const GSTReportView: React.FC = () => {
               role="tab"
               aria-selected={active}
               onClick={() => setTab(item.id)}
-              className={`px-3 py-2 border-b-2 whitespace-nowrap text-label-md transition-colors ${
+              className={`min-h-[44px] px-4 py-2 rounded-xl border whitespace-nowrap text-label-md font-semibold transition-all ${
                 active
-                  ? 'border-light-primary text-light-primary dark:border-dark-primary dark:text-dark-primary font-semibold'
-                  : 'border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  ? 'bg-light-primary text-light-on-primary border-light-primary dark:bg-dark-primary dark:text-dark-on-primary shadow-sm'
+                  : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary/50'
               }`}
             >
               {item.label}
@@ -783,18 +821,71 @@ export const GSTReportView: React.FC = () => {
       {/* TAB 1: Rate-Wise Breakdown & Tax Liability */}
       {tab === 'summary' && (
         <section className="print-only-sheet flex flex-col gap-3">
-          <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
+          {/* Mobile Rate-Wise Cards */}
+          <div className="md:hidden print:hidden flex flex-col gap-2.5 tabular-nums">
+            {gstData.rateRows.map((row) => {
+              const outTax = row.cgst + row.sgst + row.igst;
+              const netSlab = outTax - row.inputGst;
+              return (
+                <div
+                  key={row.rate}
+                  className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-light-primary/10 text-light-primary dark:text-dark-primary font-headline text-title-sm">
+                      {row.rate}% GST Slab
+                    </span>
+                    <div className="text-right">
+                      <span className="block text-[10px] uppercase text-light-on-surface-variant">Net Slab Tax</span>
+                      <span className="font-headline text-title-md text-light-on-surface dark:text-dark-on-surface">
+                        {formatINR(netSlab)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 text-[12px]">
+                    <div>
+                      <span className="block text-[10px] text-light-on-surface-variant">Outward Taxable</span>
+                      <span className="font-semibold">{formatINR(row.outwardTaxable)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-light-on-surface-variant">Output Tax</span>
+                      <span className="font-semibold">{formatINR(outTax)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-light-on-surface-variant">CGST / SGST / IGST</span>
+                      <span className="font-medium">
+                        {formatINR(row.cgst, false)} / {formatINR(row.sgst, false)} / {formatINR(row.igst, false)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-light-on-surface-variant">Purchase ITC</span>
+                      <span className="font-semibold text-light-secondary dark:text-dark-secondary">
+                        {formatINR(row.inputGst)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {gstData.rateRows.length === 0 && (
+              <div className="p-6 rounded-2xl border border-dashed border-light-outline-variant text-center text-body-sm text-light-on-surface-variant">
+                No taxable invoices or purchases recorded in {activeFirm.name} yet.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block print:block w-full overflow-x-auto rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
             <table className="w-full text-left border-collapse text-body-sm tabular-nums">
               <thead className="bg-light-primary text-light-on-primary">
                 <tr>
-                  <th className="px-3 py-2.5 whitespace-nowrap">GST Slab</th>
-                  <th className="px-3 py-2.5 whitespace-nowrap text-right">Outward Taxable</th>
-                  <th className="px-3 py-2.5 whitespace-nowrap text-right">CGST</th>
-                  <th className="px-3 py-2.5 whitespace-nowrap text-right">SGST</th>
-                  <th className="px-3 py-2.5 whitespace-nowrap text-right">IGST</th>
-                  <th className="px-3 py-2.5 whitespace-nowrap text-right">Output Tax</th>
-                  <th className="px-3 py-2.5 whitespace-nowrap text-right">Purchase ITC</th>
-                  <th className="px-3 py-2.5 whitespace-nowrap text-right">Net Slab Tax</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap">GST Slab</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Outward Taxable</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">CGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">SGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">IGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Output Tax</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Purchase ITC</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Net Slab Tax</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
@@ -803,16 +894,16 @@ export const GSTReportView: React.FC = () => {
                   const netSlab = outTax - row.inputGst;
                   return (
                     <tr key={row.rate}>
-                      <td className="px-3 py-2.5 font-semibold">{row.rate}% GST</td>
-                      <td className="px-3 py-2.5 text-right">{formatINR(row.outwardTaxable)}</td>
-                      <td className="px-3 py-2.5 text-right">{formatINR(row.cgst)}</td>
-                      <td className="px-3 py-2.5 text-right">{formatINR(row.sgst)}</td>
-                      <td className="px-3 py-2.5 text-right">{formatINR(row.igst)}</td>
-                      <td className="px-3 py-2.5 text-right font-medium">{formatINR(outTax)}</td>
-                      <td className="px-3 py-2.5 text-right text-light-secondary dark:text-dark-secondary">
+                      <td className="px-3.5 py-2.5 font-semibold">{row.rate}% GST</td>
+                      <td className="px-3.5 py-2.5 text-right">{formatINR(row.outwardTaxable)}</td>
+                      <td className="px-3.5 py-2.5 text-right">{formatINR(row.cgst)}</td>
+                      <td className="px-3.5 py-2.5 text-right">{formatINR(row.sgst)}</td>
+                      <td className="px-3.5 py-2.5 text-right">{formatINR(row.igst)}</td>
+                      <td className="px-3.5 py-2.5 text-right font-medium">{formatINR(outTax)}</td>
+                      <td className="px-3.5 py-2.5 text-right text-light-secondary dark:text-dark-secondary">
                         {formatINR(row.inputGst)}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-semibold">
+                      <td className="px-3.5 py-2.5 text-right font-semibold">
                         {formatINR(netSlab)}
                       </td>
                     </tr>
@@ -820,7 +911,7 @@ export const GSTReportView: React.FC = () => {
                 })}
                 {gstData.rateRows.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-4 py-6 text-center text-light-on-surface-variant">
+                    <td colSpan={8} className="px-4 py-8 text-center text-light-on-surface-variant">
                       No taxable invoices or purchases recorded in {activeFirm.name} yet.
                     </td>
                   </tr>
@@ -829,16 +920,16 @@ export const GSTReportView: React.FC = () => {
               {gstData.rateRows.length > 0 && (
                 <tfoot className="bg-light-surface-container-low dark:bg-dark-surface-container font-semibold">
                   <tr>
-                    <td className="px-3 py-2.5">Total</td>
-                    <td className="px-3 py-2.5 text-right">{formatINR(gstData.outwardTaxable)}</td>
-                    <td className="px-3 py-2.5 text-right">{formatINR(gstData.totalCgst)}</td>
-                    <td className="px-3 py-2.5 text-right">{formatINR(gstData.totalSgst)}</td>
-                    <td className="px-3 py-2.5 text-right">{formatINR(gstData.totalIgst)}</td>
-                    <td className="px-3 py-2.5 text-right">{formatINR(gstData.totalOutputGst)}</td>
-                    <td className="px-3 py-2.5 text-right text-light-secondary dark:text-dark-secondary">
+                    <td className="px-3.5 py-3">Total</td>
+                    <td className="px-3.5 py-3 text-right">{formatINR(gstData.outwardTaxable)}</td>
+                    <td className="px-3.5 py-3 text-right">{formatINR(gstData.totalCgst)}</td>
+                    <td className="px-3.5 py-3 text-right">{formatINR(gstData.totalSgst)}</td>
+                    <td className="px-3.5 py-3 text-right">{formatINR(gstData.totalIgst)}</td>
+                    <td className="px-3.5 py-3 text-right">{formatINR(gstData.totalOutputGst)}</td>
+                    <td className="px-3.5 py-3 text-right text-light-secondary dark:text-dark-secondary">
                       {formatINR(gstData.inputCredit)}
                     </td>
-                    <td className="px-3 py-2.5 text-right text-light-primary dark:text-dark-primary">
+                    <td className="px-3.5 py-3 text-right text-light-primary dark:text-dark-primary">
                       {formatINR(gstData.totalOutputGst - gstData.inputCredit)}
                     </td>
                   </tr>
@@ -851,157 +942,308 @@ export const GSTReportView: React.FC = () => {
 
       {/* TAB 2: GSTR-1 Outward Supplies */}
       {tab === 'gstr1' && (
-        <section className="print-only-sheet w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
-          <table className="w-full text-left border-collapse text-body-sm tabular-nums">
-            <thead className="bg-light-primary text-light-on-primary">
-              <tr>
-                <th className="px-3 py-2.5 whitespace-nowrap">Invoice No</th>
-                <th className="px-3 py-2.5 whitespace-nowrap">Date</th>
-                <th className="px-3 py-2.5 whitespace-nowrap">Customer / GSTIN</th>
-                <th className="px-3 py-2.5 whitespace-nowrap">Mode</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">Taxable</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">CGST</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">SGST</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">IGST</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">Invoice Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-              {filteredSales.map((inv) => (
-                <tr key={inv.id}>
-                  <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-light-primary dark:text-dark-primary">
-                    {inv.invoiceNo}
-                  </td>
-                  <td className="px-3 py-2.5 whitespace-nowrap">{inv.date}</td>
-                  <td className="px-3 py-2.5 whitespace-nowrap">
-                    <span className="font-medium block">{inv.customerName}</span>
-                    <span className="font-mono text-[10px] text-light-on-surface-variant">
-                      {inv.customerGstin || 'URP'}
+        <section className="print-only-sheet flex flex-col gap-3">
+          {/* Mobile GSTR-1 Cards */}
+          <div className="md:hidden print:hidden flex flex-col gap-2.5 tabular-nums">
+            {filteredSales.map((inv) => (
+              <div
+                key={inv.id}
+                className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-mono text-[13px] font-bold text-light-primary dark:text-dark-primary">
+                      {inv.invoiceNo}
+                    </p>
+                    <p className="font-semibold text-[14px] truncate">{inv.customerName}</p>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant">
+                      {inv.date} · GSTIN: {inv.customerGstin || 'URP'}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="block text-[10px] uppercase text-light-on-surface-variant">Invoice Total</span>
+                    <span className="font-headline text-title-md">{formatINR(inv.grandTotal)}</span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 text-[12px]">
+                  <div>
+                    <span className="block text-[10px] text-light-on-surface-variant">Taxable Value</span>
+                    <span className="font-semibold">{formatINR(inv.taxableValue)}</span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-light-on-surface-variant">Tax Mode</span>
+                    <span>
+                      {inv.supplyType === 'inter' ? 'Inter-State' : 'Intra-State'} ·{' '}
+                      {inv.taxMode === 'incl' ? 'Incl' : 'Excl'}
                     </span>
-                  </td>
-                  <td className="px-3 py-2.5 whitespace-nowrap text-[11px]">
-                    {inv.supplyType === 'inter' ? 'Inter' : 'Intra'} ·{' '}
-                    {inv.taxMode === 'incl' ? 'Incl' : 'Excl'}
-                  </td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(inv.taxableValue)}</td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(inv.cgstAmt)}</td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(inv.sgstAmt)}</td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(inv.igstAmt)}</td>
-                  <td className="px-3 py-2.5 text-right font-semibold">
-                    {formatINR(inv.grandTotal)}
-                  </td>
-                </tr>
-              ))}
-              {filteredSales.length === 0 && (
+                  </div>
+                  <div className="col-span-2">
+                    <span className="block text-[10px] text-light-on-surface-variant">CGST / SGST / IGST</span>
+                    <span className="font-medium">
+                      {formatINR(inv.cgstAmt)} / {formatINR(inv.sgstAmt)} / {formatINR(inv.igstAmt)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+            {filteredSales.length === 0 && (
+              <div className="p-6 rounded-2xl border border-dashed border-light-outline-variant text-center text-body-sm text-light-on-surface-variant">
+                No sales invoices recorded in {activeFirm.name} for {periodLabel}.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block print:block w-full overflow-x-auto rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
+            <table className="w-full text-left border-collapse text-body-sm tabular-nums">
+              <thead className="bg-light-primary text-light-on-primary">
                 <tr>
-                  <td colSpan={9} className="px-4 py-6 text-center text-light-on-surface-variant">
-                    No sales invoices recorded in {activeFirm.name} for {periodLabel}.
-                  </td>
+                  <th className="px-3.5 py-3 whitespace-nowrap">Invoice No</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap">Date</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap">Customer / GSTIN</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap">Mode</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Taxable</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">CGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">SGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">IGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Invoice Total</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                {filteredSales.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="px-3.5 py-2.5 whitespace-nowrap font-mono text-[12px] text-light-primary dark:text-dark-primary font-semibold">
+                      {inv.invoiceNo}
+                    </td>
+                    <td className="px-3.5 py-2.5 whitespace-nowrap">{inv.date}</td>
+                    <td className="px-3.5 py-2.5 whitespace-nowrap">
+                      <span className="font-medium block">{inv.customerName}</span>
+                      <span className="font-mono text-[10px] text-light-on-surface-variant">
+                        {inv.customerGstin || 'URP'}
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-2.5 whitespace-nowrap text-[12px]">
+                      {inv.supplyType === 'inter' ? 'Inter' : 'Intra'} ·{' '}
+                      {inv.taxMode === 'incl' ? 'Incl' : 'Excl'}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right">{formatINR(inv.taxableValue)}</td>
+                    <td className="px-3.5 py-2.5 text-right">{formatINR(inv.cgstAmt)}</td>
+                    <td className="px-3.5 py-2.5 text-right">{formatINR(inv.sgstAmt)}</td>
+                    <td className="px-3.5 py-2.5 text-right">{formatINR(inv.igstAmt)}</td>
+                    <td className="px-3.5 py-2.5 text-right font-semibold">
+                      {formatINR(inv.grandTotal)}
+                    </td>
+                  </tr>
+                ))}
+                {filteredSales.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="px-4 py-8 text-center text-light-on-surface-variant">
+                      No sales invoices recorded in {activeFirm.name} for {periodLabel}.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
       {/* TAB 3: GSTR-3B Input Tax Credit */}
       {tab === 'gstr3b' && (
-        <section className="print-only-sheet w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
-          <table className="w-full text-left border-collapse text-body-sm tabular-nums">
-            <thead className="bg-light-primary text-light-on-primary">
-              <tr>
-                <th className="px-3 py-2.5 whitespace-nowrap">Purchase / Inv No</th>
-                <th className="px-3 py-2.5 whitespace-nowrap">Date</th>
-                <th className="px-3 py-2.5 whitespace-nowrap">Supplier / GSTIN</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">Taxable Value</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">Input GST (ITC)</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">Net Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-              {filteredPurchases.map((pur) => {
-                const mode = pur.taxMode || 'excl';
-                const base =
-                  pur.taxableValue ??
-                  pur.items.reduce((s, it) => {
-                    const lb = it.qty * it.purRate;
-                    return s + (mode === 'incl' ? lb / (1 + it.gstPercent / 100) : lb);
-                  }, 0);
-                return (
-                  <tr key={pur.id}>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
-                      <span className="font-mono text-[11px] font-semibold block">{pur.purchaseNo}</span>
-                      <span className="font-mono text-[10px] text-light-on-surface-variant">
-                        {pur.supplierInvNo}
+        <section className="print-only-sheet flex flex-col gap-3">
+          {/* Mobile GSTR-3B Cards */}
+          <div className="md:hidden print:hidden flex flex-col gap-2.5 tabular-nums">
+            {filteredPurchases.map((pur) => {
+              const mode = pur.taxMode || 'excl';
+              const base =
+                pur.taxableValue ??
+                pur.items.reduce((s, it) => {
+                  const lb = it.qty * it.purRate;
+                  return s + (mode === 'incl' ? lb / (1 + it.gstPercent / 100) : lb);
+                }, 0);
+              return (
+                <div
+                  key={pur.id}
+                  className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono text-[13px] font-bold text-light-primary dark:text-dark-primary">
+                        {pur.purchaseNo} · {pur.supplierInvNo}
+                      </p>
+                      <p className="font-semibold text-[14px] truncate">{pur.supplierName}</p>
+                      <p className="font-mono text-[11px] text-light-on-surface-variant">
+                        {pur.date} · GSTIN: {pur.supplierGstin || 'URP'}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="block text-[10px] uppercase text-light-on-surface-variant">Net Total</span>
+                      <span className="font-headline text-title-md">{formatINR(pur.netTotal)}</span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 text-[12px]">
+                    <div>
+                      <span className="block text-[10px] text-light-on-surface-variant">Taxable Value</span>
+                      <span className="font-semibold">{formatINR(base)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-light-on-surface-variant">Input GST (ITC)</span>
+                      <span className="font-semibold text-light-secondary dark:text-dark-secondary">
+                        {formatINR(pur.gstInput)}
                       </span>
-                    </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">{pur.date}</td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
-                      <span className="font-medium block">{pur.supplierName}</span>
-                      <span className="font-mono text-[10px] text-light-on-surface-variant">
-                        {pur.supplierGstin || 'URP'}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5 text-right">{formatINR(base)}</td>
-                    <td className="px-3 py-2.5 text-right font-medium text-light-secondary dark:text-dark-secondary">
-                      {formatINR(pur.gstInput)}
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-semibold">
-                      {formatINR(pur.netTotal)}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {filteredPurchases.length === 0 && (
+              <div className="p-6 rounded-2xl border border-dashed border-light-outline-variant text-center text-body-sm text-light-on-surface-variant">
+                No purchase bills recorded in {activeFirm.name} for {periodLabel}.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block print:block w-full overflow-x-auto rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
+            <table className="w-full text-left border-collapse text-body-sm tabular-nums">
+              <thead className="bg-light-primary text-light-on-primary">
+                <tr>
+                  <th className="px-3.5 py-3 whitespace-nowrap">Purchase / Inv No</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap">Date</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap">Supplier / GSTIN</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Taxable Value</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Input GST (ITC)</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Net Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                {filteredPurchases.map((pur) => {
+                  const mode = pur.taxMode || 'excl';
+                  const base =
+                    pur.taxableValue ??
+                    pur.items.reduce((s, it) => {
+                      const lb = it.qty * it.purRate;
+                      return s + (mode === 'incl' ? lb / (1 + it.gstPercent / 100) : lb);
+                    }, 0);
+                  return (
+                    <tr key={pur.id}>
+                      <td className="px-3.5 py-2.5 whitespace-nowrap">
+                        <span className="font-mono text-[12px] font-semibold block">{pur.purchaseNo}</span>
+                        <span className="font-mono text-[10px] text-light-on-surface-variant">
+                          {pur.supplierInvNo}
+                        </span>
+                      </td>
+                      <td className="px-3.5 py-2.5 whitespace-nowrap">{pur.date}</td>
+                      <td className="px-3.5 py-2.5 whitespace-nowrap">
+                        <span className="font-medium block">{pur.supplierName}</span>
+                        <span className="font-mono text-[10px] text-light-on-surface-variant">
+                          {pur.supplierGstin || 'URP'}
+                        </span>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right">{formatINR(base)}</td>
+                      <td className="px-3.5 py-2.5 text-right font-medium text-light-secondary dark:text-dark-secondary">
+                        {formatINR(pur.gstInput)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-semibold">
+                        {formatINR(pur.netTotal)}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredPurchases.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-light-on-surface-variant">
+                      No purchase bills recorded in {activeFirm.name} for {periodLabel}.
                     </td>
                   </tr>
-                );
-              })}
-              {filteredPurchases.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="px-4 py-6 text-center text-light-on-surface-variant">
-                    No purchase bills recorded in {activeFirm.name} for {periodLabel}.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 
       {/* TAB 4: HSN-Wise Summary */}
       {tab === 'hsn' && (
-        <section className="print-only-sheet w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
-          <table className="w-full text-left border-collapse text-body-sm tabular-nums">
-            <thead className="bg-light-primary text-light-on-primary">
-              <tr>
-                <th className="px-3 py-2.5 whitespace-nowrap">HSN / SAC</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">Total Qty</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">Taxable Value</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">CGST</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">SGST</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">IGST</th>
-                <th className="px-3 py-2.5 whitespace-nowrap text-right">Total Tax</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-              {gstData.hsnRows.map((h) => (
-                <tr key={h.hsn}>
-                  <td className="px-3 py-2.5 font-mono font-semibold">{h.hsn}</td>
-                  <td className="px-3 py-2.5 text-right">{h.qty}</td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(h.taxable)}</td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(h.cgst)}</td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(h.sgst)}</td>
-                  <td className="px-3 py-2.5 text-right">{formatINR(h.igst)}</td>
-                  <td className="px-3 py-2.5 text-right font-semibold">
-                    {formatINR(h.cgst + h.sgst + h.igst)}
-                  </td>
-                </tr>
-              ))}
-              {gstData.hsnRows.length === 0 && (
+        <section className="print-only-sheet flex flex-col gap-3">
+          {/* Mobile HSN Cards */}
+          <div className="md:hidden print:hidden flex flex-col gap-2.5 tabular-nums">
+            {gstData.hsnRows.map((h) => (
+              <div
+                key={h.hsn}
+                className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[14px] font-bold text-light-primary dark:text-dark-primary">
+                    HSN {h.hsn}
+                  </span>
+                  <div className="text-right">
+                    <span className="block text-[10px] uppercase text-light-on-surface-variant">Total Tax</span>
+                    <span className="font-headline text-title-md">
+                      {formatINR(h.cgst + h.sgst + h.igst)}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 text-[12px]">
+                  <div>
+                    <span className="block text-[10px] text-light-on-surface-variant">Total Qty</span>
+                    <span className="font-semibold">{h.qty}</span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-light-on-surface-variant">Taxable Value</span>
+                    <span className="font-semibold">{formatINR(h.taxable)}</span>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="block text-[10px] text-light-on-surface-variant">CGST / SGST / IGST</span>
+                    <span>
+                      {formatINR(h.cgst)} / {formatINR(h.sgst)} / {formatINR(h.igst)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+            {gstData.hsnRows.length === 0 && (
+              <div className="p-6 rounded-2xl border border-dashed border-light-outline-variant text-center text-body-sm text-light-on-surface-variant">
+                No HSN entries recorded yet.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block print:block w-full overflow-x-auto rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
+            <table className="w-full text-left border-collapse text-body-sm tabular-nums">
+              <thead className="bg-light-primary text-light-on-primary">
                 <tr>
-                  <td colSpan={7} className="px-4 py-6 text-center text-light-on-surface-variant">
-                    No HSN entries recorded yet.
-                  </td>
+                  <th className="px-3.5 py-3 whitespace-nowrap">HSN / SAC</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Total Qty</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Taxable Value</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">CGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">SGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">IGST</th>
+                  <th className="px-3.5 py-3 whitespace-nowrap text-right">Total Tax</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                {gstData.hsnRows.map((h) => (
+                  <tr key={h.hsn}>
+                    <td className="px-3.5 py-2.5 font-mono font-semibold">{h.hsn}</td>
+                    <td className="px-3.5 py-2.5 text-right">{h.qty}</td>
+                    <td className="px-3.5 py-2.5 text-right">{formatINR(h.taxable)}</td>
+                    <td className="px-3.5 py-2.5 text-right">{formatINR(h.cgst)}</td>
+                    <td className="px-3.5 py-2.5 text-right">{formatINR(h.sgst)}</td>
+                    <td className="px-3.5 py-2.5 text-right">{formatINR(h.igst)}</td>
+                    <td className="px-3.5 py-2.5 text-right font-semibold">
+                      {formatINR(h.cgst + h.sgst + h.igst)}
+                    </td>
+                  </tr>
+                ))}
+                {gstData.hsnRows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-light-on-surface-variant">
+                      No HSN entries recorded yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 

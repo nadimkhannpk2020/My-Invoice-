@@ -1,12 +1,38 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="96" fill="#001539"/>
-  <rect x="136" y="102" width="212" height="284" rx="14" fill="#FFFFFF"/>
-  <rect x="168" y="144" width="148" height="16" rx="6" fill="#001539"/>
-  <rect x="168" y="182" width="148" height="16" rx="6" fill="#001539"/>
-  <rect x="168" y="220" width="148" height="16" rx="6" fill="#001539"/>
-  <rect x="168" y="258" width="104" height="16" rx="6" fill="#001539"/>
-  <rect x="168" y="296" width="84" height="16" rx="6" fill="#001539"/>
-  <circle cx="332" cy="340" r="68" fill="#001539"/>
-  <circle cx="332" cy="340" r="58" fill="#00A8A5"/>
-  <path d="M304 340L324 360L362 318" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#071F5A"/>
+      <stop offset="55%" stop-color="#0B2E78"/>
+      <stop offset="100%" stop-color="#0D3C8F"/>
+    </linearGradient>
+    <linearGradient id="badgeGrad" x1="312" y1="318" x2="444" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22C55E"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-12%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#020B24" flood-opacity="0.35"/>
+    </filter>
+    <filter id="badgeShadow" x="-20%" y="-20%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#020B24" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- Royal Navy Squircle Background -->
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)"/>
+
+  <!-- Crisp White Invoice Document Sheet -->
+  <rect x="116" y="76" width="272" height="360" rx="26" fill="#FFFFFF" filter="url(#cardShadow)"/>
+
+  <!-- Top Document Header Lines -->
+  <rect x="150" y="114" width="204" height="16" rx="5" fill="#0B2A70"/>
+  <rect x="150" y="144" width="128" height="10" rx="4" fill="#1D4491" opacity="0.88"/>
+
+  <!-- Bold Unmistakable Teal Rupee Symbol (₹) -->
+  <g fill="#00897B">
+    <path d="M196 196 H318 L307 216 H279 C283 222 285 228 286 235 H316 L305 255 H285 C279 278 260 295 232 300 L294 374 H255 L195 301 V278 H222 C243 278 256 268 259 255 H196 L207 235 H258 C254 223 242 216 222 216 H186 L196 196 Z"/>
+  </g>
+
+  <!-- Emerald Verified Checkmark Badge -->
+  <circle cx="378" cy="384" r="68" fill="url(#badgeGrad)" filter="url(#badgeShadow)"/>
+  <path d="M346 385 L368 407 L412 361" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

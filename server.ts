@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,9 +11,13 @@ const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in the server environment.');
+    const err = new Error(
+      'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in environment settings to enable AI Bill Scanning.'
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
   }
   return new GoogleGenAI({
     apiKey,
@@ -25,12 +29,42 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+  } catch {
+    // Fallback: locate outermost JSON object in case prose wrapped the JSON
+  }
+
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1));
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '20mb' }));
+  app.use(express.json({ limit: '35mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      aiScannerConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
   });
 
   app.post('/api/scan-document', async (req, res) => {
@@ -42,7 +76,7 @@ async function startServer() {
       };
 
       if (!imageBase64 || !mimeType) {
-        res.status(400).json({ error: 'Missing imageBase64 or mimeType in request body.' });
+        res.status(400).json({ error: 'Missing image or PDF data in request. Please capture or upload a file again.' });
         return;
       }
 
@@ -70,6 +104,7 @@ async function startServer() {
           ],
         },
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
             'You are an accurate Indian GST invoice & purchase bill OCR extraction engine for pharmaceutical, general supply, and auto-parts distributors. Extract exact numbers and text visible in the document. Never invent or hallucinate line items that are not in the image.',
           responseMimeType: 'application/json',
@@ -106,54 +141,64 @@ async function startServer() {
         },
       });
 
-      const rawText = (response.text ?? '{}')
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
+      const rawText = response.text ?? '{}';
+      const parsed = extractJsonObject(rawText);
+      if (!parsed) {
         res.status(422).json({
-          error: 'Could not interpret the scanned bill cleanly. Please capture a sharper, well-lit image and try again.',
+          error:
+            'AI Vision returned an unreadable format for this photo. Please capture a sharper, straight-on image and tap Retry.',
         });
         return;
       }
 
       const toNum = (v: unknown): number => {
+        if (typeof v === 'string') {
+          const cleaned = v.replace(/[₹,%\s]/g, '');
+          const n = Number(cleaned);
+          return Number.isFinite(n) && n >= 0 ? n : 0;
+        }
         const n = Number(v);
         return Number.isFinite(n) && n >= 0 ? n : 0;
       };
-      const toStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+      const toStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : v != null ? String(v).trim() : '');
 
-      const rawItems = Array.isArray(parsed.lineItems) ? parsed.lineItems : [];
+      const rawItems = Array.isArray(parsed.lineItems)
+        ? parsed.lineItems
+        : Array.isArray(parsed.items)
+          ? parsed.items
+          : Array.isArray(parsed.products)
+            ? parsed.products
+            : [];
+
       const lineItems = rawItems
         .map((item: unknown) => {
           const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
           return {
-            medicineName: toStr(rec.medicineName),
-            manufacturer: toStr(rec.manufacturer),
-            pack: toStr(rec.pack),
-            batchNo: toStr(rec.batchNo),
-            expiry: toStr(rec.expiry),
-            qty: toNum(rec.qty) || 1,
-            freeQty: toNum(rec.freeQty),
+            medicineName: toStr(rec.medicineName ?? rec.itemName ?? rec.productName ?? rec.name),
+            manufacturer: toStr(rec.manufacturer ?? rec.brand ?? rec.mfg),
+            pack: toStr(rec.pack ?? rec.packing ?? rec.unit),
+            batchNo: toStr(rec.batchNo ?? rec.batch),
+            expiry: toStr(rec.expiry ?? rec.expDate ?? rec.exp),
+            qty: toNum(rec.qty ?? rec.quantity) || 1,
+            freeQty: toNum(rec.freeQty ?? rec.free),
             mrp: toNum(rec.mrp),
-            purchaseRate: toNum(rec.purchaseRate),
-            discountPercent: toNum(rec.discountPercent),
-            gstPercent: toNum(rec.gstPercent),
-            hsnCode: toStr(rec.hsnCode),
-            rackLocation: toStr(rec.rackLocation),
+            purchaseRate: toNum(rec.purchaseRate ?? rec.rate ?? rec.ptr),
+            discountPercent: toNum(rec.discountPercent ?? rec.discount ?? rec.discPercent),
+            gstPercent: toNum(rec.gstPercent ?? rec.gst ?? rec.taxPercent),
+            hsnCode: toStr(rec.hsnCode ?? rec.hsn),
+            rackLocation: toStr(rec.rackLocation ?? rec.rack),
           };
         })
         .filter((it) => Boolean(it.medicineName || it.purchaseRate > 0 || it.mrp > 0));
 
-      if (lineItems.length === 0) {
+      const supplierName = toStr(parsed.supplierName ?? parsed.supplier);
+      const supplierInvoiceNo = toStr(parsed.supplierInvoiceNo ?? parsed.invoiceNo ?? parsed.billNo);
+      const invoiceDate = toStr(parsed.invoiceDate ?? parsed.date);
+
+      if (lineItems.length === 0 && !supplierName && !supplierInvoiceNo) {
         res.status(422).json({
           error:
-            'No readable line items were detected in this image. Please capture a clearer, well-lit photo of the supplier bill or enter items manually.',
+            'No readable line items were detected in this image. Please capture a clearer, well-lit photo of the supplier bill or tap Add Row to enter manually.',
         });
         return;
       }
@@ -162,18 +207,64 @@ async function startServer() {
       const confidence =
         Number.isFinite(confidenceRaw) && confidenceRaw > 0
           ? Math.min(100, Math.round(confidenceRaw))
-          : 92;
+          : lineItems.length > 0
+            ? 92
+            : 65;
 
       res.json({
-        supplierName: toStr(parsed.supplierName),
-        supplierInvoiceNo: toStr(parsed.supplierInvoiceNo),
-        invoiceDate: toStr(parsed.invoiceDate),
+        supplierName,
+        supplierInvoiceNo,
+        invoiceDate,
         confidence,
         lineItems,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to analyze document with Gemini AI.';
-      res.status(500).json({ error: message });
+      const typedErr = err as Error & { status?: number; statusCode?: number; code?: string };
+      const rawMsg = typedErr?.message || 'Failed to analyze document with Gemini AI.';
+      const lower = rawMsg.toLowerCase();
+
+      if (typedErr?.statusCode === 503 || lower.includes('gemini_api_key')) {
+        res.status(503).json({
+          error:
+            'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in environment settings to enable AI Bill Scanning.',
+        });
+        return;
+      }
+      if (
+        typedErr?.status === 401 ||
+        typedErr?.status === 403 ||
+        lower.includes('api key not valid') ||
+        lower.includes('api_key_invalid') ||
+        lower.includes('permission denied')
+      ) {
+        res.status(401).json({
+          error: 'Gemini API authentication failed (invalid or restricted API key). Please verify GEMINI_API_KEY.',
+        });
+        return;
+      }
+      if (
+        typedErr?.status === 429 ||
+        lower.includes('resource_exhausted') ||
+        lower.includes('quota') ||
+        lower.includes('rate limit')
+      ) {
+        res.status(429).json({
+          error: 'Gemini API rate limit reached. Please wait a few seconds and tap Retry Scan.',
+        });
+        return;
+      }
+      if (
+        lower.includes('fetch failed') ||
+        lower.includes('econnrefused') ||
+        lower.includes('etimedout') ||
+        lower.includes('network')
+      ) {
+        res.status(502).json({
+          error: 'Could not reach Gemini AI Vision service. Check internet connectivity and tap Retry Scan.',
+        });
+        return;
+      }
+      res.status(500).json({ error: rawMsg });
     }
   });
 
