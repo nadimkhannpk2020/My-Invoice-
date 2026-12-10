@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BatchStockItem,
   ColumnConfig,
@@ -45,6 +45,16 @@ import {
   reverseSalesStockImpact,
   syncMedicinesWithBatches,
 } from '../utils/stockSyncUtils';
+import { useAuth } from './AuthContext';
+import {
+  buildMetaFingerprint,
+  CloudSyncState,
+  loadUserCloudState,
+  pushChangedCloudState,
+  pushFullCloudState,
+  SESSION_CLIENT_ID,
+  subscribeUserCloudState,
+} from '../services/cloudSyncService';
 
 const STORAGE_KEY = 'my_invoice_erp_state_v1';
 
@@ -150,6 +160,11 @@ interface AppContextValue {
   resetDemoData: () => void;
   lastSavedAt: string;
   saveStateNow: () => void;
+  cloudSyncState: CloudSyncState;
+  lastCloudSyncAt: string | null;
+  cloudSyncError: string | null;
+  isOnline: boolean;
+  syncCloudNow: () => Promise<void>;
   exportBackupPayload: () => PersistedState;
   importBackupPayload: (payload: PersistedState) => boolean;
   toastMessage: string | null;
@@ -433,6 +448,136 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
   );
 
+  // Firebase Auth + Cloud Firestore two-way sync state
+  const { user } = useAuth();
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>(() =>
+    user ? 'syncing' : 'local'
+  );
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+
+  const cloudHydratedUidRef = useRef<string | null>(null);
+  const lastPushedMetaFpRef = useRef<string>('');
+  const lastPushedFirmFpsRef = useRef<Record<string, string>>({});
+  const pushDebounceRef = useRef<number | null>(null);
+
+  const currentPersistedPayload: PersistedState = useMemo(
+    () => ({
+      firms,
+      activeFirmId,
+      workspaces,
+      darkMode,
+      language,
+      printThemeId,
+      printColorId,
+      uiStyleId,
+      uiAccentId,
+      activeFy,
+      customFys,
+    }),
+    [
+      firms,
+      activeFirmId,
+      workspaces,
+      darkMode,
+      language,
+      printThemeId,
+      printColorId,
+      uiStyleId,
+      uiAccentId,
+      activeFy,
+      customFys,
+    ]
+  );
+
+  const latestStateRef = useRef<PersistedState>(currentPersistedPayload);
+  latestStateRef.current = currentPersistedPayload;
+
+  const formatSyncTime = () =>
+    new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+
+  const recordSyncedFingerprints = useCallback((state: PersistedState) => {
+    lastPushedMetaFpRef.current = buildMetaFingerprint(state);
+    const firmMap: Record<string, string> = {};
+    for (const f of state.firms) {
+      const ws = state.workspaces[f.id];
+      if (ws) {
+        firmMap[f.id] = JSON.stringify(ws);
+      }
+    }
+    lastPushedFirmFpsRef.current = firmMap;
+  }, []);
+
+  const applyHydratedCloudState = useCallback(
+    (incoming: PersistedState) => {
+      const normalized = normalizeAndMigrateState(incoming);
+      recordSyncedFingerprints(normalized);
+
+      setFirms(normalized.firms);
+      setActiveFirmIdState(normalized.activeFirmId);
+      setWorkspaces(normalized.workspaces);
+      setDarkMode(normalized.darkMode);
+      setLanguage(normalized.language);
+      setPrintThemeId(normalized.printThemeId || 'classic-pharma');
+      if (normalized.printColorId) setPrintColorId(normalized.printColorId);
+      if (normalized.uiStyleId) setUiStyleIdState(normalized.uiStyleId);
+      if (normalized.uiAccentId) {
+        setUiAccentId(
+          (normalized.uiAccentId as string) === 'parrot-green'
+            ? 'light-green'
+            : normalized.uiAccentId
+        );
+      }
+      if (normalized.activeFy) setActiveFyState(normalizeFyLabel(normalized.activeFy));
+      if (Array.isArray(normalized.customFys)) setCustomFys(normalized.customFys);
+
+      const nextWs = normalized.workspaces[normalized.activeFirmId];
+      setSelectedCustomerId((prev) =>
+        nextWs?.customers?.some((c) => c.id === prev) ? prev : nextWs?.customers?.[0]?.id ?? ''
+      );
+      setSelectedSupplierId((prev) =>
+        nextWs?.suppliers?.some((s) => s.id === prev) ? prev : nextWs?.suppliers?.[0]?.id ?? ''
+      );
+      setSelectedInvoiceId((prev) =>
+        nextWs?.salesInvoices?.some((inv) => inv.id === prev)
+          ? prev
+          : nextWs?.salesInvoices?.[0]?.id ?? ''
+      );
+
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        // ignore quota error
+      }
+    },
+    [recordSyncedFingerprints]
+  );
+
+  // Track browser / Capacitor online-offline transitions
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      if (user) {
+        setCloudSyncState((prev) => (prev === 'offline-pending' ? 'syncing' : prev));
+      }
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      if (user) {
+        setCloudSyncState('offline-pending');
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [user]);
+
   const setUiStyleId = (id: string) => {
     setUiStyleIdState(id);
     const preset = getUiStyleById(id);
@@ -454,25 +599,247 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     try {
-      const payload: PersistedState = {
-        firms,
-        activeFirmId,
-        workspaces,
-        darkMode,
-        language,
-        printThemeId,
-        printColorId,
-        uiStyleId,
-        uiAccentId,
-        activeFy,
-        customFys,
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(currentPersistedPayload));
       setLastSavedAt(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
     } catch {
       // ignore quota error
     }
-  }, [firms, activeFirmId, workspaces, darkMode, language, printThemeId, printColorId, uiStyleId, uiAccentId, activeFy, customFys]);
+  }, [currentPersistedPayload]);
+
+  // Initial pull / safe first-time migration & live two-way Firestore subscription per authenticated user
+  useEffect(() => {
+    if (!user) {
+      cloudHydratedUidRef.current = null;
+      lastPushedMetaFpRef.current = '';
+      lastPushedFirmFpsRef.current = {};
+      if (pushDebounceRef.current) {
+        window.clearTimeout(pushDebounceRef.current);
+        pushDebounceRef.current = null;
+      }
+      setCloudSyncState('local');
+      setCloudSyncError(null);
+      return;
+    }
+
+    let cancelled = false;
+    let unsubCloud: (() => void) | null = null;
+    const uid = user.uid;
+    const email = user.email;
+
+    cloudHydratedUidRef.current = null;
+    setCloudSyncState('syncing');
+    setCloudSyncError(null);
+
+    const bootstrapCloudSync = async () => {
+      try {
+        const loaded = await loadUserCloudState(uid);
+        if (cancelled) return;
+
+        if (loaded.exists && loaded.payload) {
+          // Existing cloud account: pull cloud data onto this device without overwriting newer cloud state
+          applyHydratedCloudState(loaded.payload);
+          cloudHydratedUidRef.current = uid;
+          setLastCloudSyncAt(formatSyncTime());
+          setCloudSyncState(loaded.fromCache && !navigator.onLine ? 'offline-pending' : 'synced');
+          showToast(`Synced cloud data for ${email || 'your account'}`);
+        } else {
+          // First-time login on a new cloud account: safely upload existing local session to users/{uid}
+          const localSnapshot = normalizeAndMigrateState(latestStateRef.current);
+          recordSyncedFingerprints(localSnapshot);
+          cloudHydratedUidRef.current = uid;
+
+          if (!navigator.onLine) {
+            setCloudSyncState('offline-pending');
+            pushFullCloudState(uid, email, localSnapshot, SESSION_CLIENT_ID)
+              .then(() => {
+                if (!cancelled) {
+                  setCloudSyncState('synced');
+                  setLastCloudSyncAt(formatSyncTime());
+                }
+              })
+              .catch((err) => {
+                if (!cancelled) {
+                  setCloudSyncState('error');
+                  setCloudSyncError(err instanceof Error ? err.message : 'Cloud upload failed');
+                }
+              });
+          } else {
+            await pushFullCloudState(uid, email, localSnapshot, SESSION_CLIENT_ID);
+            if (!cancelled) {
+              setCloudSyncState('synced');
+              setLastCloudSyncAt(formatSyncTime());
+              showToast(`Backed up all ${localSnapshot.firms.length} firms to cloud`);
+            }
+          }
+        }
+
+        if (cancelled) return;
+
+        // Subscribe for live two-way sync across Android & Desktop devices
+        unsubCloud = subscribeUserCloudState(uid, SESSION_CLIENT_ID, {
+          onRemotePatch: (patch) => {
+            if (cancelled) return;
+            const current = latestStateRef.current;
+            const mergedWorkspaces: Record<string, FirmWorkspaceData> = {
+              ...current.workspaces,
+              ...(patch.firms || {}),
+            };
+            const merged: PersistedState = {
+              firms: patch.meta?.firms && patch.meta.firms.length > 0 ? patch.meta.firms : current.firms,
+              activeFirmId: patch.meta?.activeFirmId || current.activeFirmId,
+              workspaces: mergedWorkspaces,
+              darkMode:
+                typeof patch.meta?.darkMode === 'boolean' ? patch.meta.darkMode : current.darkMode,
+              language:
+                patch.meta?.language === 'en' || patch.meta?.language === 'hi'
+                  ? patch.meta.language
+                  : current.language,
+              printThemeId: patch.meta?.printThemeId || current.printThemeId,
+              printColorId: patch.meta?.printColorId ?? current.printColorId,
+              uiStyleId: patch.meta?.uiStyleId ?? current.uiStyleId,
+              uiAccentId: patch.meta?.uiAccentId ?? current.uiAccentId,
+              activeFy: patch.meta?.activeFy ?? current.activeFy,
+              customFys: Array.isArray(patch.meta?.customFys)
+                ? patch.meta.customFys
+                : current.customFys,
+            };
+            applyHydratedCloudState(merged);
+            setLastCloudSyncAt(formatSyncTime());
+            setCloudSyncState(navigator.onLine ? 'synced' : 'offline-pending');
+          },
+          onMetadataChange: ({ fromCache, hasPendingWrites }) => {
+            if (cancelled) return;
+            if (!navigator.onLine) {
+              setCloudSyncState('offline-pending');
+            } else if (hasPendingWrites) {
+              setCloudSyncState('syncing');
+            } else if (!fromCache) {
+              setCloudSyncState('synced');
+              setLastCloudSyncAt(formatSyncTime());
+            }
+          },
+          onError: (err) => {
+            if (cancelled) return;
+            setCloudSyncState('error');
+            setCloudSyncError(err.message || 'Cloud sync listener error');
+          },
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setCloudSyncState('error');
+        setCloudSyncError(
+          err instanceof Error ? err.message : 'Unable to sync with Cloud Firestore'
+        );
+      }
+    };
+
+    bootstrapCloudSync();
+
+    return () => {
+      cancelled = true;
+      if (unsubCloud) unsubCloud();
+    };
+  }, [user, applyHydratedCloudState, recordSyncedFingerprints]);
+
+  // Debounced diff-based auto-push to Cloud Firestore whenever local data changes
+  useEffect(() => {
+    if (!user || cloudHydratedUidRef.current !== user.uid) return;
+
+    const payload = currentPersistedPayload;
+    const nextMetaFp = buildMetaFingerprint(payload);
+    const changedMeta = nextMetaFp !== lastPushedMetaFpRef.current;
+
+    const changedFirmIds: string[] = [];
+    const nextFirmFps: Record<string, string> = { ...lastPushedFirmFpsRef.current };
+    for (const firm of payload.firms) {
+      const ws = payload.workspaces[firm.id];
+      if (!ws) continue;
+      const fp = JSON.stringify(ws);
+      if (fp !== lastPushedFirmFpsRef.current[firm.id]) {
+        changedFirmIds.push(firm.id);
+        nextFirmFps[firm.id] = fp;
+      }
+    }
+
+    if (!changedMeta && changedFirmIds.length === 0) return;
+
+    if (pushDebounceRef.current) {
+      window.clearTimeout(pushDebounceRef.current);
+    }
+
+    pushDebounceRef.current = window.setTimeout(() => {
+      if (!user || cloudHydratedUidRef.current !== user.uid) return;
+
+      const prevMetaFp = lastPushedMetaFpRef.current;
+      const prevFirmFps = { ...lastPushedFirmFpsRef.current };
+
+      lastPushedMetaFpRef.current = nextMetaFp;
+      lastPushedFirmFpsRef.current = nextFirmFps;
+
+      if (!navigator.onLine) {
+        setCloudSyncState('offline-pending');
+      } else {
+        setCloudSyncState('syncing');
+      }
+      setCloudSyncError(null);
+
+      pushChangedCloudState(
+        user.uid,
+        user.email,
+        payload,
+        changedMeta,
+        changedFirmIds,
+        SESSION_CLIENT_ID
+      )
+        .then(() => {
+          setCloudSyncState('synced');
+          setLastCloudSyncAt(formatSyncTime());
+        })
+        .catch((err) => {
+          lastPushedMetaFpRef.current = prevMetaFp;
+          lastPushedFirmFpsRef.current = prevFirmFps;
+          setCloudSyncState('error');
+          setCloudSyncError(err instanceof Error ? err.message : 'Cloud sync failed');
+        });
+    }, 750);
+
+    return () => {
+      if (pushDebounceRef.current) {
+        window.clearTimeout(pushDebounceRef.current);
+        pushDebounceRef.current = null;
+      }
+    };
+  }, [user, currentPersistedPayload]);
+
+  const syncCloudNow = useCallback(async () => {
+    if (!user) return;
+    if (pushDebounceRef.current) {
+      window.clearTimeout(pushDebounceRef.current);
+      pushDebounceRef.current = null;
+    }
+    const payload = normalizeAndMigrateState(latestStateRef.current);
+    setCloudSyncError(null);
+    if (!navigator.onLine) {
+      setCloudSyncState('offline-pending');
+      showToast('Offline — changes saved locally and queued for cloud sync');
+      return;
+    }
+    setCloudSyncState('syncing');
+    try {
+      await pushFullCloudState(user.uid, user.email, payload, SESSION_CLIENT_ID);
+      recordSyncedFingerprints(payload);
+      cloudHydratedUidRef.current = user.uid;
+      const now = formatSyncTime();
+      setLastCloudSyncAt(now);
+      setCloudSyncState('synced');
+      showToast(`Cloud sync complete (${now})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sync with cloud';
+      setCloudSyncState('error');
+      setCloudSyncError(msg);
+      showToast(msg);
+    }
+  }, [user, recordSyncedFingerprints]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -1851,8 +2218,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
       setLastSavedAt(now);
-      showToast(`All ${firms.length} firm workspaces saved locally (${now})`);
-      triggerSaveSuccess('Workspace Saved', `All ${firms.length} firms synced locally`);
+      if (user) {
+        void syncCloudNow();
+        triggerSaveSuccess('Saved & Syncing', `All ${firms.length} firms syncing to cloud`);
+      } else {
+        showToast(`All ${firms.length} firm workspaces saved locally (${now})`);
+        triggerSaveSuccess('Workspace Saved', `All ${firms.length} firms synced locally`);
+      }
     } catch {
       showToast('Unable to write to local storage — export a JSON/Excel backup');
     }
@@ -2037,6 +2409,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resetDemoData,
         lastSavedAt,
         saveStateNow,
+        cloudSyncState,
+        lastCloudSyncAt,
+        cloudSyncError,
+        isOnline,
+        syncCloudNow,
         exportBackupPayload,
         importBackupPayload,
         toastMessage,

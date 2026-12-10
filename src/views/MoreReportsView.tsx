@@ -8,6 +8,7 @@ import {
   PendingDriveUpload,
 } from '../components/DriveUploadConfirmModal';
 import { ComplianceHubTab, PersistedState, useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import { PurchaseEntryRecord, SalesInvoiceRecord, ScreenId } from '../types';
 import {
   downloadCSV,
@@ -119,6 +120,11 @@ export const MoreReportsView: React.FC = () => {
     navigate,
     lastSavedAt,
     saveStateNow,
+    cloudSyncState,
+    lastCloudSyncAt,
+    cloudSyncError,
+    isOnline,
+    syncCloudNow,
     exportBackupPayload,
     importBackupPayload,
     createChallanFromInvoice,
@@ -128,6 +134,21 @@ export const MoreReportsView: React.FC = () => {
     showToast,
     t,
   } = useApp();
+
+  const { user: cloudUser, logout: logoutCloudUser, openAuthPrompt } = useAuth();
+  const [loggingOutCloud, setLoggingOutCloud] = useState(false);
+
+  const handleCloudLogout = async () => {
+    setLoggingOutCloud(true);
+    try {
+      await logoutCloudUser();
+      showToast('Signed out of cloud account');
+    } catch {
+      showToast('Unable to sign out right now');
+    } finally {
+      setLoggingOutCloud(false);
+    }
+  };
 
   const [activeReport, setActiveReport] = useState<ReportTab>('sales');
   const [activeAuditReport, setActiveAuditReport] = useState<BusinessAuditTab | null>(null);
@@ -1600,6 +1621,135 @@ export const MoreReportsView: React.FC = () => {
             </span>
             <span>Quick Backup</span>
           </button>
+        </div>
+
+        {/* (c) Cloud Account & Real-Time Firestore Sync Card */}
+        <div className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-sm text-white ${
+                !cloudUser
+                  ? 'bg-slate-600'
+                  : cloudSyncState === 'error'
+                    ? 'bg-rose-600'
+                    : cloudSyncState === 'offline-pending' || !isOnline
+                      ? 'bg-amber-600'
+                      : cloudSyncState === 'syncing'
+                        ? 'bg-blue-600'
+                        : 'bg-light-primary'
+              }`}
+            >
+              <span className="material-symbols-outlined text-[23px]" aria-hidden="true">
+                {!cloudUser
+                  ? 'cloud_off'
+                  : cloudSyncState === 'error'
+                    ? 'cloud_alert'
+                    : cloudSyncState === 'offline-pending' || !isOnline
+                      ? 'cloud_queue'
+                      : cloudSyncState === 'syncing'
+                        ? 'sync'
+                        : 'cloud_done'}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-headline text-[15px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                  {cloudUser ? 'Cloud Account' : 'Offline / Local Mode'}
+                </h2>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                    !cloudUser
+                      ? 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
+                      : cloudSyncState === 'error'
+                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200'
+                        : cloudSyncState === 'offline-pending' || !isOnline
+                          ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'
+                          : cloudSyncState === 'syncing'
+                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200'
+                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                  }`}
+                >
+                  {!cloudUser
+                    ? 'Local Only'
+                    : cloudSyncState === 'error'
+                      ? 'Sync Issue'
+                      : cloudSyncState === 'offline-pending' || !isOnline
+                        ? 'Offline · Auto-Sync Queued'
+                        : cloudSyncState === 'syncing'
+                          ? 'Syncing...'
+                          : 'Synced to Cloud'}
+                </span>
+              </div>
+
+              {cloudUser ? (
+                <>
+                  <p className="text-[12.5px] font-semibold text-light-primary dark:text-dark-primary truncate mt-0.5">
+                    {cloudUser.email}
+                  </p>
+                  <p className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                    {cloudSyncError
+                      ? cloudSyncError
+                      : lastCloudSyncAt
+                        ? `All 8 firms synced across Android & Desktop · Last synced ${lastCloudSyncAt}`
+                        : 'All 8 firms automatically synced across your devices'}
+                  </p>
+                </>
+              ) : (
+                <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                  Sign in with Email &amp; Password to sync all 8 firms, invoices, purchases, and batch stock across Android &amp; Desktop.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {cloudUser ? (
+              <>
+                <button
+                  type="button"
+                  disabled={cloudSyncState === 'syncing'}
+                  onClick={(e) => {
+                    triggerActionFeedback(e);
+                    void syncCloudNow();
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    sync
+                  </span>
+                  <span>Sync Now</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={loggingOutCloud}
+                  onClick={(e) => {
+                    triggerActionFeedback(e);
+                    void handleCloudLogout();
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-light-error/40 text-light-error hover:bg-light-error-container/30 text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    logout
+                  </span>
+                  <span>{loggingOutCloud ? 'Signing out...' : 'Logout'}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  triggerActionFeedback(e);
+                  openAuthPrompt();
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-light-primary hover:opacity-95 text-light-on-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+              >
+                <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                  cloud_upload
+                </span>
+                <span>Sign In / Cloud Sync</span>
+              </button>
+            )}
+          </div>
         </div>
       </section>
 

@@ -1,4 +1,4 @@
-import { getApp, getApps, initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -10,7 +10,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const DRIVE_APP_NAME = 'google-drive-oauth';
+const app =
+  getApps().find((a) => a.name === DRIVE_APP_NAME) ??
+  initializeApp(firebaseConfig, DRIVE_APP_NAME);
 const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();

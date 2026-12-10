@@ -4,7 +4,9 @@
  */
 
 import React from 'react';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppProvider, useApp } from './context/AppContext';
+import { AuthView } from './views/AuthView';
 import { BusinessSelectionView } from './views/BusinessSelectionView';
 import { DashboardView } from './views/DashboardView';
 import { SalesInvoiceView } from './views/SalesInvoiceView';
@@ -77,6 +79,40 @@ const ActiveScreenRouter: React.FC = () => {
   }
 };
 
+const AuthGate: React.FC = () => {
+  const { user, authLoading, localMode, authPromptOpen } = useAuth();
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen w-full bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface flex flex-col items-center justify-center gap-3 px-4">
+        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#0F2C59] to-[#0B6E4F] text-white shadow-lg flex items-center justify-center">
+          <span className="material-symbols-outlined text-[30px]" aria-hidden="true">
+            receipt_long
+          </span>
+        </div>
+        <p className="font-headline text-[17px] font-bold text-light-primary dark:text-dark-primary">
+          MY INVOICE
+        </p>
+        <p className="text-[12.5px] text-light-on-surface-variant">
+          Checking cloud session...
+        </p>
+      </div>
+    );
+  }
+
+  if ((!user && !localMode) || authPromptOpen) {
+    return <AuthView canDismissToLocal={localMode && authPromptOpen} />;
+  }
+
+  return (
+    <>
+      <SplashScreen />
+      <SaveSuccessOverlay />
+      <ActiveScreenRouter />
+    </>
+  );
+};
+
 export default function App() {
   const [sharedInvoice, setSharedInvoice] = React.useState(() => decodeDigitalInvoiceFromUrl());
 
@@ -98,10 +134,10 @@ export default function App() {
   }
 
   return (
-    <AppProvider>
-      <SplashScreen />
-      <SaveSuccessOverlay />
-      <ActiveScreenRouter />
-    </AppProvider>
+    <AuthProvider>
+      <AppProvider>
+        <AuthGate />
+      </AppProvider>
+    </AuthProvider>
   );
 }
