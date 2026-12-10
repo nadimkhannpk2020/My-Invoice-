@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import { ScreenId } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -160,6 +161,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     t,
     toastMessage,
     saveSuccessBanner,
+    errorAlert,
+    clearErrorAlert,
   } = useApp();
 
   const sidebarGroups = React.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
@@ -614,8 +617,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
         )}
       </div>
 
-      {/* Global Center-Screen Floating Confirmation Toast (shown when SaveSuccessOverlay is not active) */}
-      {toastMessage && !saveSuccessBanner && (
+      {/* Global Center-Screen Floating Confirmation Toast (shown when SaveSuccessOverlay & ErrorAlert are not active) */}
+      {toastMessage && !saveSuccessBanner && !errorAlert && (
         <div
           role="status"
           aria-live="polite"
@@ -627,6 +630,46 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           <span>{toastMessage}</span>
         </div>
       )}
+
+      {/* Global Center-Screen Red Error Alert (Duplicate Invoice / Purchase Bill Blocking) */}
+      {errorAlert &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="global-error-alert-title"
+            className="no-print fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-[2px]"
+            onClick={clearErrorAlert}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl bg-white dark:bg-[#1C1416] border-2 border-red-600 shadow-2xl overflow-hidden animate-page-enter"
+            >
+              <div className="bg-red-600 text-white px-5 py-3.5 flex items-center gap-2.5">
+                <span className="material-symbols-outlined text-[24px] shrink-0" aria-hidden="true">
+                  error
+                </span>
+                <h2 id="global-error-alert-title" className="font-headline text-[16px] font-bold leading-snug">
+                  {errorAlert.title}
+                </h2>
+              </div>
+              <div className="p-5 flex flex-col gap-4">
+                <p className="text-[14.5px] font-semibold text-red-700 dark:text-red-300 leading-relaxed">
+                  {errorAlert.message}
+                </p>
+                <button
+                  type="button"
+                  onClick={clearErrorAlert}
+                  className="w-full min-h-[46px] rounded-xl bg-red-600 hover:bg-red-700 text-white font-body text-[14.5px] font-bold shadow-sm transition-colors"
+                >
+                  OK, Got It
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
       {/* Add Custom Financial Year Modal (Mobile & Desktop) */}
       <Modal
         open={customFyModalOpen}

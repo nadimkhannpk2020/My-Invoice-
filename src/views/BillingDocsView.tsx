@@ -36,6 +36,9 @@ export const BillingDocsView: React.FC = () => {
     setDocHubTab,
     pendingDocPreview,
     clearPendingDocPreview,
+    previewChallanDraft,
+    setPreviewChallanDraft,
+    openChallanPreviewFromInvoice,
     saveLetterPad,
     saveQuotation,
     saveChallan,
@@ -128,17 +131,19 @@ export const BillingDocsView: React.FC = () => {
     setLetterBody(workspace.letterPad.body);
   }, [workspace.letterPad, activeFirm.id]);
 
-  // Auto-open full Delivery Challan Preview when generated from a Sales Invoice
+  // Auto-open full Delivery Challan Preview when generated or previewed from a Sales Invoice
   useEffect(() => {
     if (pendingDocPreview) {
-      if (docHubTab === 'challan' && workspace.challans[0]) {
+      if (docHubTab === 'challan' && previewChallanDraft) {
+        setChallanDraft(structuredClone(previewChallanDraft));
+      } else if (docHubTab === 'challan' && workspace.challans[0]) {
         setSelectedChallanId(workspace.challans[0].id);
         setChallanDraft(structuredClone(workspace.challans[0]));
       }
       setDocPreviewOpen(true);
       clearPendingDocPreview();
     }
-  }, [pendingDocPreview, docHubTab, workspace.challans, clearPendingDocPreview]);
+  }, [pendingDocPreview, docHubTab, previewChallanDraft, workspace.challans, clearPendingDocPreview]);
 
   // Return Note Modal state (Credit or Debit)
   const [noteModalType, setNoteModalType] = useState<'credit' | 'debit' | null>(null);
@@ -464,13 +469,17 @@ export const BillingDocsView: React.FC = () => {
     setChallanItemDraft(null);
   };
 
+  const isUnsavedChallanPreview = Boolean(challanDraft?.id?.startsWith('__preview_'));
+
   const handleSaveChallanDraft = () => {
     if (!challanDraft) return;
     const saved = saveChallan({
       ...challanDraft,
+      id: challanDraft.id.startsWith('__preview_') ? '' : challanDraft.id,
       vehicleNo: challanDraft.vehicleNo.trim() || 'Transport',
       receiverName: challanDraft.receiverName.trim() || 'Receiver',
     });
+    setPreviewChallanDraft(null);
     setSelectedChallanId(saved.id);
     setChallanDraft(structuredClone(saved));
   };
@@ -502,7 +511,6 @@ export const BillingDocsView: React.FC = () => {
     }
     if (docHubTab === 'letterpad') {
       const updated = { ...workspace.letterPad, toSubject: letterTo, body: letterBody };
-      saveLetterPad(updated);
       return {
         filename: `${activeFirm.initials}_Letterhead.pdf`,
         blob: generateLetterPadPDFBlob(activeFirm, updated),
@@ -580,10 +588,17 @@ export const BillingDocsView: React.FC = () => {
     setGenChallanOpen(true);
   };
 
+  const handlePreviewGenChallan = () => {
+    if (!activeInvoice) return;
+    openChallanPreviewFromInvoice(activeInvoice, genChallanForm);
+    setGenChallanOpen(false);
+  };
+
   const handleConfirmGenChallan = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeInvoice) return;
     const created = createChallanFromInvoice(activeInvoice, genChallanForm);
+    setPreviewChallanDraft(null);
     setSelectedChallanId(created.id);
     setChallanDraft(structuredClone(created));
     setGenChallanOpen(false);
@@ -2006,13 +2021,31 @@ export const BillingDocsView: React.FC = () => {
         fullScreenMobile
         maxWidthClass="max-w-xl"
         stickyFooter={
-          <button
-            type="submit"
-            form="hub-gen-challan-form"
-            className="w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-title-sm font-bold shadow-sm"
-          >
-            Create Delivery Challan
-          </button>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handlePreviewGenChallan();
+              }}
+              className="w-full min-h-[50px] rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[14px] font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                visibility
+              </span>
+              <span>Preview Only</span>
+            </button>
+            <button
+              type="submit"
+              form="hub-gen-challan-form"
+              className="w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold shadow-sm inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                save
+              </span>
+              <span>Save Challan</span>
+            </button>
+          </div>
         }
       >
         <form id="hub-gen-challan-form" onSubmit={handleConfirmGenChallan} className="flex flex-col gap-4 pb-2">
@@ -2126,7 +2159,16 @@ export const BillingDocsView: React.FC = () => {
           </div>
         }
       >
-        <article className="print-only-sheet animate-paper-zoom bg-white text-slate-900 border-2 border-slate-300 rounded-xl p-4 sm:p-6 flex flex-col gap-4 shadow-sm">
+        <div className="flex flex-col gap-3">
+          {docHubTab === 'challan' && isUnsavedChallanPreview && (
+            <div className="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-[12px] font-semibold flex items-center gap-2">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                visibility
+              </span>
+              <span>Read-Only Preview · Not Saved Yet (Tap Save to store this Delivery Challan)</span>
+            </div>
+          )}
+          <article className="print-only-sheet animate-paper-zoom bg-white text-slate-900 border-2 border-slate-300 rounded-xl p-4 sm:p-6 flex flex-col gap-4 shadow-sm">
           {/* Firm Letterhead */}
           <div className="flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]">
             <div className="flex items-start gap-2.5 min-w-0">
@@ -2352,6 +2394,7 @@ export const BillingDocsView: React.FC = () => {
             </div>
           </div>
         </article>
+        </div>
       </Modal>
     </LayoutShell>
   );

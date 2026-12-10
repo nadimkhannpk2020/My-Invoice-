@@ -34,12 +34,22 @@ import {
 import { getUiStyleById, UiAccentId } from '../data/uiThemes';
 import { InvoiceAccentId } from '../data/invoiceTemplates';
 import { triggerHaptic } from '../utils/haptics';
+import {
+  applySalesStockDeduction,
+  findDuplicatePurchaseBill,
+  findDuplicateSalesInvoice,
+  findExactBatchIndex,
+  normText,
+  reversePurchaseStockImpact,
+  reverseSalesStockImpact,
+  syncMedicinesWithBatches,
+} from '../utils/stockSyncUtils';
 
 const STORAGE_KEY = 'my_invoice_erp_state_v1';
 
 interface AppContextValue {
   screen: ScreenId;
-  navigate: (screen: ScreenId, opts?: { customerId?: string; supplierId?: string; invoiceId?: string; medicineId?: string | null; docHubTab?: DocHubTab; stockFilter?: StockFilter; openAddModal?: boolean; complianceTab?: ComplianceHubTab; openDocPreview?: boolean }) => void;
+  navigate: (screen: ScreenId, opts?: { customerId?: string; supplierId?: string; invoiceId?: string; medicineId?: string | null; editInvoiceId?: string | null; editPurchaseId?: string | null; docHubTab?: DocHubTab; stockFilter?: StockFilter; openAddModal?: boolean; complianceTab?: ComplianceHubTab; openDocPreview?: boolean }) => void;
   pendingQuickAddScreen: ScreenId | null;
   clearPendingQuickAdd: () => void;
   firms: FirmProfile[];
@@ -65,6 +75,14 @@ interface AppContextValue {
   setSelectedInvoiceId: (id: string) => void;
   editingMedicineId: string | null;
   setEditingMedicineId: (id: string | null) => void;
+  editingInvoiceId: string | null;
+  setEditingInvoiceId: (id: string | null) => void;
+  editingPurchaseId: string | null;
+  setEditingPurchaseId: (id: string | null) => void;
+  previewInvoiceDraft: SalesInvoiceRecord | null;
+  setPreviewInvoiceDraft: (draft: SalesInvoiceRecord | null) => void;
+  previewChallanDraft: DeliveryChallanRecord | null;
+  setPreviewChallanDraft: (draft: DeliveryChallanRecord | null) => void;
   docHubTab: DocHubTab;
   setDocHubTab: (tab: DocHubTab) => void;
   pendingDocPreview: boolean;
@@ -85,10 +103,15 @@ interface AppContextValue {
   setUiAccentId: (id: UiAccentId) => void;
   saveSuccessBanner: { id: number; title: string; subtitle?: string } | null;
   triggerSaveSuccess: (title: string, subtitle?: string) => void;
+  errorAlert: { id: number; title: string; message: string } | null;
+  showErrorAlert: (message: string, title?: string) => void;
+  clearErrorAlert: () => void;
 
   // Actions
-  saveSalesInvoice: (inv: Omit<SalesInvoiceRecord, 'id'>) => SalesInvoiceRecord;
-  savePurchaseEntry: (pur: Omit<PurchaseEntryRecord, 'id'>) => PurchaseEntryRecord;
+  saveSalesInvoice: (inv: Omit<SalesInvoiceRecord, 'id'>, existingInvoiceId?: string | null) => SalesInvoiceRecord | null;
+  deleteSalesInvoice: (invoiceId: string) => void;
+  savePurchaseEntry: (pur: Omit<PurchaseEntryRecord, 'id'>, existingPurchaseId?: string | null) => PurchaseEntryRecord | null;
+  deletePurchaseEntry: (purchaseId: string) => void;
   saveMedicine: (med: Omit<MedicineItem, 'id'>, existingId?: string | null) => MedicineItem;
   adjustBatchStock: (batchId: string, delta: number, reason: string) => void;
   updateBatchRack: (batchId: string, rackLocation: string) => void;
@@ -107,6 +130,10 @@ interface AppContextValue {
   saveChallan: (challan: DeliveryChallanRecord) => DeliveryChallanRecord;
   updateChallan: (challan: DeliveryChallanRecord) => void;
   createChallanFromInvoice: (
+    invoice: SalesInvoiceRecord,
+    opts: { challanNo?: string; date: string; vehicleNo: string; receiverName: string }
+  ) => DeliveryChallanRecord;
+  openChallanPreviewFromInvoice: (
     invoice: SalesInvoiceRecord,
     opts: { challanNo?: string; date: string; vehicleNo: string; receiverName: string }
   ) => DeliveryChallanRecord;
@@ -372,6 +399,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [editingMedicineId, setEditingMedicineId] = useState<string | null>(null);
   const [docHubTab, setDocHubTab] = useState<DocHubTab>('invoice');
+  const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
+  const [editingPurchaseId, setEditingPurchaseId] = useState<string | null>(null);
+  const [previewInvoiceDraft, setPreviewInvoiceDraft] = useState<SalesInvoiceRecord | null>(null);
+  const [previewChallanDraft, setPreviewChallanDraft] = useState<DeliveryChallanRecord | null>(null);
   const [pendingDocPreview, setPendingDocPreview] = useState<boolean>(false);
   const [complianceTab, setComplianceTab] = useState<ComplianceHubTab>('H_H1');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
@@ -382,6 +413,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     id: number;
     title: string;
     subtitle?: string;
+  } | null>(null);
+  const [errorAlert, setErrorAlert] = useState<{
+    id: number;
+    title: string;
+    message: string;
   } | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string>(() =>
     new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
@@ -442,6 +478,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.setTimeout(() => {
       setSaveSuccessBanner((curr) => (curr?.id === id ? null : curr));
     }, 2200);
+  };
+
+  const clearErrorAlert = () => setErrorAlert(null);
+
+  const showErrorAlert = (message: string, title = 'Duplicate Entry Blocked') => {
+    const id = Date.now();
+    setErrorAlert({ id, title, message });
+    triggerHaptic('warning');
   };
 
   const activeFirm = useMemo(
@@ -523,11 +567,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const navigate: AppContextValue['navigate'] = (nextScreen, opts) => {
     if (opts?.customerId) setSelectedCustomerId(opts.customerId);
     if (opts?.supplierId) setSelectedSupplierId(opts.supplierId);
-    if (opts?.invoiceId) setSelectedInvoiceId(opts.invoiceId);
+    if (opts?.invoiceId) {
+      setSelectedInvoiceId(opts.invoiceId);
+      setPreviewInvoiceDraft(null);
+    }
     if (opts?.medicineId !== undefined) {
       setEditingMedicineId(opts.medicineId);
     } else if (nextScreen === 'add-medicine') {
       setEditingMedicineId(null);
+    }
+    if (opts?.editInvoiceId !== undefined) {
+      setEditingInvoiceId(opts.editInvoiceId);
+    } else if (nextScreen === 'sales-invoice' && screen !== 'invoice-print-preview') {
+      setEditingInvoiceId(null);
+    }
+    if (opts?.editPurchaseId !== undefined) {
+      setEditingPurchaseId(opts.editPurchaseId);
+    } else if (nextScreen === 'purchase-entry') {
+      setEditingPurchaseId(null);
+    }
+    if (nextScreen !== 'invoice-print-preview') {
+      setPreviewInvoiceDraft(null);
+    }
+    if (nextScreen !== 'billing-docs') {
+      setPreviewChallanDraft(null);
     }
     if (opts?.docHubTab) setDocHubTab(opts.docHubTab);
     if (opts?.complianceTab) setComplianceTab(opts.complianceTab);
@@ -547,6 +610,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedInvoiceId(ws.salesInvoices[0]?.id ?? '');
     }
     setEditingMedicineId(null);
+    setEditingInvoiceId(null);
+    setEditingPurchaseId(null);
+    setPreviewInvoiceDraft(null);
+    setPreviewChallanDraft(null);
   };
 
   const saveFirmProfile = (firm: FirmProfile) => {
@@ -602,40 +669,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const toggleLanguage = () => setLanguage((l) => (l === 'en' ? 'hi' : 'en'));
   const t = (en: string, hi: string) => (language === 'hi' ? hi : en);
 
-  const saveSalesInvoice = (inv: Omit<SalesInvoiceRecord, 'id'>): SalesInvoiceRecord => {
+  const saveSalesInvoice = (
+    inv: Omit<SalesInvoiceRecord, 'id'>,
+    existingInvoiceId?: string | null
+  ): SalesInvoiceRecord | null => {
+    const cleanInvoiceNo = inv.invoiceNo.trim();
     const resolvedFy = inv.fy ? normalizeFyLabel(inv.fy) : getFinancialYearFromDate(inv.date);
-    const newInv: SalesInvoiceRecord = { ...inv, fy: resolvedFy, id: `inv-${Date.now()}` };
-    updateWorkspace((prev) => {
-      const updatedBatches = [...prev.batches];
-      const newMovements = [...prev.stockMovements];
-      const newCompliance = [...prev.complianceRecords];
 
-      for (const item of newInv.items) {
-        const totalOut = item.qty + item.freeQty;
-        let bIdx = updatedBatches.findIndex(
-          (b) =>
-            b.medicineId === item.medicineId &&
-            b.batchNo.toLowerCase() === item.batchNo.toLowerCase()
-        );
-        if (bIdx < 0) {
-          bIdx = updatedBatches.findIndex(
-            (b) =>
-              b.batchNo.toLowerCase() === item.batchNo.toLowerCase() ||
-              b.medicineId === item.medicineId
+    // Strict Duplicate Sales Invoice Number Check (within active firm & FY)
+    const duplicate = findDuplicateSalesInvoice(
+      workspace.salesInvoices,
+      cleanInvoiceNo,
+      resolvedFy,
+      existingInvoiceId
+    );
+    if (duplicate) {
+      showErrorAlert(
+        `Error: Duplicate Invoice Number! Invoice #${cleanInvoiceNo} already exists. Please enter a unique invoice number.`,
+        'Duplicate Invoice Number'
+      );
+      return null;
+    }
+
+    const existingRecord = existingInvoiceId
+      ? workspace.salesInvoices.find((s) => s.id === existingInvoiceId)
+      : undefined;
+
+    const newInv: SalesInvoiceRecord = {
+      ...inv,
+      invoiceNo: cleanInvoiceNo || inv.invoiceNo,
+      fy: resolvedFy,
+      id: existingRecord ? existingRecord.id : `inv-${Date.now()}`,
+    };
+
+    updateWorkspace((prev) => {
+      let workingBatches = [...prev.batches];
+      let workingCustomers = [...prev.customers];
+      let workingLedger = [...prev.ledgerEntries];
+      let workingCompliance = [...prev.complianceRecords];
+      const newMovements = [...prev.stockMovements];
+
+      // Edit Safety: Reverse previous invoice stock, credit balance, ledger, and compliance entries first
+      if (existingRecord) {
+        workingBatches = reverseSalesStockImpact(workingBatches, existingRecord);
+        if (existingRecord.paymentMode === 'Credit') {
+          workingCustomers = workingCustomers.map((c) =>
+            c.id === existingRecord.customerId
+              ? { ...c, currentBalance: Math.max(0, c.currentBalance - existingRecord.grandTotal) }
+              : c
           );
         }
-        if (bIdx >= 0) {
-          const b = updatedBatches[bIdx];
-          updatedBatches[bIdx] = {
-            ...b,
-            soldFree: b.soldFree + totalOut,
-            avail: Math.max(0, b.avail - totalOut),
-          };
-        }
+        workingLedger = workingLedger.filter(
+          (le) =>
+            !(
+              le.partyType === 'customer' &&
+              le.partyId === existingRecord.customerId &&
+              normText(le.refNo) === normText(existingRecord.invoiceNo)
+            )
+        );
+        workingCompliance = workingCompliance.filter(
+          (cr) =>
+            !(
+              cr.recordType === 'sales' &&
+              normText(cr.invoiceNo) === normText(existingRecord.invoiceNo)
+            )
+        );
+      }
+
+      // Apply exact Batch-Wise Stock Deduction (exact Name + Batch first, then FEFO earliest expiry)
+      workingBatches = applySalesStockDeduction(workingBatches, newInv.items);
+
+      // Two-Way Auto-Sync: Update Medicine / Item Master total stock immediately
+      const syncedMedicines = syncMedicinesWithBatches(prev.medicines, workingBatches);
+
+      for (const item of newInv.items) {
+        const totalOut = (Number(item.qty) || 0) + (Number(item.freeQty) || 0);
         if (totalOut > 0) {
           newMovements.unshift({
             id: `mov-${Date.now()}-${item.id}`,
-            title: `Sales Invoice ${newInv.invoiceNo}`,
+            title: `${existingRecord ? 'Updated ' : ''}Sales Invoice ${newInv.invoiceNo}`,
             deltaText: `-${totalOut} ${isPharmacy ? 'Strips' : 'Units'}`,
             isPositive: false,
             detail: `${item.medicineName}${item.batchNo ? ` (${item.batchNo})` : ''} · Just now`,
@@ -646,7 +758,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isPharmacy &&
           (item.schedule === 'H1' || item.schedule === 'H' || item.schedule === 'X')
         ) {
-          newCompliance.unshift({
+          workingCompliance.unshift({
             id: `comp-${Date.now()}-${item.id}`,
             date: newInv.date.slice(0, 8),
             invoiceNo: newInv.invoiceNo,
@@ -662,15 +774,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      let updatedCustomers = prev.customers;
-      const newLedger = [...prev.ledgerEntries];
       if (newInv.paymentMode === 'Credit') {
-        const cust = prev.customers.find((c) => c.id === newInv.customerId);
+        const cust = workingCustomers.find((c) => c.id === newInv.customerId);
         const nextBal = (cust?.currentBalance ?? 0) + newInv.grandTotal;
-        updatedCustomers = prev.customers.map((c) =>
+        workingCustomers = workingCustomers.map((c) =>
           c.id === newInv.customerId ? { ...c, currentBalance: nextBal } : c
         );
-        newLedger.unshift({
+        workingLedger.unshift({
           id: `le-${Date.now()}`,
           partyId: newInv.customerId,
           partyType: 'customer',
@@ -684,71 +794,223 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
+      const nextInvoices = existingRecord
+        ? prev.salesInvoices.map((s) => (s.id === existingRecord.id ? newInv : s))
+        : [newInv, ...prev.salesInvoices];
+
       return {
         ...prev,
-        salesInvoices: [newInv, ...prev.salesInvoices],
-        batches: updatedBatches,
-        stockMovements: newMovements.slice(0, 20),
-        customers: updatedCustomers,
-        ledgerEntries: newLedger,
-        complianceRecords: newCompliance,
+        medicines: syncedMedicines,
+        salesInvoices: nextInvoices,
+        batches: workingBatches,
+        stockMovements: newMovements.slice(0, 30),
+        customers: workingCustomers,
+        ledgerEntries: workingLedger,
+        complianceRecords: workingCompliance,
       };
     });
     setSelectedInvoiceId(newInv.id);
-    showToast(`Saved ${newInv.invoiceNo} · Stock & Ledger updated`);
-    triggerSaveSuccess('Invoice Saved Successfully!', `${newInv.invoiceNo} · Stock & Ledger Updated`);
+    setPreviewInvoiceDraft(null);
+    showToast(
+      existingRecord
+        ? `Updated ${newInv.invoiceNo} · Stock & Master synced`
+        : `Saved ${newInv.invoiceNo} · Stock & Ledger updated`
+    );
+    triggerSaveSuccess(
+      existingRecord ? 'Invoice Updated Successfully!' : 'Invoice Saved Successfully!',
+      `${newInv.invoiceNo} · Stock & Master Synced`
+    );
     return newInv;
   };
 
-  const savePurchaseEntry = (pur: Omit<PurchaseEntryRecord, 'id'>): PurchaseEntryRecord => {
+  const deleteSalesInvoice = (invoiceId: string) => {
+    const existingRecord = workspace.salesInvoices.find((s) => s.id === invoiceId);
+    if (!existingRecord) return;
+    updateWorkspace((prev) => {
+      const restoredBatches = reverseSalesStockImpact(prev.batches, existingRecord);
+      const syncedMedicines = syncMedicinesWithBatches(prev.medicines, restoredBatches);
+
+      const updatedCustomers =
+        existingRecord.paymentMode === 'Credit'
+          ? prev.customers.map((c) =>
+              c.id === existingRecord.customerId
+                ? { ...c, currentBalance: Math.max(0, c.currentBalance - existingRecord.grandTotal) }
+                : c
+            )
+          : prev.customers;
+
+      const updatedLedger = prev.ledgerEntries.filter(
+        (le) =>
+          !(
+            le.partyType === 'customer' &&
+            le.partyId === existingRecord.customerId &&
+            normText(le.refNo) === normText(existingRecord.invoiceNo)
+          )
+      );
+
+      const updatedCompliance = prev.complianceRecords.filter(
+        (cr) =>
+          !(
+            cr.recordType === 'sales' &&
+            normText(cr.invoiceNo) === normText(existingRecord.invoiceNo)
+          )
+      );
+
+      const totalRestored = existingRecord.items.reduce(
+        (sum, it) => sum + (Number(it.qty) || 0) + (Number(it.freeQty) || 0),
+        0
+      );
+
+      return {
+        ...prev,
+        medicines: syncedMedicines,
+        batches: restoredBatches,
+        salesInvoices: prev.salesInvoices.filter((s) => s.id !== invoiceId),
+        customers: updatedCustomers,
+        ledgerEntries: updatedLedger,
+        complianceRecords: updatedCompliance,
+        stockMovements: [
+          {
+            id: `mov-del-inv-${Date.now()}`,
+            title: `Deleted Invoice ${existingRecord.invoiceNo} (Stock Reversed)`,
+            deltaText: `+${totalRestored} ${isPharmacy ? 'Strips' : 'Units'}`,
+            isPositive: true,
+            detail: `${existingRecord.customerName} · ${existingRecord.items.length} item(s) restored`,
+            timestamp: 'Just now',
+          },
+          ...prev.stockMovements.slice(0, 29),
+        ],
+      };
+    });
+    if (selectedInvoiceId === invoiceId) {
+      const remaining = workspace.salesInvoices.filter((s) => s.id !== invoiceId);
+      setSelectedInvoiceId(remaining[0]?.id ?? '');
+    }
+    showToast(`Deleted ${existingRecord.invoiceNo} & reversed stock impact`);
+  };
+
+  const savePurchaseEntry = (
+    pur: Omit<PurchaseEntryRecord, 'id'>,
+    existingPurchaseId?: string | null
+  ): PurchaseEntryRecord | null => {
     const resolvedFy = pur.fy ? normalizeFyLabel(pur.fy) : getFinancialYearFromDate(pur.date);
-    const newPur: PurchaseEntryRecord = { ...pur, fy: resolvedFy, id: `pur-${Date.now()}` };
+    const cleanBillNo = (pur.supplierInvNo || '').trim();
+
+    // Strict Duplicate Supplier Bill / Invoice Number Check (within active firm & FY)
+    if (cleanBillNo) {
+      const duplicate = findDuplicatePurchaseBill(
+        workspace.purchaseEntries,
+        pur.supplierName || '',
+        cleanBillNo,
+        resolvedFy,
+        existingPurchaseId
+      );
+      if (duplicate) {
+        showErrorAlert(
+          `Error: Duplicate Purchase Bill! Invoice #${cleanBillNo} already exists for this supplier.`,
+          'Duplicate Purchase Bill'
+        );
+        return null;
+      }
+    }
+
+    const existingRecord = existingPurchaseId
+      ? workspace.purchaseEntries.find((p) => p.id === existingPurchaseId)
+      : undefined;
+
+    const newPur: PurchaseEntryRecord = {
+      ...pur,
+      supplierInvNo: cleanBillNo || pur.supplierInvNo,
+      fy: resolvedFy,
+      id: existingRecord ? existingRecord.id : `pur-${Date.now()}`,
+    };
+
     updateWorkspace((prev) => {
       const updatedMedicines = [...prev.medicines];
-      const updatedBatches = [...prev.batches];
+      let updatedBatches = [...prev.batches];
+      let workingSuppliers = [...prev.suppliers];
+      let workingLedger = [...prev.ledgerEntries];
+      let workingCompliance = [...prev.complianceRecords];
       const newMovements = [...prev.stockMovements];
-      const newCompliance = [...prev.complianceRecords];
+
+      // Edit Safety: Reverse previous purchase stock & supplier balance before applying new items
+      if (existingRecord) {
+        updatedBatches = reversePurchaseStockImpact(updatedBatches, existingRecord);
+        workingSuppliers = workingSuppliers.map((s) =>
+          s.id === existingRecord.supplierId
+            ? { ...s, currentBalance: Math.max(0, s.currentBalance - existingRecord.netTotal) }
+            : s
+        );
+        workingLedger = workingLedger.filter(
+          (le) =>
+            !(
+              le.partyType === 'supplier' &&
+              le.partyId === existingRecord.supplierId &&
+              normText(le.refNo) === normText(existingRecord.purchaseNo)
+            )
+        );
+        workingCompliance = workingCompliance.filter(
+          (cr) =>
+            !(
+              cr.recordType === 'purchase' &&
+              normText(cr.invoiceNo) ===
+                normText(existingRecord.supplierInvNo || existingRecord.purchaseNo)
+            )
+        );
+      }
 
       for (const item of newPur.items) {
-        const totalIn = item.qty + item.freeQty;
-
-        // 1. Sync Medicine / Product Master (update existing or auto-create new item)
+        const totalIn = (Number(item.qty) || 0) + (Number(item.freeQty) || 0);
+        const cleanName = item.medicineName.trim();
+        const cleanBatch = (item.batchNo || '').trim();
+        const cleanExpiry = (item.expiry || '').trim();
         const cleanRack = (item.rackLocation || '').trim().toUpperCase();
-        let medIdx = updatedMedicines.findIndex(
+
+        // 1. Sync Medicine / Item Master (update existing or auto-create new item)
+        const medIdx = updatedMedicines.findIndex(
           (m) =>
-            m.id === item.medicineId ||
-            m.name.toLowerCase() === item.medicineName.toLowerCase()
+            (item.medicineId && m.id === item.medicineId) ||
+            normText(m.name) === normText(cleanName)
         );
         let resolvedMed: MedicineItem;
         if (medIdx >= 0) {
           const existingMed = updatedMedicines[medIdx];
+          const computedSaleRate =
+            existingMed.saleRate > 0
+              ? existingMed.saleRate
+              : Math.round((item.purRate || 0) * 1.15 * 100) / 100;
           resolvedMed = {
             ...existingMed,
-            oldMrp: item.oldMrp !== undefined && item.oldMrp > 0 ? item.oldMrp : existingMed.oldMrp,
-            mrp: item.mrp || existingMed.mrp,
-            purRate: item.purRate || existingMed.purRate,
-            hsn: item.hsn || existingMed.hsn,
+            oldMrp:
+              item.oldMrp !== undefined && item.oldMrp > 0
+                ? item.oldMrp
+                : existingMed.oldMrp,
+            mrp: item.mrp > 0 ? item.mrp : existingMed.mrp,
+            purRate: item.purRate > 0 ? item.purRate : existingMed.purRate,
+            saleRate: computedSaleRate,
+            hsn: item.hsn?.trim() || existingMed.hsn,
             gstPercent: item.gstPercent ?? existingMed.gstPercent,
-            manufacturer: item.mfg || existingMed.manufacturer,
-            pack: item.pack || existingMed.pack,
+            manufacturer: item.mfg?.trim() || existingMed.manufacturer,
+            pack: item.pack?.trim() || existingMed.pack,
             rackLocation: cleanRack || existingMed.rackLocation || '',
-            schedule:
-              isPharmacy && item.schedule
-                ? item.schedule
-                : existingMed.schedule,
+            schedule: isPharmacy && item.schedule ? item.schedule : existingMed.schedule,
+            latestBatch: cleanBatch || existingMed.latestBatch || '',
+            latestExpiry: cleanExpiry || existingMed.latestExpiry || '',
+            supplierName: newPur.supplierName || existingMed.supplierName || '',
           };
           updatedMedicines[medIdx] = resolvedMed;
         } else {
-          const newMedId = item.medicineId && !item.medicineId.startsWith('med-scan-')
-            ? item.medicineId
-            : `med-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          const newMedId =
+            item.medicineId && !item.medicineId.startsWith('med-scan-')
+              ? item.medicineId
+              : `med-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
           resolvedMed = {
             id: newMedId,
-            name: item.medicineName,
-            genericSalt: item.medicineName,
+            name: cleanName,
+            genericSalt: cleanName,
             code: `PRD${(updatedMedicines.length + 101).toString()}`,
-            pack: item.pack || (isPharmacy ? '1x10' : '1 Pc'),
-            manufacturer: item.mfg || (isPharmacy ? 'Pharma Mfg' : activeFirm.name),
+            pack: item.pack?.trim() || (isPharmacy ? '1x10' : '1 Pc'),
+            manufacturer: item.mfg?.trim() || (isPharmacy ? 'Pharma Mfg' : activeFirm.name),
             category: !isPharmacy
               ? activeFirm.firmType === 'autoparts'
                 ? 'Auto Parts'
@@ -758,7 +1020,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 : newPur.formMode === 'general'
                   ? 'General Trade'
                   : 'Pharmaceuticals',
-            hsn: item.hsn || (isPharmacy ? '30049099' : ''),
+            hsn: item.hsn?.trim() || (isPharmacy ? '30049099' : ''),
             gstPercent: item.gstPercent ?? 12,
             oldMrp: item.oldMrp && item.oldMrp > 0 ? item.oldMrp : item.mrp || 0,
             mrp: item.mrp || Math.round(item.purRate * 1.35 * 100) / 100,
@@ -769,32 +1031,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             rackLocation: cleanRack,
             minStock: 20,
             reorderLevel: 50,
-            rxRequired: isPharmacy && (item.schedule === 'H' || item.schedule === 'H1' || item.schedule === 'X'),
+            rxRequired:
+              isPharmacy &&
+              (item.schedule === 'H' || item.schedule === 'H1' || item.schedule === 'X'),
             active: true,
             formType: isPharmacy ? newPur.formMode : 'general',
+            latestBatch: cleanBatch,
+            latestExpiry: cleanExpiry,
+            supplierName: newPur.supplierName || '',
           };
           updatedMedicines.unshift(resolvedMed);
         }
 
-        // 2. Sync Stock (Batch/Expiry & Rack/Shelf are optional!)
-        const cleanBatch = (item.batchNo || '').trim();
-        const cleanExpiry = (item.expiry || '').trim();
+        // 2. Sync Batch-Wise Stock by exact case-insensitive trimmed Item Name + Batch Number
         const resolvedRack = cleanRack || resolvedMed.rackLocation || '';
-        const bIdx = updatedBatches.findIndex(
-          (b) =>
-            (b.batchNo || '').toLowerCase() === cleanBatch.toLowerCase() &&
-            (b.medicineId === resolvedMed.id ||
-              b.medicineName.toLowerCase() === item.medicineName.toLowerCase())
-        );
+        const bIdx = findExactBatchIndex(updatedBatches, resolvedMed.name, cleanBatch, resolvedMed.id);
+        const resolvedSchedule = (item.schedule || resolvedMed.schedule || 'None') as MedicineItem['schedule'];
+        const resolvedOldMrp =
+          item.oldMrp !== undefined && item.oldMrp > 0
+            ? item.oldMrp
+            : resolvedMed.oldMrp || item.mrp || 0;
+
         if (bIdx >= 0) {
           const existing = updatedBatches[bIdx];
           updatedBatches[bIdx] = {
             ...existing,
             medicineId: resolvedMed.id,
+            medicineName: resolvedMed.name,
+            manufacturer: item.mfg?.trim() || existing.manufacturer || resolvedMed.manufacturer,
             openPur: existing.openPur + totalIn,
             avail: existing.avail + totalIn,
-            mrp: item.mrp || existing.mrp,
-            ptr: item.purRate || existing.ptr,
+            mrp: item.mrp > 0 ? item.mrp : existing.mrp,
+            oldMrp: resolvedOldMrp > 0 ? resolvedOldMrp : existing.oldMrp,
+            ptr: item.purRate > 0 ? item.purRate : existing.ptr,
+            saleRate: resolvedMed.saleRate || existing.saleRate,
+            hsn: item.hsn?.trim() || existing.hsn || resolvedMed.hsn,
+            gstPercent: item.gstPercent ?? existing.gstPercent ?? resolvedMed.gstPercent,
+            pack: item.pack?.trim() || existing.pack || resolvedMed.pack,
+            schedule: resolvedSchedule,
+            supplierName: newPur.supplierName || existing.supplierName || '',
             expiry: cleanExpiry || existing.expiry,
             rackLocation: resolvedRack || existing.rackLocation || '',
           };
@@ -803,7 +1078,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: `bat-${Date.now()}-${item.id}`,
             medicineId: resolvedMed.id,
             medicineName: resolvedMed.name,
-            manufacturer: item.mfg || resolvedMed.manufacturer || '',
+            manufacturer: item.mfg?.trim() || resolvedMed.manufacturer || '',
             batchNo: cleanBatch,
             expiry: cleanExpiry,
             rackLocation: resolvedRack,
@@ -812,7 +1087,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             returnsAdj: 0,
             avail: totalIn,
             mrp: item.mrp || resolvedMed.mrp,
+            oldMrp: resolvedOldMrp,
             ptr: item.purRate,
+            saleRate: resolvedMed.saleRate,
+            hsn: item.hsn?.trim() || resolvedMed.hsn,
+            gstPercent: item.gstPercent ?? resolvedMed.gstPercent,
+            pack: item.pack?.trim() || resolvedMed.pack,
+            schedule: resolvedSchedule,
+            supplierName: newPur.supplierName || '',
             fefoRank: 1,
           });
         }
@@ -820,10 +1102,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // 3. Log Stock Movement
         newMovements.unshift({
           id: `mov-${Date.now()}-${item.id}`,
-          title: `Purchase ${newPur.purchaseNo}`,
+          title: `${existingRecord ? 'Updated ' : ''}Purchase ${newPur.purchaseNo}`,
           deltaText: `+${totalIn} ${isPharmacy ? 'Strips' : 'Units'}`,
           isPositive: true,
-          detail: `${item.medicineName}${cleanBatch ? ` (${cleanBatch})` : ''} · Just now`,
+          detail: `${resolvedMed.name}${cleanBatch ? ` (${cleanBatch})` : ''} · Just now`,
           timestamp: 'Just now',
         });
 
@@ -833,7 +1115,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isPharmacy &&
           (itemSchedule === 'H1' || itemSchedule === 'H' || itemSchedule === 'X')
         ) {
-          newCompliance.unshift({
+          workingCompliance.unshift({
             id: `comp-pur-${Date.now()}-${item.id}`,
             date: newPur.date.slice(0, 8),
             invoiceNo: newPur.supplierInvNo || newPur.purchaseNo,
@@ -849,43 +1131,109 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      // Two-Way Auto-Sync: Recompute Medicine Master totalStock from all active batches
+      const syncedMedicines = syncMedicinesWithBatches(updatedMedicines, updatedBatches);
+
       // 5. Sync Supplier Balance & Ledger
-      const sup = prev.suppliers.find((s) => s.id === newPur.supplierId);
+      const sup = workingSuppliers.find((s) => s.id === newPur.supplierId);
       const nextSupBal = (sup?.currentBalance ?? 0) + newPur.netTotal;
-      const updatedSuppliers = prev.suppliers.map((s) =>
+      workingSuppliers = workingSuppliers.map((s) =>
         s.id === newPur.supplierId ? { ...s, currentBalance: nextSupBal } : s
       );
 
-      const newLedger = [
-        {
-          id: `le-${Date.now()}`,
-          partyId: newPur.supplierId,
-          partyType: 'supplier' as const,
-          date: newPur.date.slice(0, 8),
-          refNo: newPur.purchaseNo,
-          particulars: `Purchase Bill (${newPur.supplierInvNo})`,
-          amount: newPur.netTotal,
-          drCr: 'Cr' as const,
-          balanceAfter: nextSupBal,
-          fy: resolvedFy,
-        },
-        ...prev.ledgerEntries,
-      ];
+      workingLedger.unshift({
+        id: `le-${Date.now()}`,
+        partyId: newPur.supplierId,
+        partyType: 'supplier' as const,
+        date: newPur.date.slice(0, 8),
+        refNo: newPur.purchaseNo,
+        particulars: `Purchase Bill (${newPur.supplierInvNo})`,
+        amount: newPur.netTotal,
+        drCr: 'Cr' as const,
+        balanceAfter: nextSupBal,
+        fy: resolvedFy,
+      });
+
+      const nextPurchases = existingRecord
+        ? prev.purchaseEntries.map((p) => (p.id === existingRecord.id ? newPur : p))
+        : [newPur, ...prev.purchaseEntries];
 
       return {
         ...prev,
-        medicines: updatedMedicines,
-        purchaseEntries: [newPur, ...prev.purchaseEntries],
+        medicines: syncedMedicines,
+        purchaseEntries: nextPurchases,
         batches: updatedBatches,
         stockMovements: newMovements.slice(0, 30),
-        suppliers: updatedSuppliers,
-        ledgerEntries: newLedger,
-        complianceRecords: newCompliance,
+        suppliers: workingSuppliers,
+        ledgerEntries: workingLedger,
+        complianceRecords: workingCompliance,
       };
     });
-    showToast(`Posted ${newPur.purchaseNo} to ${itemLabel} Master, Stock & Supplier Ledger`);
-    triggerSaveSuccess('Purchase Entry Saved!', `${newPur.purchaseNo} · Batch Stock Added`);
+    showToast(
+      existingRecord
+        ? `Updated ${newPur.purchaseNo} · Stock & Master synced`
+        : `Posted ${newPur.purchaseNo} to ${itemLabel} Master, Stock & Supplier Ledger`
+    );
+    triggerSaveSuccess(
+      existingRecord ? 'Purchase Entry Updated!' : 'Purchase Entry Saved!',
+      `${newPur.purchaseNo} · Batch Stock & Master Synced`
+    );
     return newPur;
+  };
+
+  const deletePurchaseEntry = (purchaseId: string) => {
+    const existingRecord = workspace.purchaseEntries.find((p) => p.id === purchaseId);
+    if (!existingRecord) return;
+    updateWorkspace((prev) => {
+      const reversedBatches = reversePurchaseStockImpact(prev.batches, existingRecord);
+      const syncedMedicines = syncMedicinesWithBatches(prev.medicines, reversedBatches);
+      const updatedSuppliers = prev.suppliers.map((s) =>
+        s.id === existingRecord.supplierId
+          ? { ...s, currentBalance: Math.max(0, s.currentBalance - existingRecord.netTotal) }
+          : s
+      );
+      const updatedLedger = prev.ledgerEntries.filter(
+        (le) =>
+          !(
+            le.partyType === 'supplier' &&
+            le.partyId === existingRecord.supplierId &&
+            normText(le.refNo) === normText(existingRecord.purchaseNo)
+          )
+      );
+      const updatedCompliance = prev.complianceRecords.filter(
+        (cr) =>
+          !(
+            cr.recordType === 'purchase' &&
+            normText(cr.invoiceNo) ===
+              normText(existingRecord.supplierInvNo || existingRecord.purchaseNo)
+          )
+      );
+      const totalReversed = existingRecord.items.reduce(
+        (sum, it) => sum + (Number(it.qty) || 0) + (Number(it.freeQty) || 0),
+        0
+      );
+      return {
+        ...prev,
+        medicines: syncedMedicines,
+        batches: reversedBatches,
+        purchaseEntries: prev.purchaseEntries.filter((p) => p.id !== purchaseId),
+        suppliers: updatedSuppliers,
+        ledgerEntries: updatedLedger,
+        complianceRecords: updatedCompliance,
+        stockMovements: [
+          {
+            id: `mov-del-pur-${Date.now()}`,
+            title: `Deleted Purchase ${existingRecord.purchaseNo} (Stock Reversed)`,
+            deltaText: `-${totalReversed} ${isPharmacy ? 'Strips' : 'Units'}`,
+            isPositive: false,
+            detail: `${existingRecord.supplierName} · ${existingRecord.items.length} item(s) reversed`,
+            timestamp: 'Just now',
+          },
+          ...prev.stockMovements.slice(0, 29),
+        ],
+      };
+    });
+    showToast(`Deleted ${existingRecord.purchaseNo} & reversed stock impact`);
   };
 
   const saveMedicine = (med: Omit<MedicineItem, 'id'>, existingId?: string | null): MedicineItem => {
@@ -932,13 +1280,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!batch) return prev;
       const nextAvail = Math.max(0, batch.avail + delta);
       const appliedDelta = nextAvail - batch.avail;
+      const nextBatches = prev.batches.map((b) =>
+        b.id === batchId
+          ? { ...b, returnsAdj: b.returnsAdj + appliedDelta, avail: nextAvail }
+          : b
+      );
       return {
         ...prev,
-        batches: prev.batches.map((b) =>
-          b.id === batchId
-            ? { ...b, returnsAdj: b.returnsAdj + appliedDelta, avail: nextAvail }
-            : b
-        ),
+        batches: nextBatches,
+        medicines: syncMedicinesWithBatches(prev.medicines, nextBatches),
         stockMovements: [
           {
             id: `mov-${Date.now()}`,
@@ -1250,12 +1600,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...prev,
       challans: [created, ...prev.challans],
     }));
+    setPreviewChallanDraft(null);
     setDocHubTab('challan');
     setPendingDocPreview(true);
     setScreen('billing-docs');
     showToast(`Generated ${created.challanNo} from ${invoice.invoiceNo}`);
     triggerSaveSuccess('Delivery Challan Created!', `${created.challanNo} from ${invoice.invoiceNo}`);
     return created;
+  };
+
+  // Read-only Invoice-to-Challan Preview (NEVER saves to challans or invoices or alters stock)
+  const openChallanPreviewFromInvoice = (
+    invoice: SalesInvoiceRecord,
+    opts: { challanNo?: string; date: string; vehicleNo: string; receiverName: string }
+  ): DeliveryChallanRecord => {
+    const nextNum = 88 + workspace.challans.length + 1;
+    const challanNo = opts.challanNo?.trim() || `DC-2026-${String(nextNum).padStart(3, '0')}`;
+    const draft: DeliveryChallanRecord = {
+      id: `__preview_dc_${Date.now()}`,
+      challanNo,
+      date: opts.date || invoice.date,
+      vehicleNo: opts.vehicleNo.trim() || 'Pending Vehicle',
+      receiverName: opts.receiverName.trim() || invoice.customerName,
+      status: 'In Transit',
+      sourceInvoiceNo: invoice.invoiceNo,
+      fy: invoice.fy || getFinancialYearFromDate(opts.date || invoice.date),
+      items: invoice.items.map((item, idx) => ({
+        id: `dci-prev-${Date.now()}-${idx}`,
+        name: item.medicineName,
+        batchNo: item.batchNo || 'STD',
+        pack: item.pack || '1x10',
+        qty: (Number(item.qty) || 0) + (Number(item.freeQty) || 0),
+        status: 'Packed',
+      })),
+    };
+    setPreviewChallanDraft(draft);
+    setDocHubTab('challan');
+    setPendingDocPreview(true);
+    setScreen('billing-docs');
+    return draft;
   };
 
   const convertQuotationToInvoice = (quoteId: string) => {
@@ -1304,6 +1687,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       roundOff: 0,
       grandTotal: Math.round(quote.totalAmount * 1.12),
     });
+    if (!newInv) return;
     setDocHubTab('invoice');
     showToast(`Converted ${quote.quoteNo} into ${newInv.invoiceNo}`);
   };
@@ -1389,6 +1773,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         returnNotes: [created, ...prev.returnNotes],
         batches: updatedBatches,
+        medicines: syncMedicinesWithBatches(prev.medicines, updatedBatches),
         stockMovements: newMovements,
         customers: updatedCustomers,
         suppliers: updatedSuppliers,
@@ -1513,6 +1898,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSelectedInvoiceId,
         editingMedicineId,
         setEditingMedicineId,
+        editingInvoiceId,
+        setEditingInvoiceId,
+        editingPurchaseId,
+        setEditingPurchaseId,
+        previewInvoiceDraft,
+        setPreviewInvoiceDraft,
+        previewChallanDraft,
+        setPreviewChallanDraft,
         docHubTab,
         setDocHubTab,
         pendingDocPreview,
@@ -1533,8 +1926,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setUiAccentId,
         saveSuccessBanner,
         triggerSaveSuccess,
+        errorAlert,
+        showErrorAlert,
+        clearErrorAlert,
         saveSalesInvoice,
+        deleteSalesInvoice,
         savePurchaseEntry,
+        deletePurchaseEntry,
         saveMedicine,
         adjustBatchStock,
         updateBatchRack,
@@ -1553,6 +1951,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveChallan,
         updateChallan,
         createChallanFromInvoice,
+        openChallanPreviewFromInvoice,
         convertQuotationToInvoice,
         addReturnNote,
         updateQuickActionIds,

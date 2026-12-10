@@ -147,6 +147,12 @@ export const InvoicePrintPreviewView: React.FC = () => {
     workspace,
     selectedInvoiceId,
     setSelectedInvoiceId,
+    previewInvoiceDraft,
+    setPreviewInvoiceDraft,
+    editingInvoiceId,
+    setEditingInvoiceId,
+    saveSalesInvoice,
+    openChallanPreviewFromInvoice,
     printThemeId,
     setPrintThemeId,
     printColorId,
@@ -209,11 +215,14 @@ export const InvoicePrintPreviewView: React.FC = () => {
     [selectedCategory]
   );
 
+  const isUnsavedPreview = Boolean(previewInvoiceDraft && docType === 'invoice');
+
   const invoice = useMemo(
     () =>
+      (docType === 'invoice' && previewInvoiceDraft) ||
       workspace.salesInvoices.find((i) => i.id === selectedInvoiceId) ||
       workspace.salesInvoices[0],
-    [workspace.salesInvoices, selectedInvoiceId]
+    [docType, previewInvoiceDraft, workspace.salesInvoices, selectedInvoiceId]
   );
 
   // Determine active columns + auto-hidden empty columns + enabled custom columns
@@ -357,6 +366,25 @@ export const InvoicePrintPreviewView: React.FC = () => {
     if (!invoice) return;
     createChallanFromInvoice(invoice, challanForm);
     setChallanModalOpen(false);
+  };
+
+  const handlePreviewChallanFromPreview = () => {
+    if (!invoice) return;
+    openChallanPreviewFromInvoice(invoice, challanForm);
+    setChallanModalOpen(false);
+  };
+
+  const handleSaveFromPreview = () => {
+    if (isUnsavedPreview && previewInvoiceDraft) {
+      const { id: _draftId, ...payload } = previewInvoiceDraft;
+      const saved = saveSalesInvoice(payload, editingInvoiceId);
+      if (!saved) return;
+      setPreviewInvoiceDraft(null);
+      setEditingInvoiceId(saved.id);
+      return;
+    }
+    saveStateNow();
+    triggerSaveSuccess('Document Saved!', docNoText);
   };
 
   const toggleItems = [
@@ -752,15 +780,14 @@ export const InvoicePrintPreviewView: React.FC = () => {
             type="button"
             onClick={(e) => {
               triggerActionFeedback(e);
-              saveStateNow();
-              triggerSaveSuccess('Document Saved!', docNoText);
+              handleSaveFromPreview();
             }}
             className="inline-flex items-center justify-center gap-1 min-h-[46px] px-2 rounded-xl bg-emerald-600 text-white text-[12.5px] font-bold shadow-sm hover:bg-emerald-700"
           >
             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
               save
             </span>
-            <span>Save</span>
+            <span>{isUnsavedPreview ? 'Save Bill' : 'Save'}</span>
           </button>
           <button
             type="button"
@@ -804,13 +831,27 @@ export const InvoicePrintPreviewView: React.FC = () => {
         </div>
       }
     >
+      {/* Read-Only Unsaved Preview Banner */}
+      {isUnsavedPreview && (
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200">
+          <div className="flex items-center gap-2 text-[12.5px] font-semibold">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              visibility
+            </span>
+            <span>
+              Read-Only Preview · <strong>Not Saved Yet</strong> (Stock &amp; Register unchanged until you tap Save Bill)
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Unified Billing & Dispatch Docs Quick Bar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
         <span className="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
           Tax, Quote, Challan, CN/DN &amp; Letter Pad
         </span>
         <div className="flex items-center gap-2">
-          {workspace.salesInvoices.length > 1 && docType === 'invoice' && (
+          {!isUnsavedPreview && workspace.salesInvoices.length > 1 && docType === 'invoice' && (
             <select
               value={invoice?.id ?? ''}
               onChange={(e) => setSelectedInvoiceId(e.target.value)}
@@ -1527,13 +1568,31 @@ export const InvoicePrintPreviewView: React.FC = () => {
         onClose={() => setChallanModalOpen(false)}
         fullScreenMobile
         stickyFooter={
-          <button
-            type="submit"
-            form="preview-challan-form"
-            className="w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-title-sm font-bold shadow-sm"
-          >
-            Create Delivery Challan
-          </button>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handlePreviewChallanFromPreview();
+              }}
+              className="w-full min-h-[50px] rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[14px] font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                visibility
+              </span>
+              <span>Preview Only</span>
+            </button>
+            <button
+              type="submit"
+              form="preview-challan-form"
+              className="w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold shadow-sm inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                save
+              </span>
+              <span>Save Challan</span>
+            </button>
+          </div>
         }
       >
         <form id="preview-challan-form" onSubmit={handleConfirmChallanFromPreview} className="flex flex-col gap-4">

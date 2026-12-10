@@ -6,6 +6,7 @@ import { VoiceCommandModal } from '../components/VoiceCommandModal';
 import { DrugSchedule, MedicineItem } from '../types';
 import { downloadCSV } from '../utils/formatters';
 import { parseItemMasterVoiceCommand } from '../utils/voiceCommandUtils';
+import { normText } from '../utils/stockSyncUtils';
 
 export const MedicineMasterView: React.FC = () => {
   const { activeFirm, isPharmacy, itemLabel, workspace, navigate, saveMedicine, language, showToast } = useApp();
@@ -41,11 +42,28 @@ export const MedicineMasterView: React.FC = () => {
     });
   }, [workspace.medicines, search, schFilter, isPharmacy]);
 
+  const getLiveStockMeta = (m: MedicineItem) => {
+    const matched = workspace.batches.filter(
+      (b) => b.medicineId === m.id || normText(b.medicineName) === normText(m.name)
+    );
+    const totalStock =
+      matched.length > 0
+        ? matched.reduce((sum, b) => sum + Math.max(0, b.avail), 0)
+        : m.totalStock ?? 0;
+    const latest = matched[0];
+    return {
+      totalStock,
+      batchCount: matched.length,
+      latestBatch: latest?.batchNo || m.latestBatch || '',
+      latestExpiry: latest?.expiry || m.latestExpiry || '',
+    };
+  };
+
   const handleExportCsv = () => {
     if (isPharmacy) {
       downloadCSV(
         `${activeFirm.initials}_Medicine_Master.csv`,
-        ['Code', 'Medicine Name', 'Generic Salt', 'Manufacturer', 'Pack', 'Rack/Shelf', 'HSN', 'GST%', 'MRP', 'Pur Rate', 'Sale Rate', 'Schedule'],
+        ['Code', 'Medicine Name', 'Generic Salt', 'Manufacturer', 'Pack', 'Rack/Shelf', 'HSN', 'GST%', 'MRP', 'Pur Rate', 'Sale Rate', 'Total Stock', 'Schedule'],
         filtered.map((m) => [
           m.code,
           m.name,
@@ -58,13 +76,14 @@ export const MedicineMasterView: React.FC = () => {
           m.mrp,
           m.purRate,
           m.saleRate,
+          getLiveStockMeta(m).totalStock,
           m.schedule,
         ])
       );
     } else {
       downloadCSV(
         `${activeFirm.initials}_Product_Master.csv`,
-        ['Code', 'Product Name', 'Description', 'Brand / Mfg', 'Pack / Unit', 'Rack/Shelf', 'HSN', 'GST%', 'MRP', 'Pur Rate', 'Sale Rate'],
+        ['Code', 'Product Name', 'Description', 'Brand / Mfg', 'Pack / Unit', 'Rack/Shelf', 'HSN', 'GST%', 'MRP', 'Pur Rate', 'Sale Rate', 'Total Stock'],
         filtered.map((m) => [
           m.code,
           m.name,
@@ -77,6 +96,7 @@ export const MedicineMasterView: React.FC = () => {
           m.mrp,
           m.purRate,
           m.saleRate,
+          getLiveStockMeta(m).totalStock,
         ])
       );
     }
@@ -207,7 +227,11 @@ export const MedicineMasterView: React.FC = () => {
 
       {/* Catalog List */}
       <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-        {filtered.map((m) => (
+        {filtered.map((m) => {
+          const stockMeta = getLiveStockMeta(m);
+          const isZero = stockMeta.totalStock <= 0;
+          const isLow = stockMeta.totalStock > 0 && stockMeta.totalStock < (m.reorderLevel || 50);
+          return (
           <article
             key={m.id}
             onClick={() => navigate('add-medicine', { medicineId: m.id })}
@@ -223,6 +247,17 @@ export const MedicineMasterView: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-col items-end gap-1 shrink-0">
+                <span
+                  className={`px-2 py-0.5 rounded text-[11px] font-bold tabular-nums ${
+                    isZero
+                      ? 'bg-light-error-container text-light-on-error-container'
+                      : isLow
+                        ? 'bg-warning-container text-on-warning-container'
+                        : 'bg-success-container text-on-success-container'
+                  }`}
+                >
+                  Stock: {stockMeta.totalStock}
+                </span>
                 {isPharmacy ? (
                   m.schedule && m.schedule !== 'None' ? (
                     <span
@@ -272,6 +307,12 @@ export const MedicineMasterView: React.FC = () => {
               <span className="font-mono text-mono-sm">
                 HSN {m.hsn} · {m.gstPercent}%
               </span>
+              {stockMeta.latestBatch && (
+                <span className="font-mono text-[11px] text-light-primary dark:text-dark-primary">
+                  Batch {stockMeta.latestBatch}
+                  {stockMeta.latestExpiry ? ` · Exp ${stockMeta.latestExpiry}` : ''}
+                </span>
+              )}
             </div>
 
             <div className="grid grid-cols-4 gap-1 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant text-center tabular-nums">
@@ -290,14 +331,15 @@ export const MedicineMasterView: React.FC = () => {
                 </span>
               </div>
               <div>
-                <span className="block text-[11px] text-light-on-surface-variant">Min/Reord</span>
-                <span className="font-semibold text-body-sm">
-                  {m.minStock} / {m.reorderLevel}
+                <span className="block text-[11px] text-light-on-surface-variant">Live Stock</span>
+                <span className="font-bold text-body-sm text-light-secondary dark:text-dark-secondary">
+                  {stockMeta.totalStock}
                 </span>
               </div>
             </div>
           </article>
-        ))}
+          );
+        })}
       </section>
 
       {/* Quick Rack / Shelf Assignment Modal */}

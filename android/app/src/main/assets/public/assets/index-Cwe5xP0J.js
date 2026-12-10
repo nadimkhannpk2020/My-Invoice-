@@ -15225,6 +15225,203 @@ function triggerActionFeedback(eventOrElement) {
 		}
 	} catch {}
 }
+// src/utils/stockSyncUtils.ts
+function normText(value) {
+	return (value || "").trim().toLowerCase();
+}
+/**
+* Parses expiry strings such as "09/2028", "09/28", "2028-09" into a numeric YYYYMM sort key.
+* Missing or unparseable expiries return Infinity so FEFO deducts dated batches first.
+*/
+function parseExpirySortKey(expiry) {
+	const raw = (expiry || "").trim();
+	if (!raw) return Number.POSITIVE_INFINITY;
+	const slashMatch = raw.match(/^(\d{1,2})\s*[/-]\s*(\d{2,4})$/);
+	if (slashMatch) {
+		const mm = parseInt(slashMatch[1], 10);
+		let yyyy = parseInt(slashMatch[2], 10);
+		if (yyyy < 100) yyyy += 2e3;
+		if (mm >= 1 && mm <= 12) return yyyy * 100 + mm;
+	}
+	const isoMatch = raw.match(/^(\d{4})\s*[/-]\s*(\d{1,2})/);
+	if (isoMatch) {
+		const yyyy = parseInt(isoMatch[1], 10);
+		const mm = parseInt(isoMatch[2], 10);
+		if (mm >= 1 && mm <= 12) return yyyy * 100 + mm;
+	}
+	return Number.POSITIVE_INFINITY;
+}
+/**
+* Checks if a batch belongs to a given item by medicineId or case-insensitive trimmed Item Name.
+*/
+function batchMatchesItem(batch, itemName, medicineId) {
+	if (medicineId && batch.medicineId && batch.medicineId === medicineId) return true;
+	const targetName = normText(itemName);
+	return Boolean(targetName) && normText(batch.medicineName) === targetName;
+}
+/**
+* Finds exact matching batch index by (Item Name or medicineId) + Batch Number (case-insensitive trimmed).
+*/
+function findExactBatchIndex(batches, itemName, batchNo, medicineId) {
+	const cleanBatch = normText(batchNo);
+	const cleanName = normText(itemName);
+	const byNameAndBatch = batches.findIndex((b) => normText(b.medicineName) === cleanName && normText(b.batchNo) === cleanBatch);
+	if (byNameAndBatch >= 0) return byNameAndBatch;
+	if (medicineId) {
+		const byIdAndBatch = batches.findIndex((b) => b.medicineId === medicineId && normText(b.batchNo) === cleanBatch);
+		if (byIdAndBatch >= 0) return byIdAndBatch;
+	}
+	return -1;
+}
+/**
+* Recomputes live totalStock (sum of active batch avail) and latestBatch / latestExpiry
+* for every item in Medicine / Item Master so both sheets stay 100% synced in real time.
+*/
+function syncMedicinesWithBatches(medicines, batches) {
+	return medicines.map((med) => {
+		const matchingBatches = batches.filter((b) => batchMatchesItem(b, med.name, med.id));
+		const totalStock = matchingBatches.reduce((sum, b) => sum + Math.max(0, b.avail), 0);
+		const primaryBatch = matchingBatches.find((b) => b.avail > 0) || matchingBatches[0];
+		return {
+			...med,
+			totalStock,
+			latestBatch: primaryBatch?.batchNo || med.latestBatch || "",
+			latestExpiry: primaryBatch?.expiry || med.latestExpiry || "",
+			supplierName: primaryBatch?.supplierName || med.supplierName || ""
+		};
+	});
+}
+/**
+* Deducts sold quantities (Qty + Free Qty) from Batch-Wise Stock:
+* - Matches exact Item Name + Batch Number first (case-insensitive trimmed).
+* - If batch is blank or multiple batches exist and remaining qty needs coverage,
+*   deducts from matching batches sorted by earliest expiry (FEFO).
+*/
+function applySalesStockDeduction(batches, items) {
+	const updated = batches.map((b) => ({ ...b }));
+	for (const item of items) {
+		let remaining = Math.max(0, (Number(item.qty) || 0) + (Number(item.freeQty) || 0));
+		if (remaining <= 0) continue;
+		const cleanBatch = normText(item.batchNo);
+		if (cleanBatch) {
+			const exactIdx = findExactBatchIndex(updated, item.medicineName, item.batchNo, item.medicineId);
+			if (exactIdx >= 0) {
+				const b = updated[exactIdx];
+				const deduct = Math.min(b.avail, remaining);
+				updated[exactIdx] = {
+					...b,
+					soldFree: b.soldFree + (deduct > 0 ? deduct : remaining),
+					avail: Math.max(0, b.avail - remaining)
+				};
+				remaining = Math.max(0, remaining - deduct);
+				if (remaining <= 0) continue;
+			}
+		}
+		const candidateIndices = updated.map((b, idx) => ({
+			b,
+			idx
+		})).filter(({ b }) => batchMatchesItem(b, item.medicineName, item.medicineId)).sort((a, b) => {
+			const aHas = a.b.avail > 0 ? 0 : 1;
+			const bHas = b.b.avail > 0 ? 0 : 1;
+			if (aHas !== bHas) return aHas - bHas;
+			return parseExpirySortKey(a.b.expiry) - parseExpirySortKey(b.b.expiry);
+		});
+		for (const { idx } of candidateIndices) {
+			if (remaining <= 0) break;
+			const b = updated[idx];
+			if (b.avail <= 0) continue;
+			const take = Math.min(b.avail, remaining);
+			updated[idx] = {
+				...b,
+				soldFree: b.soldFree + take,
+				avail: Math.max(0, b.avail - take)
+			};
+			remaining -= take;
+		}
+		if (remaining > 0 && candidateIndices.length > 0 && !cleanBatch) {
+			const firstIdx = candidateIndices[0].idx;
+			const b = updated[firstIdx];
+			updated[firstIdx] = {
+				...b,
+				soldFree: b.soldFree + remaining,
+				avail: Math.max(0, b.avail - remaining)
+			};
+		}
+	}
+	return updated;
+}
+/**
+* Reverses a previously saved Sales Invoice's stock deductions before editing or deleting.
+*/
+function reverseSalesStockImpact(batches, oldInvoice) {
+	const updated = batches.map((b) => ({ ...b }));
+	for (const item of oldInvoice.items) {
+		const totalOut = Math.max(0, (Number(item.qty) || 0) + (Number(item.freeQty) || 0));
+		if (totalOut <= 0) continue;
+		let idx = findExactBatchIndex(updated, item.medicineName, item.batchNo, item.medicineId);
+		if (idx < 0) idx = updated.findIndex((b) => batchMatchesItem(b, item.medicineName, item.medicineId));
+		if (idx >= 0) {
+			const b = updated[idx];
+			updated[idx] = {
+				...b,
+				soldFree: Math.max(0, b.soldFree - totalOut),
+				avail: b.avail + totalOut
+			};
+		}
+	}
+	return updated;
+}
+/**
+* Reverses a previously saved Purchase Entry's stock additions before editing or deleting.
+*/
+function reversePurchaseStockImpact(batches, oldPurchase) {
+	const updated = batches.map((b) => ({ ...b }));
+	for (const item of oldPurchase.items) {
+		const totalIn = Math.max(0, (Number(item.qty) || 0) + (Number(item.freeQty) || 0));
+		if (totalIn <= 0) continue;
+		let idx = findExactBatchIndex(updated, item.medicineName, item.batchNo, item.medicineId);
+		if (idx < 0) idx = updated.findIndex((b) => batchMatchesItem(b, item.medicineName, item.medicineId));
+		if (idx >= 0) {
+			const b = updated[idx];
+			updated[idx] = {
+				...b,
+				openPur: Math.max(0, b.openPur - totalIn),
+				avail: Math.max(0, b.avail - totalIn)
+			};
+		}
+	}
+	return updated;
+}
+/**
+* Strict Duplicate Sales Invoice Number detector (case-insensitive trimmed match within active firm & FY).
+* Excludes `excludeInvoiceId` when editing an existing saved invoice.
+*/
+function findDuplicateSalesInvoice(salesInvoices, invoiceNo, resolvedFy, excludeInvoiceId) {
+	const targetNo = normText(invoiceNo);
+	if (!targetNo) return void 0;
+	return salesInvoices.find((inv) => {
+		if (excludeInvoiceId && inv.id === excludeInvoiceId) return false;
+		if (normText(inv.invoiceNo) !== targetNo) return false;
+		return matchesFyFilter(inv.fy, inv.date, resolvedFy);
+	});
+}
+/**
+* Strict Duplicate Purchase Bill detector:
+* Checks Supplier + Supplier Invoice/Bill Number (or Invoice/Bill Number alone if supplier is blank)
+* within active firm & FY. Excludes `excludePurchaseId` when editing an existing saved purchase.
+*/
+function findDuplicatePurchaseBill(purchaseEntries, supplierName, supplierInvNo, resolvedFy, excludePurchaseId) {
+	const targetBillNo = normText(supplierInvNo);
+	if (!targetBillNo) return void 0;
+	const targetSupplier = normText(supplierName);
+	return purchaseEntries.find((pur) => {
+		if (excludePurchaseId && pur.id === excludePurchaseId) return false;
+		if (!matchesFyFilter(pur.fy, pur.date, resolvedFy)) return false;
+		if (normText(pur.supplierInvNo || pur.purchaseNo) !== targetBillNo) return false;
+		if (!targetSupplier) return true;
+		return normText(pur.supplierName) === targetSupplier;
+	});
+}
 // node_modules/react/cjs/react-jsx-runtime.production.js
 /**
 * @license React
@@ -15457,6 +15654,10 @@ var AppProvider = ({ children }) => {
 	const [selectedInvoiceId, setSelectedInvoiceId] = (0, import_react.useState)(initial.workspaces[initial.activeFirmId]?.salesInvoices[0]?.id ?? "");
 	const [editingMedicineId, setEditingMedicineId] = (0, import_react.useState)(null);
 	const [docHubTab, setDocHubTab] = (0, import_react.useState)("invoice");
+	const [editingInvoiceId, setEditingInvoiceId] = (0, import_react.useState)(null);
+	const [editingPurchaseId, setEditingPurchaseId] = (0, import_react.useState)(null);
+	const [previewInvoiceDraft, setPreviewInvoiceDraft] = (0, import_react.useState)(null);
+	const [previewChallanDraft, setPreviewChallanDraft] = (0, import_react.useState)(null);
 	const [pendingDocPreview, setPendingDocPreview] = (0, import_react.useState)(false);
 	const [complianceTab, setComplianceTab] = (0, import_react.useState)("H_H1");
 	const [stockFilter, setStockFilter] = (0, import_react.useState)("all");
@@ -15464,6 +15665,7 @@ var AppProvider = ({ children }) => {
 	const [pendingQuickAddScreen, setPendingQuickAddScreen] = (0, import_react.useState)(null);
 	const [toastMessage, setToastMessage] = (0, import_react.useState)(null);
 	const [saveSuccessBanner, setSaveSuccessBanner] = (0, import_react.useState)(null);
+	const [errorAlert, setErrorAlert] = (0, import_react.useState)(null);
 	const [lastSavedAt, setLastSavedAt] = (0, import_react.useState)(() => (/* @__PURE__ */ new Date()).toLocaleTimeString("en-IN", {
 		hour: "2-digit",
 		minute: "2-digit"
@@ -15532,6 +15734,15 @@ var AppProvider = ({ children }) => {
 			setSaveSuccessBanner((curr) => curr?.id === id ? null : curr);
 		}, 2200);
 	};
+	const clearErrorAlert = () => setErrorAlert(null);
+	const showErrorAlert = (message, title = "Duplicate Entry Blocked") => {
+		setErrorAlert({
+			id: Date.now(),
+			title,
+			message
+		});
+		triggerHaptic("warning");
+	};
 	const activeFirm = (0, import_react.useMemo)(() => firms.find((f) => f.id === activeFirmId) || firms[0], [firms, activeFirmId]);
 	const isPharmacy = (0, import_react.useMemo)(() => isPharmacyFirm(activeFirm), [activeFirm]);
 	const itemLabel = isPharmacy ? "Medicine" : "Product";
@@ -15581,9 +15792,18 @@ var AppProvider = ({ children }) => {
 	const navigate = (nextScreen, opts) => {
 		if (opts?.customerId) setSelectedCustomerId(opts.customerId);
 		if (opts?.supplierId) setSelectedSupplierId(opts.supplierId);
-		if (opts?.invoiceId) setSelectedInvoiceId(opts.invoiceId);
+		if (opts?.invoiceId) {
+			setSelectedInvoiceId(opts.invoiceId);
+			setPreviewInvoiceDraft(null);
+		}
 		if (opts?.medicineId !== void 0) setEditingMedicineId(opts.medicineId);
 		else if (nextScreen === "add-medicine") setEditingMedicineId(null);
+		if (opts?.editInvoiceId !== void 0) setEditingInvoiceId(opts.editInvoiceId);
+		else if (nextScreen === "sales-invoice" && screen !== "invoice-print-preview") setEditingInvoiceId(null);
+		if (opts?.editPurchaseId !== void 0) setEditingPurchaseId(opts.editPurchaseId);
+		else if (nextScreen === "purchase-entry") setEditingPurchaseId(null);
+		if (nextScreen !== "invoice-print-preview") setPreviewInvoiceDraft(null);
+		if (nextScreen !== "billing-docs") setPreviewChallanDraft(null);
 		if (opts?.docHubTab) setDocHubTab(opts.docHubTab);
 		if (opts?.complianceTab) setComplianceTab(opts.complianceTab);
 		if (opts?.openDocPreview) setPendingDocPreview(true);
@@ -15604,6 +15824,10 @@ var AppProvider = ({ children }) => {
 			setSelectedInvoiceId(ws.salesInvoices[0]?.id ?? "");
 		}
 		setEditingMedicineId(null);
+		setEditingInvoiceId(null);
+		setEditingPurchaseId(null);
+		setPreviewInvoiceDraft(null);
+		setPreviewChallanDraft(null);
 	};
 	const saveFirmProfile = (firm) => {
 		const resolvedType = firm.firmType || (firm.slotNumber === 1 || firm.slotNumber === 6 ? "pharmacy" : firm.slotNumber === 4 || firm.slotNumber === 8 ? "autoparts" : "general");
@@ -15641,38 +15865,48 @@ var AppProvider = ({ children }) => {
 	const toggleDarkMode = () => setDarkMode((d) => !d);
 	const toggleLanguage = () => setLanguage((l) => l === "en" ? "hi" : "en");
 	const t = (en, hi) => language === "hi" ? hi : en;
-	const saveSalesInvoice = (inv) => {
+	const saveSalesInvoice = (inv, existingInvoiceId) => {
+		const cleanInvoiceNo = inv.invoiceNo.trim();
 		const resolvedFy = inv.fy ? normalizeFyLabel(inv.fy) : getFinancialYearFromDate(inv.date);
+		if (findDuplicateSalesInvoice(workspace.salesInvoices, cleanInvoiceNo, resolvedFy, existingInvoiceId)) {
+			showErrorAlert(`Error: Duplicate Invoice Number! Invoice #${cleanInvoiceNo} already exists. Please enter a unique invoice number.`, "Duplicate Invoice Number");
+			return null;
+		}
+		const existingRecord = existingInvoiceId ? workspace.salesInvoices.find((s) => s.id === existingInvoiceId) : void 0;
 		const newInv = {
 			...inv,
+			invoiceNo: cleanInvoiceNo || inv.invoiceNo,
 			fy: resolvedFy,
-			id: `inv-${Date.now()}`
+			id: existingRecord ? existingRecord.id : `inv-${Date.now()}`
 		};
 		updateWorkspace((prev) => {
-			const updatedBatches = [...prev.batches];
+			let workingBatches = [...prev.batches];
+			let workingCustomers = [...prev.customers];
+			let workingLedger = [...prev.ledgerEntries];
+			let workingCompliance = [...prev.complianceRecords];
 			const newMovements = [...prev.stockMovements];
-			const newCompliance = [...prev.complianceRecords];
+			if (existingRecord) {
+				workingBatches = reverseSalesStockImpact(workingBatches, existingRecord);
+				if (existingRecord.paymentMode === "Credit") workingCustomers = workingCustomers.map((c) => c.id === existingRecord.customerId ? {
+					...c,
+					currentBalance: Math.max(0, c.currentBalance - existingRecord.grandTotal)
+				} : c);
+				workingLedger = workingLedger.filter((le) => !(le.partyType === "customer" && le.partyId === existingRecord.customerId && normText(le.refNo) === normText(existingRecord.invoiceNo)));
+				workingCompliance = workingCompliance.filter((cr) => !(cr.recordType === "sales" && normText(cr.invoiceNo) === normText(existingRecord.invoiceNo)));
+			}
+			workingBatches = applySalesStockDeduction(workingBatches, newInv.items);
+			const syncedMedicines = syncMedicinesWithBatches(prev.medicines, workingBatches);
 			for (const item of newInv.items) {
-				const totalOut = item.qty + item.freeQty;
-				let bIdx = updatedBatches.findIndex((b) => b.medicineId === item.medicineId && b.batchNo.toLowerCase() === item.batchNo.toLowerCase());
-				if (bIdx < 0) bIdx = updatedBatches.findIndex((b) => b.batchNo.toLowerCase() === item.batchNo.toLowerCase() || b.medicineId === item.medicineId);
-				if (bIdx >= 0) {
-					const b = updatedBatches[bIdx];
-					updatedBatches[bIdx] = {
-						...b,
-						soldFree: b.soldFree + totalOut,
-						avail: Math.max(0, b.avail - totalOut)
-					};
-				}
+				const totalOut = (Number(item.qty) || 0) + (Number(item.freeQty) || 0);
 				if (totalOut > 0) newMovements.unshift({
 					id: `mov-${Date.now()}-${item.id}`,
-					title: `Sales Invoice ${newInv.invoiceNo}`,
+					title: `${existingRecord ? "Updated " : ""}Sales Invoice ${newInv.invoiceNo}`,
 					deltaText: `-${totalOut} ${isPharmacy ? "Strips" : "Units"}`,
 					isPositive: false,
 					detail: `${item.medicineName}${item.batchNo ? ` (${item.batchNo})` : ""} · Just now`,
 					timestamp: "Just now"
 				});
-				if (isPharmacy && (item.schedule === "H1" || item.schedule === "H" || item.schedule === "X")) newCompliance.unshift({
+				if (isPharmacy && (item.schedule === "H1" || item.schedule === "H" || item.schedule === "X")) workingCompliance.unshift({
 					id: `comp-${Date.now()}-${item.id}`,
 					date: newInv.date.slice(0, 8),
 					invoiceNo: newInv.invoiceNo,
@@ -15686,15 +15920,13 @@ var AppProvider = ({ children }) => {
 					fy: resolvedFy
 				});
 			}
-			let updatedCustomers = prev.customers;
-			const newLedger = [...prev.ledgerEntries];
 			if (newInv.paymentMode === "Credit") {
-				const nextBal = (prev.customers.find((c) => c.id === newInv.customerId)?.currentBalance ?? 0) + newInv.grandTotal;
-				updatedCustomers = prev.customers.map((c) => c.id === newInv.customerId ? {
+				const nextBal = (workingCustomers.find((c) => c.id === newInv.customerId)?.currentBalance ?? 0) + newInv.grandTotal;
+				workingCustomers = workingCustomers.map((c) => c.id === newInv.customerId ? {
 					...c,
 					currentBalance: nextBal
 				} : c);
-				newLedger.unshift({
+				workingLedger.unshift({
 					id: `le-${Date.now()}`,
 					partyId: newInv.customerId,
 					partyType: "customer",
@@ -15707,63 +15939,131 @@ var AppProvider = ({ children }) => {
 					fy: resolvedFy
 				});
 			}
+			const nextInvoices = existingRecord ? prev.salesInvoices.map((s) => s.id === existingRecord.id ? newInv : s) : [newInv, ...prev.salesInvoices];
 			return {
 				...prev,
-				salesInvoices: [newInv, ...prev.salesInvoices],
-				batches: updatedBatches,
-				stockMovements: newMovements.slice(0, 20),
-				customers: updatedCustomers,
-				ledgerEntries: newLedger,
-				complianceRecords: newCompliance
+				medicines: syncedMedicines,
+				salesInvoices: nextInvoices,
+				batches: workingBatches,
+				stockMovements: newMovements.slice(0, 30),
+				customers: workingCustomers,
+				ledgerEntries: workingLedger,
+				complianceRecords: workingCompliance
 			};
 		});
 		setSelectedInvoiceId(newInv.id);
-		showToast(`Saved ${newInv.invoiceNo} · Stock & Ledger updated`);
-		triggerSaveSuccess("Invoice Saved Successfully!", `${newInv.invoiceNo} · Stock & Ledger Updated`);
+		setPreviewInvoiceDraft(null);
+		showToast(existingRecord ? `Updated ${newInv.invoiceNo} · Stock & Master synced` : `Saved ${newInv.invoiceNo} · Stock & Ledger updated`);
+		triggerSaveSuccess(existingRecord ? "Invoice Updated Successfully!" : "Invoice Saved Successfully!", `${newInv.invoiceNo} · Stock & Master Synced`);
 		return newInv;
 	};
-	const savePurchaseEntry = (pur) => {
+	const deleteSalesInvoice = (invoiceId) => {
+		const existingRecord = workspace.salesInvoices.find((s) => s.id === invoiceId);
+		if (!existingRecord) return;
+		updateWorkspace((prev) => {
+			const restoredBatches = reverseSalesStockImpact(prev.batches, existingRecord);
+			const syncedMedicines = syncMedicinesWithBatches(prev.medicines, restoredBatches);
+			const updatedCustomers = existingRecord.paymentMode === "Credit" ? prev.customers.map((c) => c.id === existingRecord.customerId ? {
+				...c,
+				currentBalance: Math.max(0, c.currentBalance - existingRecord.grandTotal)
+			} : c) : prev.customers;
+			const updatedLedger = prev.ledgerEntries.filter((le) => !(le.partyType === "customer" && le.partyId === existingRecord.customerId && normText(le.refNo) === normText(existingRecord.invoiceNo)));
+			const updatedCompliance = prev.complianceRecords.filter((cr) => !(cr.recordType === "sales" && normText(cr.invoiceNo) === normText(existingRecord.invoiceNo)));
+			const totalRestored = existingRecord.items.reduce((sum, it) => sum + (Number(it.qty) || 0) + (Number(it.freeQty) || 0), 0);
+			return {
+				...prev,
+				medicines: syncedMedicines,
+				batches: restoredBatches,
+				salesInvoices: prev.salesInvoices.filter((s) => s.id !== invoiceId),
+				customers: updatedCustomers,
+				ledgerEntries: updatedLedger,
+				complianceRecords: updatedCompliance,
+				stockMovements: [{
+					id: `mov-del-inv-${Date.now()}`,
+					title: `Deleted Invoice ${existingRecord.invoiceNo} (Stock Reversed)`,
+					deltaText: `+${totalRestored} ${isPharmacy ? "Strips" : "Units"}`,
+					isPositive: true,
+					detail: `${existingRecord.customerName} · ${existingRecord.items.length} item(s) restored`,
+					timestamp: "Just now"
+				}, ...prev.stockMovements.slice(0, 29)]
+			};
+		});
+		if (selectedInvoiceId === invoiceId) {
+			const remaining = workspace.salesInvoices.filter((s) => s.id !== invoiceId);
+			setSelectedInvoiceId(remaining[0]?.id ?? "");
+		}
+		showToast(`Deleted ${existingRecord.invoiceNo} & reversed stock impact`);
+	};
+	const savePurchaseEntry = (pur, existingPurchaseId) => {
 		const resolvedFy = pur.fy ? normalizeFyLabel(pur.fy) : getFinancialYearFromDate(pur.date);
+		const cleanBillNo = (pur.supplierInvNo || "").trim();
+		if (cleanBillNo) {
+			if (findDuplicatePurchaseBill(workspace.purchaseEntries, pur.supplierName || "", cleanBillNo, resolvedFy, existingPurchaseId)) {
+				showErrorAlert(`Error: Duplicate Purchase Bill! Invoice #${cleanBillNo} already exists for this supplier.`, "Duplicate Purchase Bill");
+				return null;
+			}
+		}
+		const existingRecord = existingPurchaseId ? workspace.purchaseEntries.find((p) => p.id === existingPurchaseId) : void 0;
 		const newPur = {
 			...pur,
+			supplierInvNo: cleanBillNo || pur.supplierInvNo,
 			fy: resolvedFy,
-			id: `pur-${Date.now()}`
+			id: existingRecord ? existingRecord.id : `pur-${Date.now()}`
 		};
 		updateWorkspace((prev) => {
 			const updatedMedicines = [...prev.medicines];
-			const updatedBatches = [...prev.batches];
+			let updatedBatches = [...prev.batches];
+			let workingSuppliers = [...prev.suppliers];
+			let workingLedger = [...prev.ledgerEntries];
+			let workingCompliance = [...prev.complianceRecords];
 			const newMovements = [...prev.stockMovements];
-			const newCompliance = [...prev.complianceRecords];
+			if (existingRecord) {
+				updatedBatches = reversePurchaseStockImpact(updatedBatches, existingRecord);
+				workingSuppliers = workingSuppliers.map((s) => s.id === existingRecord.supplierId ? {
+					...s,
+					currentBalance: Math.max(0, s.currentBalance - existingRecord.netTotal)
+				} : s);
+				workingLedger = workingLedger.filter((le) => !(le.partyType === "supplier" && le.partyId === existingRecord.supplierId && normText(le.refNo) === normText(existingRecord.purchaseNo)));
+				workingCompliance = workingCompliance.filter((cr) => !(cr.recordType === "purchase" && normText(cr.invoiceNo) === normText(existingRecord.supplierInvNo || existingRecord.purchaseNo)));
+			}
 			for (const item of newPur.items) {
-				const totalIn = item.qty + item.freeQty;
+				const totalIn = (Number(item.qty) || 0) + (Number(item.freeQty) || 0);
+				const cleanName = item.medicineName.trim();
+				const cleanBatch = (item.batchNo || "").trim();
+				const cleanExpiry = (item.expiry || "").trim();
 				const cleanRack = (item.rackLocation || "").trim().toUpperCase();
-				let medIdx = updatedMedicines.findIndex((m) => m.id === item.medicineId || m.name.toLowerCase() === item.medicineName.toLowerCase());
+				const medIdx = updatedMedicines.findIndex((m) => item.medicineId && m.id === item.medicineId || normText(m.name) === normText(cleanName));
 				let resolvedMed;
 				if (medIdx >= 0) {
 					const existingMed = updatedMedicines[medIdx];
+					const computedSaleRate = existingMed.saleRate > 0 ? existingMed.saleRate : Math.round((item.purRate || 0) * 1.15 * 100) / 100;
 					resolvedMed = {
 						...existingMed,
 						oldMrp: item.oldMrp !== void 0 && item.oldMrp > 0 ? item.oldMrp : existingMed.oldMrp,
-						mrp: item.mrp || existingMed.mrp,
-						purRate: item.purRate || existingMed.purRate,
-						hsn: item.hsn || existingMed.hsn,
+						mrp: item.mrp > 0 ? item.mrp : existingMed.mrp,
+						purRate: item.purRate > 0 ? item.purRate : existingMed.purRate,
+						saleRate: computedSaleRate,
+						hsn: item.hsn?.trim() || existingMed.hsn,
 						gstPercent: item.gstPercent ?? existingMed.gstPercent,
-						manufacturer: item.mfg || existingMed.manufacturer,
-						pack: item.pack || existingMed.pack,
+						manufacturer: item.mfg?.trim() || existingMed.manufacturer,
+						pack: item.pack?.trim() || existingMed.pack,
 						rackLocation: cleanRack || existingMed.rackLocation || "",
-						schedule: isPharmacy && item.schedule ? item.schedule : existingMed.schedule
+						schedule: isPharmacy && item.schedule ? item.schedule : existingMed.schedule,
+						latestBatch: cleanBatch || existingMed.latestBatch || "",
+						latestExpiry: cleanExpiry || existingMed.latestExpiry || "",
+						supplierName: newPur.supplierName || existingMed.supplierName || ""
 					};
 					updatedMedicines[medIdx] = resolvedMed;
 				} else {
 					resolvedMed = {
 						id: item.medicineId && !item.medicineId.startsWith("med-scan-") ? item.medicineId : `med-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-						name: item.medicineName,
-						genericSalt: item.medicineName,
+						name: cleanName,
+						genericSalt: cleanName,
 						code: `PRD${(updatedMedicines.length + 101).toString()}`,
-						pack: item.pack || (isPharmacy ? "1x10" : "1 Pc"),
-						manufacturer: item.mfg || (isPharmacy ? "Pharma Mfg" : activeFirm.name),
+						pack: item.pack?.trim() || (isPharmacy ? "1x10" : "1 Pc"),
+						manufacturer: item.mfg?.trim() || (isPharmacy ? "Pharma Mfg" : activeFirm.name),
 						category: !isPharmacy ? activeFirm.firmType === "autoparts" ? "Auto Parts" : "General Trade" : newPur.formMode === "surgical" ? "Surgical Supply" : newPur.formMode === "general" ? "General Trade" : "Pharmaceuticals",
-						hsn: item.hsn || (isPharmacy ? "30049099" : ""),
+						hsn: item.hsn?.trim() || (isPharmacy ? "30049099" : ""),
 						gstPercent: item.gstPercent ?? 12,
 						oldMrp: item.oldMrp && item.oldMrp > 0 ? item.oldMrp : item.mrp || 0,
 						mrp: item.mrp || Math.round(item.purRate * 1.35 * 100) / 100,
@@ -15776,23 +16076,35 @@ var AppProvider = ({ children }) => {
 						reorderLevel: 50,
 						rxRequired: isPharmacy && (item.schedule === "H" || item.schedule === "H1" || item.schedule === "X"),
 						active: true,
-						formType: isPharmacy ? newPur.formMode : "general"
+						formType: isPharmacy ? newPur.formMode : "general",
+						latestBatch: cleanBatch,
+						latestExpiry: cleanExpiry,
+						supplierName: newPur.supplierName || ""
 					};
 					updatedMedicines.unshift(resolvedMed);
 				}
-				const cleanBatch = (item.batchNo || "").trim();
-				const cleanExpiry = (item.expiry || "").trim();
 				const resolvedRack = cleanRack || resolvedMed.rackLocation || "";
-				const bIdx = updatedBatches.findIndex((b) => (b.batchNo || "").toLowerCase() === cleanBatch.toLowerCase() && (b.medicineId === resolvedMed.id || b.medicineName.toLowerCase() === item.medicineName.toLowerCase()));
+				const bIdx = findExactBatchIndex(updatedBatches, resolvedMed.name, cleanBatch, resolvedMed.id);
+				const resolvedSchedule = item.schedule || resolvedMed.schedule || "None";
+				const resolvedOldMrp = item.oldMrp !== void 0 && item.oldMrp > 0 ? item.oldMrp : resolvedMed.oldMrp || item.mrp || 0;
 				if (bIdx >= 0) {
 					const existing = updatedBatches[bIdx];
 					updatedBatches[bIdx] = {
 						...existing,
 						medicineId: resolvedMed.id,
+						medicineName: resolvedMed.name,
+						manufacturer: item.mfg?.trim() || existing.manufacturer || resolvedMed.manufacturer,
 						openPur: existing.openPur + totalIn,
 						avail: existing.avail + totalIn,
-						mrp: item.mrp || existing.mrp,
-						ptr: item.purRate || existing.ptr,
+						mrp: item.mrp > 0 ? item.mrp : existing.mrp,
+						oldMrp: resolvedOldMrp > 0 ? resolvedOldMrp : existing.oldMrp,
+						ptr: item.purRate > 0 ? item.purRate : existing.ptr,
+						saleRate: resolvedMed.saleRate || existing.saleRate,
+						hsn: item.hsn?.trim() || existing.hsn || resolvedMed.hsn,
+						gstPercent: item.gstPercent ?? existing.gstPercent ?? resolvedMed.gstPercent,
+						pack: item.pack?.trim() || existing.pack || resolvedMed.pack,
+						schedule: resolvedSchedule,
+						supplierName: newPur.supplierName || existing.supplierName || "",
 						expiry: cleanExpiry || existing.expiry,
 						rackLocation: resolvedRack || existing.rackLocation || ""
 					};
@@ -15800,7 +16112,7 @@ var AppProvider = ({ children }) => {
 					id: `bat-${Date.now()}-${item.id}`,
 					medicineId: resolvedMed.id,
 					medicineName: resolvedMed.name,
-					manufacturer: item.mfg || resolvedMed.manufacturer || "",
+					manufacturer: item.mfg?.trim() || resolvedMed.manufacturer || "",
 					batchNo: cleanBatch,
 					expiry: cleanExpiry,
 					rackLocation: resolvedRack,
@@ -15809,19 +16121,26 @@ var AppProvider = ({ children }) => {
 					returnsAdj: 0,
 					avail: totalIn,
 					mrp: item.mrp || resolvedMed.mrp,
+					oldMrp: resolvedOldMrp,
 					ptr: item.purRate,
+					saleRate: resolvedMed.saleRate,
+					hsn: item.hsn?.trim() || resolvedMed.hsn,
+					gstPercent: item.gstPercent ?? resolvedMed.gstPercent,
+					pack: item.pack?.trim() || resolvedMed.pack,
+					schedule: resolvedSchedule,
+					supplierName: newPur.supplierName || "",
 					fefoRank: 1
 				});
 				newMovements.unshift({
 					id: `mov-${Date.now()}-${item.id}`,
-					title: `Purchase ${newPur.purchaseNo}`,
+					title: `${existingRecord ? "Updated " : ""}Purchase ${newPur.purchaseNo}`,
 					deltaText: `+${totalIn} ${isPharmacy ? "Strips" : "Units"}`,
 					isPositive: true,
-					detail: `${item.medicineName}${cleanBatch ? ` (${cleanBatch})` : ""} · Just now`,
+					detail: `${resolvedMed.name}${cleanBatch ? ` (${cleanBatch})` : ""} · Just now`,
 					timestamp: "Just now"
 				});
 				const itemSchedule = item.schedule || resolvedMed.schedule;
-				if (isPharmacy && (itemSchedule === "H1" || itemSchedule === "H" || itemSchedule === "X")) newCompliance.unshift({
+				if (isPharmacy && (itemSchedule === "H1" || itemSchedule === "H" || itemSchedule === "X")) workingCompliance.unshift({
 					id: `comp-pur-${Date.now()}-${item.id}`,
 					date: newPur.date.slice(0, 8),
 					invoiceNo: newPur.supplierInvNo || newPur.purchaseNo,
@@ -15835,12 +16154,13 @@ var AppProvider = ({ children }) => {
 					fy: resolvedFy
 				});
 			}
-			const nextSupBal = (prev.suppliers.find((s) => s.id === newPur.supplierId)?.currentBalance ?? 0) + newPur.netTotal;
-			const updatedSuppliers = prev.suppliers.map((s) => s.id === newPur.supplierId ? {
+			const syncedMedicines = syncMedicinesWithBatches(updatedMedicines, updatedBatches);
+			const nextSupBal = (workingSuppliers.find((s) => s.id === newPur.supplierId)?.currentBalance ?? 0) + newPur.netTotal;
+			workingSuppliers = workingSuppliers.map((s) => s.id === newPur.supplierId ? {
 				...s,
 				currentBalance: nextSupBal
 			} : s);
-			const newLedger = [{
+			workingLedger.unshift({
 				id: `le-${Date.now()}`,
 				partyId: newPur.supplierId,
 				partyType: "supplier",
@@ -15851,21 +16171,55 @@ var AppProvider = ({ children }) => {
 				drCr: "Cr",
 				balanceAfter: nextSupBal,
 				fy: resolvedFy
-			}, ...prev.ledgerEntries];
+			});
+			const nextPurchases = existingRecord ? prev.purchaseEntries.map((p) => p.id === existingRecord.id ? newPur : p) : [newPur, ...prev.purchaseEntries];
 			return {
 				...prev,
-				medicines: updatedMedicines,
-				purchaseEntries: [newPur, ...prev.purchaseEntries],
+				medicines: syncedMedicines,
+				purchaseEntries: nextPurchases,
 				batches: updatedBatches,
 				stockMovements: newMovements.slice(0, 30),
-				suppliers: updatedSuppliers,
-				ledgerEntries: newLedger,
-				complianceRecords: newCompliance
+				suppliers: workingSuppliers,
+				ledgerEntries: workingLedger,
+				complianceRecords: workingCompliance
 			};
 		});
-		showToast(`Posted ${newPur.purchaseNo} to ${itemLabel} Master, Stock & Supplier Ledger`);
-		triggerSaveSuccess("Purchase Entry Saved!", `${newPur.purchaseNo} · Batch Stock Added`);
+		showToast(existingRecord ? `Updated ${newPur.purchaseNo} · Stock & Master synced` : `Posted ${newPur.purchaseNo} to ${itemLabel} Master, Stock & Supplier Ledger`);
+		triggerSaveSuccess(existingRecord ? "Purchase Entry Updated!" : "Purchase Entry Saved!", `${newPur.purchaseNo} · Batch Stock & Master Synced`);
 		return newPur;
+	};
+	const deletePurchaseEntry = (purchaseId) => {
+		const existingRecord = workspace.purchaseEntries.find((p) => p.id === purchaseId);
+		if (!existingRecord) return;
+		updateWorkspace((prev) => {
+			const reversedBatches = reversePurchaseStockImpact(prev.batches, existingRecord);
+			const syncedMedicines = syncMedicinesWithBatches(prev.medicines, reversedBatches);
+			const updatedSuppliers = prev.suppliers.map((s) => s.id === existingRecord.supplierId ? {
+				...s,
+				currentBalance: Math.max(0, s.currentBalance - existingRecord.netTotal)
+			} : s);
+			const updatedLedger = prev.ledgerEntries.filter((le) => !(le.partyType === "supplier" && le.partyId === existingRecord.supplierId && normText(le.refNo) === normText(existingRecord.purchaseNo)));
+			const updatedCompliance = prev.complianceRecords.filter((cr) => !(cr.recordType === "purchase" && normText(cr.invoiceNo) === normText(existingRecord.supplierInvNo || existingRecord.purchaseNo)));
+			const totalReversed = existingRecord.items.reduce((sum, it) => sum + (Number(it.qty) || 0) + (Number(it.freeQty) || 0), 0);
+			return {
+				...prev,
+				medicines: syncedMedicines,
+				batches: reversedBatches,
+				purchaseEntries: prev.purchaseEntries.filter((p) => p.id !== purchaseId),
+				suppliers: updatedSuppliers,
+				ledgerEntries: updatedLedger,
+				complianceRecords: updatedCompliance,
+				stockMovements: [{
+					id: `mov-del-pur-${Date.now()}`,
+					title: `Deleted Purchase ${existingRecord.purchaseNo} (Stock Reversed)`,
+					deltaText: `-${totalReversed} ${isPharmacy ? "Strips" : "Units"}`,
+					isPositive: false,
+					detail: `${existingRecord.supplierName} · ${existingRecord.items.length} item(s) reversed`,
+					timestamp: "Just now"
+				}, ...prev.stockMovements.slice(0, 29)]
+			};
+		});
+		showToast(`Deleted ${existingRecord.purchaseNo} & reversed stock impact`);
 	};
 	const saveMedicine = (med, existingId) => {
 		const cleanRack = (med.rackLocation || "").trim().toUpperCase();
@@ -15901,13 +16255,15 @@ var AppProvider = ({ children }) => {
 			if (!batch) return prev;
 			const nextAvail = Math.max(0, batch.avail + delta);
 			const appliedDelta = nextAvail - batch.avail;
+			const nextBatches = prev.batches.map((b) => b.id === batchId ? {
+				...b,
+				returnsAdj: b.returnsAdj + appliedDelta,
+				avail: nextAvail
+			} : b);
 			return {
 				...prev,
-				batches: prev.batches.map((b) => b.id === batchId ? {
-					...b,
-					returnsAdj: b.returnsAdj + appliedDelta,
-					avail: nextAvail
-				} : b),
+				batches: nextBatches,
+				medicines: syncMedicinesWithBatches(prev.medicines, nextBatches),
 				stockMovements: [{
 					id: `mov-${Date.now()}`,
 					title: `${delta > 0 ? "Add Stock" : "Reduce Stock"} (${reason.trim() || "Manual Adjustment"})`,
@@ -16190,12 +16546,40 @@ var AppProvider = ({ children }) => {
 			...prev,
 			challans: [created, ...prev.challans]
 		}));
+		setPreviewChallanDraft(null);
 		setDocHubTab("challan");
 		setPendingDocPreview(true);
 		setScreen("billing-docs");
 		showToast(`Generated ${created.challanNo} from ${invoice.invoiceNo}`);
 		triggerSaveSuccess("Delivery Challan Created!", `${created.challanNo} from ${invoice.invoiceNo}`);
 		return created;
+	};
+	const openChallanPreviewFromInvoice = (invoice, opts) => {
+		const nextNum = 88 + workspace.challans.length + 1;
+		const challanNo = opts.challanNo?.trim() || `DC-2026-${String(nextNum).padStart(3, "0")}`;
+		const draft = {
+			id: `__preview_dc_${Date.now()}`,
+			challanNo,
+			date: opts.date || invoice.date,
+			vehicleNo: opts.vehicleNo.trim() || "Pending Vehicle",
+			receiverName: opts.receiverName.trim() || invoice.customerName,
+			status: "In Transit",
+			sourceInvoiceNo: invoice.invoiceNo,
+			fy: invoice.fy || getFinancialYearFromDate(opts.date || invoice.date),
+			items: invoice.items.map((item, idx) => ({
+				id: `dci-prev-${Date.now()}-${idx}`,
+				name: item.medicineName,
+				batchNo: item.batchNo || "STD",
+				pack: item.pack || "1x10",
+				qty: (Number(item.qty) || 0) + (Number(item.freeQty) || 0),
+				status: "Packed"
+			}))
+		};
+		setPreviewChallanDraft(draft);
+		setDocHubTab("challan");
+		setPendingDocPreview(true);
+		setScreen("billing-docs");
+		return draft;
 	};
 	const convertQuotationToInvoice = (quoteId) => {
 		const quote = workspace.quotations.find((q) => q.id === quoteId);
@@ -16243,6 +16627,7 @@ var AppProvider = ({ children }) => {
 			roundOff: 0,
 			grandTotal: Math.round(quote.totalAmount * 1.12)
 		});
+		if (!newInv) return;
 		setDocHubTab("invoice");
 		showToast(`Converted ${quote.quoteNo} into ${newInv.invoiceNo}`);
 	};
@@ -16317,6 +16702,7 @@ var AppProvider = ({ children }) => {
 				...prev,
 				returnNotes: [created, ...prev.returnNotes],
 				batches: updatedBatches,
+				medicines: syncMedicinesWithBatches(prev.medicines, updatedBatches),
 				stockMovements: newMovements,
 				customers: updatedCustomers,
 				suppliers: updatedSuppliers,
@@ -16438,6 +16824,14 @@ var AppProvider = ({ children }) => {
 			setSelectedInvoiceId,
 			editingMedicineId,
 			setEditingMedicineId,
+			editingInvoiceId,
+			setEditingInvoiceId,
+			editingPurchaseId,
+			setEditingPurchaseId,
+			previewInvoiceDraft,
+			setPreviewInvoiceDraft,
+			previewChallanDraft,
+			setPreviewChallanDraft,
 			docHubTab,
 			setDocHubTab,
 			pendingDocPreview,
@@ -16458,8 +16852,13 @@ var AppProvider = ({ children }) => {
 			setUiAccentId,
 			saveSuccessBanner,
 			triggerSaveSuccess,
+			errorAlert,
+			showErrorAlert,
+			clearErrorAlert,
 			saveSalesInvoice,
+			deleteSalesInvoice,
 			savePurchaseEntry,
+			deletePurchaseEntry,
 			saveMedicine,
 			adjustBatchStock,
 			updateBatchRack,
@@ -16478,6 +16877,7 @@ var AppProvider = ({ children }) => {
 			saveChallan,
 			updateChallan,
 			createChallanFromInvoice,
+			openChallanPreviewFromInvoice,
 			convertQuotationToInvoice,
 			addReturnNote,
 			updateQuickActionIds,
@@ -16502,6 +16902,7 @@ function useApp() {
 	return ctx;
 }
 // node_modules/@capacitor/core/dist/index.js
+var import_react_dom = require_react_dom();
 /*! Capacitor: https://capacitorjs.com/ - MIT License */
 var ExceptionCode;
 (function(ExceptionCode) {
@@ -17100,7 +17501,6 @@ var PWAInstallButton = ({ compact = false, className = "" }) => {
 	return null;
 };
 // src/components/Modal.tsx
-var import_react_dom = require_react_dom();
 var Modal = ({ open, title, subtitle, onClose, children, stickyFooter, maxWidthClass = "max-w-lg", fullScreenMobile = false }) => {
 	const scrollBodyRef = (0, import_react.useRef)(null);
 	(0, import_react.useEffect)(() => {
@@ -17325,7 +17725,7 @@ function hasHorizontallyScrollableAncestor(target, boundary) {
 	return false;
 }
 var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight, showBottomNav = false, stickyFooter, isDashboardHeader = false, onOpenNotifications, onOpenSettings, notificationCount = 0, children }) => {
-	const { screen, navigate, activeFirm, isPharmacy, activeFy, availableFys, setActiveFy, addCustomFy, darkMode, toggleDarkMode, language, toggleLanguage, t, toastMessage, saveSuccessBanner } = useApp();
+	const { screen, navigate, activeFirm, isPharmacy, activeFy, availableFys, setActiveFy, addCustomFy, darkMode, toggleDarkMode, language, toggleLanguage, t, toastMessage, saveSuccessBanner, errorAlert, clearErrorAlert } = useApp();
 	const sidebarGroups = import_react.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
 	const [addingCustomFy, setAddingCustomFy] = import_react.useState(false);
 	const [customFyModalOpen, setCustomFyModalOpen] = import_react.useState(false);
@@ -17750,7 +18150,7 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 					})
 				]
 			}),
-			toastMessage && !saveSuccessBanner && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			toastMessage && !saveSuccessBanner && !errorAlert && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				role: "status",
 				"aria-live": "polite",
 				className: "no-print fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[9998] pointer-events-none px-5 py-3.5 rounded-2xl bg-light-inverse-surface/95 dark:bg-dark-inverse-surface/95 text-light-inverse-on-surface dark:text-dark-inverse-on-surface shadow-2xl border border-white/15 backdrop-blur-md text-[14px] font-semibold flex items-center gap-2.5 max-w-[90vw] sm:max-w-sm",
@@ -17760,6 +18160,40 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 					children: "check_circle"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: toastMessage })]
 			}),
+			errorAlert && typeof document !== "undefined" && (0, import_react_dom.createPortal)(/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				role: "alertdialog",
+				"aria-modal": "true",
+				"aria-labelledby": "global-error-alert-title",
+				className: "no-print fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-[2px]",
+				onClick: clearErrorAlert,
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					onClick: (e) => e.stopPropagation(),
+					className: "w-full max-w-md rounded-2xl bg-white dark:bg-[#1C1416] border-2 border-red-600 shadow-2xl overflow-hidden animate-page-enter",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "bg-red-600 text-white px-5 py-3.5 flex items-center gap-2.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[24px] shrink-0",
+							"aria-hidden": "true",
+							children: "error"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							id: "global-error-alert-title",
+							className: "font-headline text-[16px] font-bold leading-snug",
+							children: errorAlert.title
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-5 flex flex-col gap-4",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[14.5px] font-semibold text-red-700 dark:text-red-300 leading-relaxed",
+							children: errorAlert.message
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: clearErrorAlert,
+							className: "w-full min-h-[46px] rounded-xl bg-red-600 hover:bg-red-700 text-white font-body text-[14.5px] font-bold shadow-sm transition-colors",
+							children: "OK, Got It"
+						})]
+					})]
+				})
+			}), document.body),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
 				open: customFyModalOpen,
 				title: "Add Custom Financial Year",
@@ -31931,10 +32365,20 @@ function computeSalesLineTotals(item, taxMode) {
 var INPUT_CLS$6 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS$6 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var SalesInvoiceView = () => {
-	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedCustomerId, saveSalesInvoice, createChallanFromInvoice, toggleQuickColumn, addCustomColumn, addCustomer, language, showToast } = useApp();
+	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedCustomerId, editingInvoiceId, setEditingInvoiceId, setPreviewInvoiceDraft, openChallanPreviewFromInvoice, saveSalesInvoice, saveChallan, toggleQuickColumn, addCustomColumn, addCustomer, language, showToast } = useApp();
 	const initialSeedInv = workspace.salesInvoices[0];
+	const getNextUniqueInvoiceNo = (prefix, existingInvoices) => {
+		const used = new Set(existingInvoices.map((inv) => inv.invoiceNo.trim().toLowerCase()));
+		let num = 419 + existingInvoices.length;
+		let candidate = `${prefix}0${num}`;
+		while (used.has(candidate.toLowerCase())) {
+			num += 1;
+			candidate = `${prefix}0${num}`;
+		}
+		return candidate;
+	};
 	const formMode = isPharmacy ? "pharma" : "general";
-	const [invoiceNo, setInvoiceNo] = (0, import_react.useState)(`${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`);
+	const [invoiceNo, setInvoiceNo] = (0, import_react.useState)(() => getNextUniqueInvoiceNo(activeFirm.invoicePrefix, workspace.salesInvoices));
 	const [invoiceDate, setInvoiceDate] = (0, import_react.useState)("05/12/2026");
 	const [invoiceFy, setInvoiceFy] = (0, import_react.useState)(activeFy === "ALL" ? getFinancialYearFromDate("05/12/2026") : activeFy);
 	const [supplyType, setSupplyType] = (0, import_react.useState)("intra");
@@ -31974,8 +32418,9 @@ var SalesInvoiceView = () => {
 	const [voiceHighlightFields, setVoiceHighlightFields] = (0, import_react.useState)([]);
 	const fieldCls = (key, extra = "") => `${INPUT_CLS$6} ${extra} ${voiceHighlightFields.includes(key) ? "!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all" : ""}`;
 	(0, import_react.useEffect)(() => {
+		if (editingInvoiceId) return;
 		const firstCust = workspace.customers[0];
-		setInvoiceNo(`${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`);
+		setInvoiceNo(getNextUniqueInvoiceNo(activeFirm.invoicePrefix, workspace.salesInvoices));
 		setCustomerId(firstCust?.id || "");
 		setCustomerPhone(firstCust?.phone || "");
 		setCustomerEmail(firstCust?.email || "");
@@ -31993,6 +32438,29 @@ var SalesInvoiceView = () => {
 		})) : []);
 		setItemModalDraft(null);
 	}, [activeFirm.id]);
+	(0, import_react.useEffect)(() => {
+		if (!editingInvoiceId) return;
+		const existing = workspace.salesInvoices.find((inv) => inv.id === editingInvoiceId);
+		if (!existing) return;
+		setInvoiceNo(existing.invoiceNo);
+		setInvoiceDate(existing.date);
+		setInvoiceFy(existing.fy || getFinancialYearFromDate(existing.date));
+		setSupplyType(existing.supplyType);
+		setTaxMode(existing.taxMode);
+		setCustomerId(existing.customerId);
+		setCustomerPhone(existing.customerPhone || "");
+		setCustomerEmail(existing.customerEmail || "");
+		setPrescriber(existing.prescriber || "");
+		setOrderNo(existing.orderNo || "");
+		setOrderDate(existing.orderDate || "");
+		setRemarks(existing.remarks || "");
+		setPaymentMode(existing.paymentMode);
+		setFreightInput(existing.freightCharges ? String(existing.freightCharges) : "");
+		setFreightGstEnabled(Boolean(existing.freightGstEnabled));
+		setFreightGstOverride(existing.freightGstEnabled && existing.freightGstPercent !== void 0 ? existing.freightGstPercent : null);
+		setItems(structuredClone(existing.items));
+		setItemModalDraft(null);
+	}, [editingInvoiceId, activeFirm.id]);
 	const [newCustName, setNewCustName] = (0, import_react.useState)("");
 	const [newCustArea, setNewCustArea] = (0, import_react.useState)("");
 	const [newCustGstin, setNewCustGstin] = (0, import_react.useState)("");
@@ -32322,13 +32790,26 @@ var SalesInvoiceView = () => {
 		else if (parsed.matchedCustomer) showToast(`Selected customer ${parsed.matchedCustomer.name}`);
 		else showToast("No matching customer or items detected from speech");
 	};
-	const handleSave = (openPreview) => {
+	const handlePreviewOnly = () => {
+		if (items.length === 0) {
+			showToast("Add at least one item to preview");
+			return;
+		}
+		const draftInvoice = {
+			id: editingInvoiceId || "__preview_draft__",
+			...buildInvoicePayload()
+		};
+		setPreviewInvoiceDraft(draftInvoice);
+		navigate("invoice-print-preview");
+	};
+	const handleSaveOnly = () => {
 		if (items.length === 0) {
 			showToast("Add at least one item before saving");
 			return;
 		}
-		const saved = saveSalesInvoice(buildInvoicePayload());
-		if (openPreview) navigate("invoice-print-preview", { invoiceId: saved.id });
+		const saved = saveSalesInvoice(buildInvoicePayload(), editingInvoiceId);
+		if (!saved) return;
+		setEditingInvoiceId(saved.id);
 	};
 	const openChallanGenerator = () => {
 		if (items.length === 0) {
@@ -32340,10 +32821,12 @@ var SalesInvoiceView = () => {
 		setChallanNoInput(`DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, "0")}`);
 		setChallanModalOpen(true);
 	};
-	const handleConfirmGenerateChallan = (e) => {
-		e.preventDefault();
-		const savedInv = saveSalesInvoice(buildInvoicePayload());
-		createChallanFromInvoice(savedInv, {
+	const buildDraftInvoiceForChallan = () => ({
+		id: editingInvoiceId || "__preview_draft__",
+		...buildInvoicePayload()
+	});
+	const handlePreviewChallanOnly = () => {
+		openChallanPreviewFromInvoice(buildDraftInvoiceForChallan(), {
 			challanNo: challanNoInput,
 			date: challanDate,
 			vehicleNo: challanVehicle,
@@ -32351,8 +32834,31 @@ var SalesInvoiceView = () => {
 		});
 		setChallanModalOpen(false);
 	};
+	const handleConfirmGenerateChallan = (e) => {
+		e.preventDefault();
+		const draftInv = buildDraftInvoiceForChallan();
+		saveChallan({
+			id: "",
+			challanNo: challanNoInput.trim() || `DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, "0")}`,
+			date: challanDate.trim() || draftInv.date,
+			vehicleNo: challanVehicle.trim() || "Transport",
+			receiverName: challanReceiver.trim() || draftInv.customerName,
+			status: "In Transit",
+			sourceInvoiceNo: draftInv.invoiceNo,
+			items: draftInv.items.map((it, idx) => ({
+				id: `dci-${Date.now()}-${idx}`,
+				name: it.medicineName,
+				batchNo: it.batchNo || "",
+				pack: it.pack || "1x10",
+				qty: Math.max(1, it.qty + (it.freeQty || 0)),
+				status: "In Transit"
+			}))
+		});
+		setChallanModalOpen(false);
+		navigate("billing-docs", { docHubTab: "challan" });
+	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
-		title: "Sales Invoice",
+		title: editingInvoiceId ? "Edit Sales Invoice" : "Sales Invoice",
 		subtitle: `${activeFirm.name} · ${invoiceFy}${isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ""}`,
 		backTo: "dashboard",
 		prominentBack: true,
@@ -32362,7 +32868,7 @@ var SalesInvoiceView = () => {
 				type: "button",
 				onClick: (e) => {
 					triggerActionFeedback(e);
-					handleSave(true);
+					handlePreviewOnly();
 				},
 				className: "inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -32405,7 +32911,7 @@ var SalesInvoiceView = () => {
 					type: "button",
 					onClick: (e) => {
 						triggerActionFeedback(e);
-						handleSave(true);
+						handlePreviewOnly();
 					},
 					className: "flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13px] font-bold",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -32418,14 +32924,14 @@ var SalesInvoiceView = () => {
 					type: "button",
 					onClick: (e) => {
 						triggerActionFeedback(e);
-						handleSave(false);
+						handleSaveOnly();
 					},
 					className: "flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 						className: "material-symbols-outlined text-[19px]",
 						"aria-hidden": "true",
 						children: "save"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: editingInvoiceId ? "Update" : "Save" })]
 				})
 			]
 		}),
@@ -33826,13 +34332,32 @@ var SalesInvoiceView = () => {
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
 				open: challanModalOpen,
-				title: "Generate Delivery Challan from Invoice",
+				title: "Delivery Challan from Invoice",
 				onClose: () => setChallanModalOpen(false),
-				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "submit",
-					form: "gen-challan-from-inv-form",
-					className: "w-full min-h-[52px] rounded-xl bg-light-secondary text-light-on-secondary text-[15px] font-bold",
-					children: "Save Invoice & Create Delivery Challan"
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "grid grid-cols-2 gap-2.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: (e) => {
+							triggerActionFeedback(e);
+							handlePreviewChallanOnly();
+						},
+						className: "w-full min-h-[50px] rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[14px] font-bold inline-flex items-center justify-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[19px]",
+							"aria-hidden": "true",
+							children: "visibility"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview Only" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "submit",
+						form: "gen-challan-from-inv-form",
+						className: "w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold inline-flex items-center justify-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[19px]",
+							"aria-hidden": "true",
+							children: "save"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save Challan" })]
+					})]
 				}),
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 					id: "gen-challan-from-inv-form",
@@ -33842,14 +34367,14 @@ var SalesInvoiceView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 							className: "text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
 							children: [
-								"Saves invoice ",
+								"Copies all ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: items.length }),
+								" line item(s) from ",
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
 									className: "font-mono",
 									children: invoiceNo
 								}),
-								" and copies all ",
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: items.length }),
-								" line item(s) directly into a Delivery Challan without duplicate entry."
+								" into a Delivery Challan. Preview is strictly read-only and does not auto-save your Sales Invoice."
 							]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -34027,4912 +34552,6 @@ var SalesInvoiceView = () => {
 		]
 	});
 };
-// src/views/PurchaseEntryView.tsx
-var GST_RATE_OPTIONS = [
-	0,
-	5,
-	12,
-	18,
-	28
-];
-var DRUG_SCHEDULE_OPTIONS = [
-	{
-		value: "None",
-		label: "None (Do Not Print)"
-	},
-	{
-		value: "OTC",
-		label: "General / OTC"
-	},
-	{
-		value: "H",
-		label: "Schedule H"
-	},
-	{
-		value: "H1",
-		label: "Schedule H1"
-	},
-	{
-		value: "X",
-		label: "Schedule X"
-	}
-];
-var INPUT_CLS$5 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
-var LABEL_CLS$5 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
-function computePurchaseLineTotals(item, taxMode) {
-	const gross = Math.max(0, item.qty) * Math.max(0, item.purRate);
-	const gDisc = gross * (Math.min(100, Math.max(0, item.discountPercent || 0)) / 100);
-	const afterGen = gross - gDisc;
-	const splPct = Math.min(100, Math.max(0, item.specialDiscPercent || 0));
-	const sDisc = splPct > 0 ? afterGen * (splPct / 100) : 0;
-	const afterDisc = afterGen - sDisc;
-	const rate = Math.max(0, item.gstPercent || 0);
-	if (taxMode === "incl") {
-		const totalVal = afterDisc;
-		const taxableVal = rate > 0 ? totalVal / (1 + rate / 100) : totalVal;
-		return {
-			gross,
-			gDisc,
-			sDisc,
-			taxableVal,
-			gstAmt: totalVal - taxableVal,
-			totalVal
-		};
-	}
-	const taxableVal = afterDisc;
-	const gstAmt = taxableVal * (rate / 100);
-	return {
-		gross,
-		gDisc,
-		sDisc,
-		taxableVal,
-		gstAmt,
-		totalVal: taxableVal + gstAmt
-	};
-}
-var PurchaseEntryView = () => {
-	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedSupplierId, scannedDraft, setScannedDraft, savePurchaseEntry, toggleQuickColumn, addCustomColumn, removeCustomColumn, language, showToast } = useApp();
-	const formMode = isPharmacy ? "pharma" : "general";
-	const [taxMode, setTaxMode] = (0, import_react.useState)("excl");
-	const [supplierId, setSupplierId] = (0, import_react.useState)(selectedSupplierId || workspace.suppliers[0]?.id || "");
-	const [purchaseNo, setPurchaseNo] = (0, import_react.useState)(`PUR-${2092 + workspace.purchaseEntries.length}`);
-	const [supplierInvNo, setSupplierInvNo] = (0, import_react.useState)(workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`);
-	const [purchaseDate, setPurchaseDate] = (0, import_react.useState)("05/12/2026");
-	const [entryFy, setEntryFy] = (0, import_react.useState)(activeFy === "ALL" ? getFinancialYearFromDate("05/12/2026") : activeFy);
-	const [showPurColBar, setShowPurColBar] = (0, import_react.useState)(false);
-	const [supPickerOpen, setSupPickerOpen] = (0, import_react.useState)(false);
-	const [barcodeModalOpen, setBarcodeModalOpen] = (0, import_react.useState)(false);
-	const [barcodeInput, setBarcodeInput] = (0, import_react.useState)("");
-	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
-	const [customFyModalOpen, setCustomFyModalOpen] = (0, import_react.useState)(false);
-	const [customFyInput, setCustomFyInput] = (0, import_react.useState)("");
-	const [orderNo, setOrderNo] = (0, import_react.useState)("");
-	const [orderDate, setOrderDate] = (0, import_react.useState)("");
-	const [remarks, setRemarks] = (0, import_react.useState)("");
-	const [items, setItems] = (0, import_react.useState)(() => {
-		const seed = workspace.purchaseEntries[0];
-		return seed ? structuredClone(seed.items).map((x) => ({
-			...x,
-			specialDiscPercent: 0
-		})) : [];
-	});
-	const [itemModalOpen, setItemModalOpen] = (0, import_react.useState)(false);
-	const [editingItemId, setEditingItemId] = (0, import_react.useState)(null);
-	const [draftItem, setDraftItem] = (0, import_react.useState)(null);
-	const [voiceHighlightFields, setVoiceHighlightFields] = (0, import_react.useState)([]);
-	const [customColModalOpen, setCustomColModalOpen] = (0, import_react.useState)(false);
-	const [newCustomColLabel, setNewCustomColLabel] = (0, import_react.useState)("");
-	const fieldCls = (key, extra = "") => `${INPUT_CLS$5} ${extra} ${voiceHighlightFields.includes(key) ? "!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all" : ""}`;
-	const existingRackSuggestions = (0, import_react.useMemo)(() => {
-		const set = /* @__PURE__ */ new Set();
-		workspace.medicines.forEach((m) => {
-			if (m.rackLocation?.trim()) set.add(m.rackLocation.trim());
-		});
-		workspace.batches.forEach((b) => {
-			if (b.rackLocation?.trim()) set.add(b.rackLocation.trim());
-		});
-		return Array.from(set).sort();
-	}, [workspace.medicines, workspace.batches]);
-	(0, import_react.useEffect)(() => {
-		setSupplierId(workspace.suppliers[0]?.id || "");
-		setPurchaseNo(`PUR-${2092 + workspace.purchaseEntries.length}`);
-		setSupplierInvNo(workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`);
-		setOrderNo("");
-		setOrderDate("");
-		setRemarks("");
-		const seed = workspace.purchaseEntries[0];
-		setItems(seed ? structuredClone(seed.items).map((x) => ({
-			...x,
-			specialDiscPercent: 0
-		})) : []);
-		setItemModalOpen(false);
-		setEditingItemId(null);
-		setDraftItem(null);
-	}, [activeFirm.id]);
-	(0, import_react.useEffect)(() => {
-		if (scannedDraft) {
-			setSupplierInvNo(scannedDraft.supplierInvoiceNo || supplierInvNo);
-			setPurchaseDate(scannedDraft.invoiceDate || purchaseDate);
-			const matchedSup = workspace.suppliers.find((s) => s.name.toLowerCase().includes(scannedDraft.supplierName.toLowerCase().split(" ")[0] || ""));
-			if (matchedSup) setSupplierId(matchedSup.id);
-			setItems(scannedDraft.lineItems.map((li, i) => {
-				const matchedMed = workspace.medicines.find((m) => m.name.toLowerCase().includes(li.medicineName.toLowerCase().split(" ")[0] || ""));
-				return {
-					id: `scan-${Date.now()}-${i}`,
-					medicineId: matchedMed?.id || `med-scan-${i}`,
-					medicineName: li.medicineName,
-					mfg: li.manufacturer || matchedMed?.manufacturer || (isPharmacy ? "Pharma" : "Supplier"),
-					pack: li.pack || matchedMed?.pack || (isPharmacy ? "1x10" : "1 Pc"),
-					batchNo: li.batchNo || "",
-					expiry: li.expiry || "",
-					hsn: li.hsnCode || matchedMed?.hsn || (isPharmacy ? "30049099" : ""),
-					mrp: li.mrp || matchedMed?.mrp || 0,
-					purRate: li.purchaseRate || 0,
-					discountPercent: li.discountPercent || 0,
-					specialDiscPercent: 0,
-					qty: li.qty || 1,
-					freeQty: li.freeQty || 0,
-					gstPercent: li.gstPercent ?? matchedMed?.gstPercent ?? (isPharmacy ? 12 : 18),
-					schedule: isPharmacy ? matchedMed?.schedule || "None" : "None",
-					rackLocation: li.rackLocation || matchedMed?.rackLocation || ""
-				};
-			}));
-			setScannedDraft(null);
-			showToast("Verified AI scan loaded into Purchase Entry");
-		}
-	}, [scannedDraft]);
-	const supplier = (0, import_react.useMemo)(() => workspace.suppliers.find((s) => s.id === supplierId) || workspace.suppliers[0], [workspace.suppliers, supplierId]);
-	const purCols = workspace.columnProfiles.purchase || [];
-	const customPurchaseCols = (0, import_react.useMemo)(() => purCols.filter((c) => c.visible && c.isCustom), [purCols]);
-	const isColVisible = (colId) => {
-		const col = purCols.find((c) => c.id === colId);
-		if (col) return col.visible;
-		if (colId === "batchExpiry" || colId === "drugSchedule") return isPharmacy;
-		return true;
-	};
-	const summary = (0, import_react.useMemo)(() => {
-		let totalUnits = 0;
-		let genDiscountAmt = 0;
-		let splDiscountAmt = 0;
-		let taxableValue = 0;
-		let totalGst = 0;
-		let netTotal = 0;
-		for (const it of items) {
-			totalUnits += it.qty + it.freeQty;
-			const line = computePurchaseLineTotals(it, taxMode);
-			genDiscountAmt += line.gDisc;
-			splDiscountAmt += line.sDisc;
-			taxableValue += line.taxableVal;
-			totalGst += line.gstAmt;
-			netTotal += line.totalVal;
-		}
-		return {
-			totalUnits,
-			genDiscountAmt,
-			splDiscountAmt,
-			taxableValue,
-			totalGst,
-			netTotal
-		};
-	}, [items, taxMode]);
-	const draftTotals = (0, import_react.useMemo)(() => draftItem ? computePurchaseLineTotals(draftItem, taxMode) : {
-		gross: 0,
-		gDisc: 0,
-		sDisc: 0,
-		taxableVal: 0,
-		gstAmt: 0,
-		totalVal: 0
-	}, [draftItem, taxMode]);
-	const openAddItemModal = (medId) => {
-		const med = medId ? workspace.medicines.find((m) => m.id === medId) : void 0;
-		const newId = `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-		const nextDraft = med ? {
-			id: newId,
-			medicineId: med.id,
-			medicineName: med.name,
-			mfg: med.manufacturer,
-			pack: med.pack,
-			batchNo: "",
-			expiry: "",
-			hsn: med.hsn,
-			oldMrp: med.oldMrp || 0,
-			mrp: med.mrp,
-			purRate: med.purRate,
-			discountPercent: 0,
-			specialDiscPercent: 0,
-			qty: 50,
-			freeQty: 0,
-			gstPercent: med.gstPercent,
-			schedule: isPharmacy ? med.schedule || "None" : "None",
-			rackLocation: med.rackLocation || "",
-			customValues: {}
-		} : {
-			id: newId,
-			medicineId: `med-manual-${Date.now()}`,
-			medicineName: "",
-			mfg: "",
-			pack: isPharmacy ? "1x10" : "1 Pc",
-			batchNo: "",
-			expiry: "",
-			hsn: isPharmacy ? "30049099" : "",
-			oldMrp: 0,
-			mrp: 0,
-			purRate: 0,
-			discountPercent: 0,
-			specialDiscPercent: 0,
-			qty: 1,
-			freeQty: 0,
-			gstPercent: isPharmacy ? 5 : 18,
-			schedule: "None",
-			rackLocation: "",
-			customValues: {}
-		};
-		setEditingItemId(null);
-		setDraftItem(nextDraft);
-		setItemModalOpen(true);
-	};
-	const openEditItemModal = (item) => {
-		setEditingItemId(item.id);
-		setDraftItem({
-			...structuredClone(item),
-			specialDiscPercent: item.specialDiscPercent ?? 0,
-			customValues: { ...item.customValues || {} }
-		});
-		setItemModalOpen(true);
-	};
-	const closeItemModal = () => {
-		setItemModalOpen(false);
-		setEditingItemId(null);
-		setDraftItem(null);
-	};
-	const updateDraft = (patch) => {
-		setDraftItem((prev) => prev ? {
-			...prev,
-			...patch
-		} : prev);
-	};
-	const handleDraftMedicineNameChange = (rawName) => {
-		const matched = workspace.medicines.find((m) => m.name.toLowerCase() === rawName.trim().toLowerCase());
-		setDraftItem((prev) => {
-			if (!prev) return prev;
-			if (matched) return {
-				...prev,
-				medicineId: matched.id,
-				medicineName: matched.name,
-				mfg: matched.manufacturer,
-				pack: matched.pack,
-				hsn: matched.hsn,
-				oldMrp: matched.oldMrp || prev.oldMrp || 0,
-				mrp: matched.mrp,
-				purRate: matched.purRate,
-				gstPercent: matched.gstPercent,
-				schedule: isPharmacy ? matched.schedule : prev.schedule,
-				rackLocation: prev.rackLocation || matched.rackLocation || ""
-			};
-			return {
-				...prev,
-				medicineName: rawName
-			};
-		});
-	};
-	const handleInModalVoiceApply = (updates) => {
-		if (updates.length === 0) return;
-		const touchedFields = updates.map((u) => u.field);
-		setDraftItem((prev) => {
-			if (!prev) return prev;
-			let next = { ...prev };
-			for (const u of updates) switch (u.field) {
-				case "name": {
-					const matched = workspace.medicines.find((m) => m.name.toLowerCase() === u.value.trim().toLowerCase());
-					if (matched) next = {
-						...next,
-						medicineId: matched.id,
-						medicineName: matched.name,
-						mfg: next.mfg || matched.manufacturer,
-						pack: next.pack || matched.pack,
-						hsn: next.hsn || matched.hsn,
-						oldMrp: next.oldMrp || matched.oldMrp || 0,
-						mrp: next.mrp || matched.mrp,
-						purRate: next.purRate || matched.purRate,
-						gstPercent: matched.gstPercent,
-						rackLocation: next.rackLocation || matched.rackLocation || ""
-					};
-					else next.medicineName = u.value;
-					break;
-				}
-				case "manufacturer":
-					next.mfg = u.value;
-					break;
-				case "batch":
-					next.batchNo = u.value.toUpperCase();
-					break;
-				case "expiry":
-					next.expiry = u.value;
-					break;
-				case "pack":
-					next.pack = u.value;
-					break;
-				case "hsn":
-					next.hsn = u.value;
-					break;
-				case "mrp":
-					next.mrp = Math.max(0, Number(u.value) || 0);
-					break;
-				case "oldMrp":
-					next.oldMrp = Math.max(0, Number(u.value) || 0);
-					break;
-				case "rate":
-					next.purRate = Math.max(0, Number(u.value) || 0);
-					break;
-				case "qty":
-					next.qty = Math.max(0, Number(u.value) || 0);
-					break;
-				case "freeQty":
-					next.freeQty = Math.max(0, Number(u.value) || 0);
-					break;
-				case "discountPercent":
-					next.discountPercent = Math.min(100, Math.max(0, Number(u.value) || 0));
-					break;
-				case "specialDiscountPercent":
-					next.specialDiscPercent = Math.min(100, Math.max(0, Number(u.value) || 0));
-					break;
-				case "gstPercent":
-					next.gstPercent = Math.max(0, Number(u.value) || 0);
-					break;
-				case "rackLocation":
-					next.rackLocation = u.value.toUpperCase();
-					break;
-				case "schedule": {
-					const mapped = u.value === "Sch H1" ? "H1" : u.value === "Sch H" ? "H" : u.value === "Sch X" ? "X" : u.value === "OTC" ? "OTC" : "None";
-					next.schedule = mapped;
-					break;
-				}
-			}
-			return next;
-		});
-		setVoiceHighlightFields(touchedFields);
-		window.setTimeout(() => {
-			setVoiceHighlightFields((curr) => curr.filter((k) => !touchedFields.includes(k)));
-		}, 2200);
-	};
-	const handleSaveDraftItem = () => {
-		if (!draftItem) return;
-		if (!draftItem.medicineName.trim()) {
-			showToast(`Please enter ${itemLabel.toLowerCase()} name`);
-			return;
-		}
-		const cleaned = {
-			...draftItem,
-			medicineName: draftItem.medicineName.trim(),
-			mfg: draftItem.mfg.trim(),
-			pack: draftItem.pack.trim() || (isPharmacy ? "1x10" : "1 Pc"),
-			batchNo: draftItem.batchNo.trim(),
-			expiry: draftItem.expiry.trim(),
-			hsn: draftItem.hsn.trim(),
-			rackLocation: draftItem.rackLocation?.trim() || "",
-			discountPercent: Math.min(100, Math.max(0, draftItem.discountPercent || 0)),
-			specialDiscPercent: Math.min(100, Math.max(0, draftItem.specialDiscPercent || 0))
-		};
-		if (editingItemId) {
-			setItems((prev) => prev.map((x) => x.id === editingItemId ? cleaned : x));
-			showToast(`Updated ${cleaned.medicineName}`);
-		} else {
-			setItems((prev) => [...prev, cleaned]);
-			showToast(`Added ${cleaned.medicineName}`);
-		}
-		closeItemModal();
-	};
-	const handleBarcodeLookup = (e) => {
-		e.preventDefault();
-		const med = workspace.medicines.find((m) => m.barcode === barcodeInput.trim() || m.code.toLowerCase() === barcodeInput.trim().toLowerCase());
-		if (med) {
-			setBarcodeInput("");
-			setBarcodeModalOpen(false);
-			openAddItemModal(med.id);
-			showToast(`Loaded ${med.name} via barcode`);
-		} else showToast("Barcode not found in Medicine Master — try 8901234567890");
-	};
-	const handleVoiceApply = (transcript) => {
-		const parsedItems = parsePurchaseVoiceItems(transcript, workspace.medicines, isPharmacy).map((item) => ({
-			...item,
-			specialDiscPercent: 0
-		}));
-		if (parsedItems.length === 0) {
-			showToast("Could not detect any items from speech — try speaking item name & qty");
-			return;
-		}
-		setItems((prev) => [...prev, ...parsedItems]);
-		setVoiceModalOpen(false);
-		showToast(parsedItems.length === 1 ? `Voice added ${parsedItems[0].qty} × ${parsedItems[0].medicineName}` : `Voice added ${parsedItems.length} items to Purchase Entry`);
-	};
-	const handleSavePurchase = () => {
-		if (items.length === 0) {
-			showToast("Add at least one purchase item");
-			return;
-		}
-		const cleanedItems = items.map((it, idx) => ({
-			...it,
-			medicineName: it.medicineName.trim() || `${itemLabel} ${idx + 1}`,
-			mfg: it.mfg.trim() || (isPharmacy ? "Pharma Mfg" : "General Mfg"),
-			pack: it.pack.trim() || (isPharmacy ? "1x10" : "1 Pc"),
-			batchNo: it.batchNo.trim(),
-			expiry: it.expiry.trim(),
-			rackLocation: it.rackLocation?.trim() || void 0,
-			discountPercent: Math.min(100, Math.max(0, it.discountPercent || 0)),
-			specialDiscPercent: Math.min(100, Math.max(0, it.specialDiscPercent || 0))
-		}));
-		savePurchaseEntry({
-			purchaseNo,
-			supplierInvNo,
-			date: purchaseDate,
-			fy: entryFy || getFinancialYearFromDate(purchaseDate),
-			formMode,
-			taxMode,
-			supplierId: supplier?.id || "sup-general",
-			supplierName: supplier?.name || "General Supplier",
-			supplierGstin: supplier?.gstin || "",
-			supplierDl: isPharmacy ? supplier?.drugLicence || "" : "",
-			items: cleanedItems,
-			genDiscountAmt: summary.genDiscountAmt,
-			splDiscountAmt: summary.splDiscountAmt,
-			taxableValue: summary.taxableValue,
-			gstInput: summary.totalGst,
-			netTotal: summary.netTotal,
-			orderNo: orderNo.trim() || void 0,
-			orderDate: orderDate.trim() || void 0,
-			remarks: remarks.trim() || void 0
-		});
-		navigate("batch-stock");
-	};
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
-		title: "Purchase Entry",
-		subtitle: "Updates Batch Stock & GST Input",
-		backTo: "dashboard",
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-			className: "px-2.5 py-1 rounded-full bg-light-secondary text-light-on-secondary text-label-sm font-mono",
-			children: purchaseNo
-		}),
-		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex items-center justify-between gap-4",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-				className: "block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
-				children: "Net Purchase Total"
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-				className: "font-headline text-headline-md text-light-primary dark:text-dark-primary tabular-nums",
-				children: formatINR(summary.netTotal)
-			})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-				type: "button",
-				onClick: (e) => {
-					triggerActionFeedback(e);
-					handleSavePurchase();
-				},
-				className: "min-h-[48px] px-6 py-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-label-lg font-semibold shadow-sm",
-				children: "Save & Post Stock"
-			})]
-		}),
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "grid grid-cols-3 gap-2.5",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						onClick: () => navigate("ai-scanner"),
-						className: "p-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex flex-col items-center gap-1 hover:opacity-90",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-title-lg",
-							"aria-hidden": "true",
-							children: "document_scanner"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-label-sm font-semibold",
-							children: "AI Scan Bill"
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						onClick: () => setVoiceModalOpen(true),
-						className: "p-3 rounded-xl border bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container flex flex-col items-center gap-1 transition-colors",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-title-lg",
-							"aria-hidden": "true",
-							children: "mic"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-label-sm font-semibold",
-							children: "Voice Command"
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						onClick: () => setBarcodeModalOpen(true),
-						className: "p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-title-lg",
-							"aria-hidden": "true",
-							children: "qr_code_scanner"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-label-sm font-semibold",
-							children: "Barcode"
-						})]
-					})
-				]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				"aria-label": "GST Tax Mode",
-				className: "flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "min-w-0",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "text-label-md font-semibold text-light-on-surface dark:text-dark-on-surface",
-						children: "GST Tax Calculation Mode"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-						children: taxMode === "incl" ? "Purchase rates already include GST (reverse tax split)" : "GST is added on top of net purchase rate"
-					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "grid grid-cols-2 gap-1 p-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0",
-					children: [{
-						id: "excl",
-						label: "Excluding GST"
-					}, {
-						id: "incl",
-						label: "Including GST"
-					}].map((mode) => {
-						const active = taxMode === mode.id;
-						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							onClick: () => setTaxMode(mode.id),
-							className: `py-2 px-3 rounded-md text-label-sm font-body font-semibold text-center transition-colors ${active ? "bg-light-secondary text-light-on-secondary dark:bg-dark-secondary dark:text-dark-on-secondary" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
-							children: mode.label
-						}, mode.id);
-					})
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						onClick: () => setSupPickerOpen(true),
-						className: "flex items-center justify-between p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-left hover:border-light-primary transition-colors",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "min-w-0",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Supplier / Stockist"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate mt-0.5",
-									children: supplier?.name || "Select Supplier"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-									className: "font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
-									children: [
-										"GSTIN: ",
-										supplier?.gstin || "URP",
-										isPharmacy && supplier?.drugLicence ? ` · DL: ${supplier.drugLicence}` : ""
-									]
-								})
-							]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-light-on-surface-variant shrink-0",
-							"aria-hidden": "true",
-							children: "expand_more"
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-						className: "flex flex-col gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$5,
-							children: "Supplier Invoice No"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							type: "text",
-							value: supplierInvNo,
-							onChange: (e) => setSupplierInvNo(e.target.value),
-							className: `${INPUT_CLS$5} font-mono`
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "grid grid-cols-2 gap-3.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
-								children: "Purchase Date"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								value: purchaseDate,
-								onChange: (e) => {
-									setPurchaseDate(e.target.value);
-									setEntryFy(getFinancialYearFromDate(e.target.value));
-								},
-								className: INPUT_CLS$5
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
-								children: "Financial Year"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
-								value: entryFy,
-								onChange: (e) => {
-									if (e.target.value === "__ADD_CUSTOM_FY__") {
-										setCustomFyInput("");
-										setCustomFyModalOpen(true);
-										return;
-									}
-									setEntryFy(e.target.value);
-								},
-								className: INPUT_CLS$5,
-								children: [availableFys.map((fy) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-									value: fy,
-									children: fy
-								}, fy)), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-									value: "__ADD_CUSTOM_FY__",
-									children: "+ Add Custom Financial Year..."
-								})]
-							})]
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "text-[13px] font-semibold text-light-primary dark:text-dark-primary",
-								children: ["Order Reference & Remarks ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "font-normal opacity-75",
-									children: "(Optional)"
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "grid grid-cols-2 gap-3.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-									className: "flex flex-col gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$5,
-										children: "Order No."
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-										type: "text",
-										value: orderNo,
-										onChange: (e) => setOrderNo(e.target.value),
-										placeholder: "e.g. PO-2026-08",
-										className: `${INPUT_CLS$5} font-mono`
-									})]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-									className: "flex flex-col gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$5,
-										children: "Order Date"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-										type: "text",
-										value: orderDate,
-										onChange: (e) => setOrderDate(e.target.value),
-										placeholder: "DD/MM/YYYY",
-										className: INPUT_CLS$5
-									})]
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Remarks"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: remarks,
-									onChange: (e) => setRemarks(e.target.value),
-									placeholder: "Optional purchase / delivery note",
-									className: INPUT_CLS$5
-								})]
-							})
-						]
-					})
-				]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("datalist", {
-				id: "purchase-med-suggestions",
-				children: workspace.medicines.map((m) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
-					value: m.name,
-					children: [
-						m.manufacturer,
-						" · ",
-						m.pack,
-						" · GST ",
-						m.gstPercent,
-						"%",
-						m.rackLocation ? ` · Rack ${m.rackLocation}` : ""
-					]
-				}, m.id))
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("datalist", {
-				id: "purchase-rack-suggestions",
-				children: existingRackSuggestions.map((rack) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: rack }, rack))
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "flex flex-col gap-3",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-wrap items-center justify-between gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "font-body text-title-sm font-semibold",
-							children: isPharmacy ? `Medicine Items (${items.length})` : `Product Items (${items.length})`
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-							className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-							children: [
-								"Tax Mode: ",
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: taxMode === "incl" ? "Including GST" : "Excluding GST" }),
-								" · Tap any item to edit"
-							]
-						})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-wrap items-center gap-1.5",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => openAddItemModal(),
-									className: "inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold shadow-sm hover:opacity-95",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-title-md",
-										"aria-hidden": "true",
-										children: "add_circle"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add Item" })]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => {
-										triggerHaptic("tap");
-										setNewCustomColLabel("");
-										setCustomColModalOpen(true);
-									},
-									className: "inline-flex items-center gap-1 min-h-[40px] px-3 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-sm font-body font-bold shadow-sm hover:opacity-95",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-title-md",
-										"aria-hidden": "true",
-										children: "view_column"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "+ Custom Column" })]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => setShowPurColBar((s) => !s),
-									className: "inline-flex items-center gap-1 min-h-[40px] px-2.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-sm font-body font-semibold",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-title-md",
-										"aria-hidden": "true",
-										children: "add_box"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Toggle Cols" })]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => navigate("column-manager"),
-									className: "min-h-[40px] px-2.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary text-label-sm font-body font-semibold",
-									children: "Customize"
-								})
-							]
-						})]
-					}),
-					showPurColBar && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-label-sm text-light-on-surface-variant mr-1",
-							children: "Toggle (+/-):"
-						}), purCols.filter((c) => !c.mandatory).map((col) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: () => toggleQuickColumn("purchase", col.id),
-							className: `px-2.5 py-1 rounded-full text-label-sm ${col.visible ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "bg-white dark:bg-dark-surface-container-high border border-dashed border-light-secondary text-light-secondary"}`,
-							children: [
-								col.visible ? "−" : "+",
-								" ",
-								col.label
-							]
-						}, col.id))]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-col gap-3",
-						children: [items.map((it, idx) => {
-							const { gstAmt, totalVal } = computePurchaseLineTotals(it, taxMode);
-							const metaTags = [];
-							if (it.mfg) metaTags.push(it.mfg);
-							if (isColVisible("batchExpiry") && it.batchNo) metaTags.push(`Batch: ${it.batchNo}`);
-							if (isColVisible("batchExpiry") && it.expiry) metaTags.push(`Exp: ${it.expiry}`);
-							if (isColVisible("pack") && it.pack) metaTags.push(`Pack: ${it.pack}`);
-							if (isColVisible("rackLocation") && it.rackLocation) metaTags.push(`Rack: ${it.rackLocation}`);
-							if (isColVisible("hsn") && it.hsn) metaTags.push(`HSN: ${it.hsn}`);
-							if (isColVisible("drugSchedule") && it.schedule && it.schedule !== "None") metaTags.push(`Sch ${it.schedule}`);
-							if (isColVisible("serialNo") && it.serialNo) metaTags.push(`S/N: ${it.serialNo}`);
-							customPurchaseCols.forEach((cc) => {
-								const val = it.customValues?.[cc.id]?.trim();
-								if (val) metaTags.push(`${cc.label}: ${val}`);
-							});
-							return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("article", {
-								className: "rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low hover:border-light-primary/60 transition-colors",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									role: "button",
-									tabIndex: 0,
-									onClick: () => openEditItemModal(it),
-									onKeyDown: (e) => {
-										if (e.key === "Enter" || e.key === " ") {
-											e.preventDefault();
-											openEditItemModal(it);
-										}
-									},
-									className: "p-4 flex items-start justify-between gap-3 cursor-pointer",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "min-w-0 flex-1 flex flex-col gap-1.5",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex items-center gap-2 min-w-0",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "inline-flex items-center justify-center w-6 h-6 rounded-md bg-light-primary/10 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary font-mono text-label-sm font-bold shrink-0",
-													children: idx + 1
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-													className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate",
-													children: it.medicineName || `Tap to enter ${itemLabel.toLowerCase()}...`
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums",
-												children: [
-													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-														"Qty: ",
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
-															className: "text-light-on-surface dark:text-dark-on-surface",
-															children: it.qty
-														}),
-														it.freeQty > 0 ? `+${it.freeQty} Free` : ""
-													] }),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-														"Rate:",
-														" ",
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
-															className: "text-light-on-surface dark:text-dark-on-surface",
-															children: formatINR(it.purRate)
-														})
-													] }),
-													isColVisible("oldMrp") && (it.oldMrp ?? 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-														className: "line-through opacity-75",
-														children: ["Old MRP: ", formatINR(it.oldMrp || 0)]
-													})] }),
-													isColVisible("mrp") && it.mrp > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["MRP: ", formatINR(it.mrp)] })] }),
-													(it.discountPercent ?? 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-														className: "text-light-secondary dark:text-dark-secondary font-medium",
-														children: [
-															"Gen ",
-															it.discountPercent,
-															"%"
-														]
-													})] }),
-													(it.specialDiscPercent ?? 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-														className: "text-light-secondary dark:text-dark-secondary font-medium",
-														children: [
-															"Spl ",
-															it.specialDiscPercent,
-															"%"
-														]
-													})] }),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-														"GST ",
-														it.gstPercent,
-														"%"
-													] })
-												]
-											}),
-											metaTags.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-												className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
-												children: metaTags.join(" · ")
-											})
-										]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex flex-col items-end gap-2 shrink-0 tabular-nums",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "text-right",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "block font-headline text-title-md text-light-primary dark:text-dark-primary",
-												children: formatINR(totalVal)
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-												className: "block text-[11px] text-light-secondary dark:text-dark-secondary",
-												children: ["GST ", formatINR(gstAmt)]
-											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "flex items-center gap-1.5",
-											onClick: (e) => e.stopPropagation(),
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												onClick: () => openEditItemModal(it),
-												className: "inline-flex items-center gap-1 min-h-[34px] px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary text-label-sm font-semibold hover:opacity-90",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "material-symbols-outlined text-body-md",
-													"aria-hidden": "true",
-													children: "edit"
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Edit" })]
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												onClick: () => setItems((prev) => prev.filter((x) => x.id !== it.id)),
-												className: "inline-flex items-center justify-center w-9 h-9 rounded-lg text-light-error dark:text-dark-error hover:bg-light-error-container/30",
-												"aria-label": "Remove item",
-												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "material-symbols-outlined text-title-md",
-													"aria-hidden": "true",
-													children: "delete"
-												})
-											})]
-										})]
-									})]
-								})
-							}, it.id);
-						}), items.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "p-6 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant",
-							children: [
-								"No purchase items yet. Tap ",
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("strong", { children: ["+ Add ", itemLabel] }),
-								" below to open the spacious entry sheet."
-							]
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						onClick: () => openAddItemModal(),
-						className: "w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary dark:border-dark-secondary bg-light-secondary-container/30 dark:bg-dark-secondary-container/20 text-light-primary dark:text-dark-primary font-body text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/60 transition-colors",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-title-lg text-light-secondary dark:text-dark-secondary",
-							"aria-hidden": "true",
-							children: "add_circle"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["+ Add ", itemLabel] })]
-					})
-				]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center justify-between",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-							className: "text-label-md text-light-primary dark:text-dark-primary font-semibold",
-							children: [
-								"Linked ERP Posting (",
-								taxMode === "incl" ? "Including GST" : "Excluding GST",
-								")"
-							]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-							className: "text-label-md text-light-on-surface-variant tabular-nums",
-							children: ["Taxable: ", formatINR(summary.taxableValue)]
-						})]
-					}),
-					(summary.genDiscountAmt > 0 || summary.splDiscountAmt > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-wrap gap-3 text-body-sm text-light-secondary dark:text-dark-secondary tabular-nums",
-						children: [summary.genDiscountAmt > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["General Disc: -", formatINR(summary.genDiscountAmt)] }), summary.splDiscountAmt > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Special Disc: -", formatINR(summary.splDiscountAmt)] })]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-wrap gap-3 text-body-sm font-medium tabular-nums",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "text-success dark:text-dark-secondary",
-								children: [
-									isPharmacy ? "Batch Stock" : "Stock",
-									" +",
-									summary.totalUnits
-								]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								"aria-hidden": "true",
-								children: "·"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "text-light-secondary dark:text-dark-secondary",
-								children: ["GST Input +", formatINR(summary.totalGst)]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								"aria-hidden": "true",
-								children: "·"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Supplier Ledger Cr" })
-						]
-					})
-				]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: itemModalOpen && Boolean(draftItem),
-				title: editingItemId ? `Edit ${itemLabel}` : `Add ${itemLabel}`,
-				subtitle: `Purchase Entry · ${taxMode === "incl" ? "Including GST" : "Excluding GST"}`,
-				onClose: closeItemModal,
-				fullScreenMobile: true,
-				maxWidthClass: "max-w-xl",
-				stickyFooter: draftItem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center justify-between gap-4",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "min-w-0 tabular-nums",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "block text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant",
-								children: "Amount"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "block font-headline text-headline-sm font-bold text-light-primary dark:text-dark-primary truncate",
-								children: formatINR(draftTotals.totalVal)
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
-								children: [
-									"Taxable ",
-									formatINR(draftTotals.taxableVal),
-									" · GST ",
-									formatINR(draftTotals.gstAmt),
-									draftTotals.sDisc > 0 ? ` · Spl -${formatINR(draftTotals.sDisc)}` : ""
-								]
-							})
-						]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: handleSaveDraftItem,
-						className: "min-h-[50px] px-7 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-title-sm font-bold shadow-sm hover:opacity-95 shrink-0",
-						children: editingItemId ? "Save" : "Add"
-					})]
-				}),
-				children: draftItem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex flex-col gap-4 pb-2",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(InlineModalVoiceBar, {
-							mode: "purchase",
-							onApplyFields: handleInModalVoiceApply
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: LABEL_CLS$5,
-								children: [itemNameLabel, " *"]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								list: "purchase-med-suggestions",
-								value: draftItem.medicineName,
-								onChange: (e) => handleDraftMedicineNameChange(e.target.value),
-								placeholder: `Type or select ${itemLabel.toLowerCase()}...`,
-								className: fieldCls("name", "font-semibold"),
-								autoFocus: !editingItemId
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
-								children: "Manufacturer / Brand"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								value: draftItem.mfg,
-								onChange: (e) => updateDraft({ mfg: e.target.value }),
-								placeholder: isPharmacy ? "e.g. Micro Labs / Cipla" : "e.g. Bosch / Stanley",
-								className: fieldCls("manufacturer")
-							})]
-						}),
-						isColVisible("batchExpiry") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Batch No (Optional)"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: draftItem.batchNo,
-									onChange: (e) => updateDraft({ batchNo: e.target.value }),
-									placeholder: "Optional",
-									className: fieldCls("batch", "font-mono")
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Expiry Date (Optional)"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: draftItem.expiry,
-									onChange: (e) => updateDraft({ expiry: e.target.value }),
-									placeholder: "MM/YYYY",
-									className: fieldCls("expiry")
-								})]
-							})]
-						}),
-						(isColVisible("pack") || isColVisible("hsn")) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [isColVisible("pack") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Pack / Unit"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: draftItem.pack,
-									onChange: (e) => updateDraft({ pack: e.target.value }),
-									placeholder: isPharmacy ? "1x10" : "1 Pc",
-									className: fieldCls("pack")
-								})]
-							}), isColVisible("hsn") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "HSN Code"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: draftItem.hsn,
-									onChange: (e) => updateDraft({ hsn: e.target.value }),
-									placeholder: "HSN",
-									className: fieldCls("hsn", "font-mono")
-								})]
-							})]
-						}),
-						(isColVisible("oldMrp") || isColVisible("mrp")) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: `grid ${isColVisible("oldMrp") && isColVisible("mrp") ? "grid-cols-2" : "grid-cols-1"} gap-3.5`,
-							children: [isColVisible("oldMrp") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: LABEL_CLS$5,
-									children: ["Old MRP (₹) ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "opacity-70 font-normal",
-										children: "(Opt)"
-									})]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									step: "0.01",
-									min: 0,
-									value: draftItem.oldMrp || "",
-									onChange: (e) => updateDraft({ oldMrp: Math.max(0, Number(e.target.value) || 0) }),
-									placeholder: "Optional",
-									className: fieldCls("oldMrp", "tabular-nums")
-								})]
-							}), isColVisible("mrp") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "MRP (₹)"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									step: "0.01",
-									min: 0,
-									value: draftItem.mrp || "",
-									onChange: (e) => updateDraft({ mrp: Math.max(0, Number(e.target.value) || 0) }),
-									placeholder: "0.00",
-									className: fieldCls("mrp", "font-semibold tabular-nums")
-								})]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
-								children: taxMode === "incl" ? "Purchase Rate — Incl. GST (₹) *" : "Purchase Rate (₹) *"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "number",
-								step: "0.01",
-								min: 0,
-								value: draftItem.purRate || "",
-								onChange: (e) => updateDraft({ purRate: Math.max(0, Number(e.target.value) || 0) }),
-								placeholder: "0.00",
-								className: fieldCls("rate", "font-bold tabular-nums")
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Qty *"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									min: 0,
-									value: draftItem.qty || "",
-									onChange: (e) => updateDraft({ qty: Math.max(0, Number(e.target.value) || 0) }),
-									placeholder: "1",
-									className: fieldCls("qty", "font-bold tabular-nums")
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Free Qty"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									min: 0,
-									value: draftItem.freeQty || "",
-									onChange: (e) => updateDraft({ freeQty: Math.max(0, Number(e.target.value) || 0) }),
-									placeholder: "0",
-									className: fieldCls("freeQty", "text-light-secondary dark:text-dark-secondary tabular-nums")
-								})]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Gen Disc %"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									step: "0.5",
-									min: 0,
-									max: 100,
-									value: draftItem.discountPercent || "",
-									onChange: (e) => updateDraft({ discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }),
-									placeholder: "0",
-									className: fieldCls("discountPercent", "tabular-nums")
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Special Disc % (Opt)"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									step: "0.5",
-									min: 0,
-									max: 100,
-									value: draftItem.specialDiscPercent || "",
-									onChange: (e) => updateDraft({ specialDiscPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }),
-									placeholder: "0",
-									className: fieldCls("specialDiscountPercent", "tabular-nums")
-								})]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "GST %"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
-									"aria-label": "GST Rate",
-									value: draftItem.gstPercent,
-									onChange: (e) => updateDraft({ gstPercent: Number(e.target.value) }),
-									className: fieldCls("gstPercent", "font-semibold"),
-									children: [GST_RATE_OPTIONS.map((rate) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
-										value: rate,
-										children: [rate, "%"]
-									}, rate)), !GST_RATE_OPTIONS.includes(draftItem.gstPercent) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
-										value: draftItem.gstPercent,
-										children: [draftItem.gstPercent, "%"]
-									})]
-								})]
-							}), isColVisible("rackLocation") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Rack Location (Opt)"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									list: "purchase-rack-suggestions",
-									value: draftItem.rackLocation || "",
-									onChange: (e) => updateDraft({ rackLocation: e.target.value.toUpperCase() }),
-									placeholder: "e.g. R1-A",
-									className: fieldCls("rackLocation", "font-mono uppercase")
-								})]
-							})]
-						}),
-						(isColVisible("drugSchedule") || isColVisible("serialNo")) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [isColVisible("drugSchedule") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Drug Schedule (Opt)"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
-									"aria-label": "Drug Schedule",
-									value: draftItem.schedule || "None",
-									onChange: (e) => updateDraft({ schedule: e.target.value }),
-									className: fieldCls("schedule"),
-									children: DRUG_SCHEDULE_OPTIONS.map((opt) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: opt.value,
-										children: opt.label
-									}, opt.label))
-								})]
-							}), isColVisible("serialNo") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
-									children: "Serial No"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: draftItem.serialNo || "",
-									onChange: (e) => updateDraft({ serialNo: e.target.value }),
-									placeholder: "S/N",
-									className: `${INPUT_CLS$5} font-mono`
-								})]
-							})]
-						}),
-						customPurchaseCols.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-[13px] font-semibold text-light-primary dark:text-dark-primary",
-								children: "Custom Fields"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
-								children: customPurchaseCols.map((cc) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-									className: "flex flex-col gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$5,
-										children: cc.label
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-										type: "text",
-										value: draftItem.customValues?.[cc.id] || "",
-										onChange: (e) => updateDraft({ customValues: {
-											...draftItem.customValues || {},
-											[cc.id]: e.target.value
-										} }),
-										placeholder: `Enter ${cc.label}`,
-										className: INPUT_CLS$5
-									})]
-								}, cc.id))
-							})]
-						})
-					]
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: supPickerOpen,
-				title: "Select Supplier / Stockist",
-				onClose: () => setSupPickerOpen(false),
-				fullScreenMobile: true,
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex flex-col gap-2.5",
-					children: workspace.suppliers.map((s) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "button",
-						onClick: () => {
-							setSupplierId(s.id);
-							setSupPickerOpen(false);
-						},
-						className: `p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${s.id === supplierId ? "border-2 border-light-primary dark:border-dark-primary bg-light-surface-container-low dark:bg-dark-surface-container" : "border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary/50"}`,
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "min-w-0",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "text-title-md font-semibold truncate",
-									children: s.name
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-									className: "text-body-sm text-light-on-surface-variant",
-									children: [
-										s.location,
-										" · ",
-										s.termsDays,
-										"d"
-									]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-									className: "font-mono text-mono-sm text-light-on-surface-variant",
-									children: ["GSTIN: ", s.gstin]
-								})
-							]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "font-headline text-label-lg tabular-nums shrink-0",
-							children: formatINR(s.currentBalance, false)
-						})]
-					}, s.id))
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: barcodeModalOpen,
-				title: "Barcode Quick Lookup",
-				onClose: () => setBarcodeModalOpen(false),
-				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "submit",
-					form: "purchase-barcode-form",
-					className: "w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-title-sm font-bold",
-					children: "Lookup & Add Item"
-				}),
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-					id: "purchase-barcode-form",
-					onSubmit: handleBarcodeLookup,
-					className: "flex flex-col gap-3.5",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-						className: "text-body-sm text-light-on-surface-variant",
-						children: [
-							"Enter or scan medicine barcode / item code (e.g. ",
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "font-mono",
-								children: "8901234567890"
-							}),
-							" or",
-							" ",
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "font-mono",
-								children: "MED148"
-							}),
-							")."
-						]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-						className: "flex flex-col gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$5,
-							children: "Barcode / Item Code"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							type: "text",
-							value: barcodeInput,
-							onChange: (e) => setBarcodeInput(e.target.value),
-							placeholder: "8901234567890",
-							className: `${INPUT_CLS$5} font-mono`,
-							autoFocus: true
-						})]
-					})]
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: customColModalOpen,
-				title: "Create Custom Column Manually",
-				subtitle: "Define any optional column (e.g., Scheme, Box No, Remarks) — fills only when needed",
-				onClose: () => setCustomColModalOpen(false),
-				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "submit",
-					form: "purchase-create-custom-col-form",
-					className: "w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
-					children: "+ Add Custom Column"
-				}),
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-					id: "purchase-create-custom-col-form",
-					onSubmit: (e) => {
-						e.preventDefault();
-						if (!newCustomColLabel.trim()) return;
-						addCustomColumn("purchase", newCustomColLabel.trim());
-						triggerHaptic("success");
-						setNewCustomColLabel("");
-						setCustomColModalOpen(false);
-					},
-					className: "flex flex-col gap-4",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
-								children: "Custom Column Name *"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								required: true,
-								type: "text",
-								value: newCustomColLabel,
-								onChange: (e) => setNewCustomColLabel(e.target.value),
-								placeholder: "e.g. Scheme, Box No, Remarks, PTR Net",
-								className: INPUT_CLS$5,
-								autoFocus: true
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "flex flex-wrap gap-1.5",
-							children: [
-								"Scheme",
-								"Box No",
-								"Remarks",
-								"Deal / Offer",
-								"Challan Ref"
-							].map((preset) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => setNewCustomColLabel(preset),
-								className: "px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-[12px] font-semibold text-light-primary dark:text-dark-primary",
-								children: ["+ ", preset]
-							}, preset))
-						}),
-						purCols.filter((c) => c.isCustom).length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-[12px] font-bold text-light-on-surface-variant",
-								children: "Existing Custom Purchase Columns"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "flex flex-wrap gap-2",
-								children: purCols.filter((c) => c.isCustom).map((cc) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-light-secondary-container/60 dark:bg-dark-secondary-container/40 text-[13px] font-semibold",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: cc.label }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										onClick: () => removeCustomColumn("purchase", cc.id),
-										"aria-label": `Remove ${cc.label}`,
-										className: "text-light-error hover:opacity-80",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "material-symbols-outlined text-[16px]",
-											"aria-hidden": "true",
-											children: "close"
-										})
-									})]
-								}, cc.id))
-							})]
-						})
-					]
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: customFyModalOpen,
-				title: "Add Custom Financial Year",
-				subtitle: "Example: 2028-29, 2029-30, or FY 2030-31",
-				onClose: () => setCustomFyModalOpen(false),
-				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "submit",
-					form: "purchase-custom-fy-form",
-					className: "w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
-					children: "Add & Select Financial Year"
-				}),
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("form", {
-					id: "purchase-custom-fy-form",
-					onSubmit: (e) => {
-						e.preventDefault();
-						const created = addCustomFy(customFyInput);
-						if (created) {
-							setEntryFy(created);
-							setCustomFyModalOpen(false);
-							setCustomFyInput("");
-						}
-					},
-					className: "flex flex-col gap-3",
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-						className: "flex flex-col gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$5,
-							children: "Financial Year *"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							required: true,
-							type: "text",
-							value: customFyInput,
-							onChange: (e) => setCustomFyInput(e.target.value),
-							placeholder: "e.g. 2028-29",
-							className: INPUT_CLS$5,
-							autoFocus: true
-						})]
-					})
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VoiceCommandModal, {
-				open: voiceModalOpen,
-				title: "Voice Purchase Entry",
-				subtitle: "Speak items with batch, expiry, qty, rate & rack while viewing the form.",
-				placeholder: "e.g. \"Paracetamol 500 batch A12 expiry 08/28 qty 10 rate 45 rack R2\"",
-				submitLabel: "Add to Purchase",
-				defaultLang: language === "hi" ? "hi-IN" : "en-IN",
-				examplePhrases: isPharmacy ? ["Paracetamol 500 batch A12 expiry 08/28 qty 10 rate 45 rack R2", "Azithral 500 batch AZ99 expiry 09/28 qty 50 free 5 rate 89 rack A1, next Pan 40 qty 30 rate 74 rack B2"] : ["Bosch Brake Pad qty 15 rate 480 rack S1-A", "Engine Oil 5W30 qty 20 rate 620 rack A3, next Oil Filter qty 30 rate 140 rack B1"],
-				guidedSteps: [
-					{
-						id: "supplier",
-						label: "Supplier / Stockist",
-						hint: "Speak supplier name",
-						currentValue: supplier?.name,
-						onValue: (spoken) => {
-							const lower = spoken.toLowerCase();
-							const matched = workspace.suppliers.find((s) => s.name.toLowerCase().includes(lower) || lower.includes(s.name.toLowerCase().split(" ")[0] || ""));
-							if (matched) {
-								setSupplierId(matched.id);
-								showToast(`Selected supplier: ${matched.name}`);
-							} else showToast(`No supplier matched "${spoken}"`);
-						}
-					},
-					{
-						id: "invNo",
-						label: "Supplier Invoice No",
-						hint: "Speak bill number",
-						currentValue: supplierInvNo,
-						onValue: (spoken) => {
-							const cleaned = spoken.replace(/\s+/g, "").toUpperCase();
-							if (cleaned) {
-								setSupplierInvNo(cleaned);
-								showToast(`Supplier Inv No: ${cleaned}`);
-							}
-						}
-					},
-					{
-						id: "item",
-						label: `Add ${itemLabel} (Name, Qty, Rate)`,
-						hint: isPharmacy ? "e.g. \"Dolo 650 batch B1 qty 50 rate 22 rack R1\"" : "e.g. \"Brake Pad qty 15 rate 480\"",
-						currentValue: `${items.length} item(s)`,
-						onValue: (spoken) => {
-							const parsedItems = parsePurchaseVoiceItems(spoken, workspace.medicines, isPharmacy).map((item) => ({
-								...item,
-								specialDiscPercent: 0
-							}));
-							if (parsedItems.length > 0) {
-								setItems((prev) => [...prev, ...parsedItems]);
-								showToast(`Added ${parsedItems.map((x) => `${x.qty}× ${x.medicineName}`).join(", ")}`);
-							} else showToast("Speak item name, qty & rate to add");
-						}
-					},
-					{
-						id: "remarks",
-						label: "Remarks (Opt)",
-						hint: "Speak optional note or Skip",
-						currentValue: remarks || "None",
-						onValue: (spoken) => setRemarks(spoken.trim())
-					}
-				],
-				onClose: () => setVoiceModalOpen(false),
-				onApply: handleVoiceApply
-			})
-		]
-	});
-};
-// \0vite/preload-helper.js
-var scriptRel, assetsURL, seen, failedCssLinks, isCssPreloadUrl, preloadOnce, __vitePreload;
-var init_preload_helper = __esmMin((() => {
-	scriptRel = "modulepreload";
-	assetsURL = function(dep) {
-		return "/" + dep;
-	};
-	seen = {};
-	failedCssLinks = {};
-	isCssPreloadUrl = function isCssPreloadUrl(url) {
-		return url.pathname.endsWith(".css");
-	};
-	preloadOnce = function preloadOnce(seen, href, preload) {
-		if (href in seen) return seen[href];
-		const promise = preload();
-		if (!promise) {
-			seen[href] = void 0;
-			return;
-		}
-		const preloadPromise = promise.then(() => {
-			seen[href] = void 0;
-		}, (err) => {
-			delete seen[href];
-			throw err;
-		});
-		seen[href] = preloadPromise;
-		return preloadPromise;
-	};
-	__vitePreload = function preload(baseModule, deps, importerUrl) {
-		let promise = Promise.resolve();
-		if (deps && deps.length > 0) {
-			let preloadedHrefs;
-			const cspNonceMeta = document.querySelector("meta[property=csp-nonce]");
-			const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
-			function allSettled(promises) {
-				return Promise.all(promises.map((p) => Promise.resolve(p).then((value) => ({
-					status: "fulfilled",
-					value
-				}), (reason) => ({
-					status: "rejected",
-					reason
-				}))));
-			}
-			function importMetaResolve(specifier) {
-				if (import.meta.resolve) return new URL(import.meta.resolve(specifier));
-				return new URL(
-					specifier,
-					/** #__KEEP__ */
-					import.meta.url
-				);
-			}
-			promise = allSettled(deps.map((depString) => {
-				depString = assetsURL(depString, importerUrl);
-				const dep = importMetaResolve(depString);
-				const isCss = isCssPreloadUrl(dep);
-				return preloadOnce(seen, dep.href, () => {
-					if (preloadedHrefs === void 0) {
-						preloadedHrefs = {
-							all: /* @__PURE__ */ new Set(),
-							styles: /* @__PURE__ */ new Set()
-						};
-						const links = document.getElementsByTagName("link");
-						for (let i = links.length - 1; i >= 0; i--) {
-							const link = links[i];
-							preloadedHrefs.all.add(link.href);
-							if (link.rel === "stylesheet") preloadedHrefs.styles.add(link.href);
-						}
-					}
-					const preloadedHrefSet = isCss ? preloadedHrefs.styles : preloadedHrefs.all;
-					const failedCssLink = isCss ? failedCssLinks[dep.href] : void 0;
-					if (!failedCssLink && preloadedHrefSet.has(dep.href)) return;
-					const link = document.createElement("link");
-					link.rel = isCss ? "stylesheet" : scriptRel;
-					if (!isCss) link.as = "script";
-					link.crossOrigin = "";
-					link.href = dep.href;
-					if (cspNonce) link.setAttribute("nonce", cspNonce);
-					if (failedCssLink) delete failedCssLinks[dep.href];
-					if (failedCssLink?.isConnected) failedCssLink.replaceWith(link);
-					else document.head.appendChild(link);
-					if (isCss) return new Promise((res, rej) => {
-						const handleSettle = (e) => {
-							link.removeEventListener("load", handleSettle);
-							link.removeEventListener("error", handleSettle);
-							if (e.type === "error") {
-								failedCssLinks[dep.href] = link;
-								rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
-							} else res(e);
-						};
-						link.addEventListener("load", handleSettle);
-						link.addEventListener("error", handleSettle);
-					});
-				});
-			}).filter((p) => p !== void 0));
-		}
-		function handlePreloadError(err) {
-			const e = new Event("vite:preloadError", { cancelable: true });
-			e.payload = err;
-			window.dispatchEvent(e);
-			if (!e.defaultPrevented) throw err;
-		}
-		return promise.then((res) => {
-			for (const item of res || []) {
-				if (item.status !== "rejected") continue;
-				handlePreloadError(item.reason);
-			}
-			return baseModule().catch(handlePreloadError);
-		});
-	};
-}));
-// src/utils/offlineBillOcr.ts
-init_preload_helper();
-/**
-* Enhances mobile bill photos / cropped partial tables before Tesseract OCR:
-* - Upscales small cropped tables so tiny text is legible
-* - Converts to high-contrast grayscale on white paper background
-*/
-async function preprocessImageForOcr(dataUrl) {
-	return new Promise((resolve) => {
-		const img = new Image();
-		img.onload = () => {
-			try {
-				let { width, height } = img;
-				const minTargetWidth = 1400;
-				const maxDim = 2200;
-				if (width < minTargetWidth) {
-					const scale = Math.min(2.2, minTargetWidth / Math.max(1, width));
-					width = Math.round(width * scale);
-					height = Math.round(height * scale);
-				}
-				if (width > maxDim || height > maxDim) {
-					if (width >= height) {
-						height = Math.round(height * maxDim / width);
-						width = maxDim;
-					} else {
-						width = Math.round(width * maxDim / height);
-						height = maxDim;
-					}
-				}
-				const canvas = document.createElement("canvas");
-				canvas.width = width;
-				canvas.height = height;
-				const ctx = canvas.getContext("2d");
-				if (!ctx) {
-					resolve(dataUrl);
-					return;
-				}
-				ctx.fillStyle = "#FFFFFF";
-				ctx.fillRect(0, 0, width, height);
-				ctx.drawImage(img, 0, 0, width, height);
-				const imageData = ctx.getImageData(0, 0, width, height);
-				const data = imageData.data;
-				let minLum = 255;
-				let maxLum = 0;
-				for (let i = 0; i < data.length; i += 4) {
-					const lum = .299 * data[i] + .587 * data[i + 1] + .114 * data[i + 2];
-					if (lum < minLum) minLum = lum;
-					if (lum > maxLum) maxLum = lum;
-				}
-				const range = Math.max(1, maxLum - minLum);
-				for (let i = 0; i < data.length; i += 4) {
-					let norm = (.299 * data[i] + .587 * data[i + 1] + .114 * data[i + 2] - minLum) / range * 255;
-					norm = (norm - 128) * 1.25 + 128;
-					const clamped = Math.max(0, Math.min(255, Math.round(norm)));
-					data[i] = clamped;
-					data[i + 1] = clamped;
-					data[i + 2] = clamped;
-				}
-				ctx.putImageData(imageData, 0, 0);
-				resolve(canvas.toDataURL("image/png"));
-			} catch {
-				resolve(dataUrl);
-			}
-		};
-		img.onerror = () => resolve(dataUrl);
-		img.src = dataUrl;
-	});
-}
-var SKIP_LINE_PATTERNS = [
-	/\b(grand\s*total|sub\s*total|net\s*total|net\s*amount|net\s*payable|total\s*amount|bill\s*amount|round\s*off)\b/i,
-	/\b(tax\s*invoice|gst\s*invoice|cash\s*memo|delivery\s*challan|proforma|original\s*for\s*recipient)\b/i,
-	/\b(gstin|drug\s*lic|dl\s*no|fssai|ifsc|a\/c\s*no|account\s*no|bank\s*name|branch|pan\s*no)\b/i,
-	/\b(billed\s*to|bill\s*to|ship\s*to|buyer|customer|consignee|terms\s*&?\s*conditions|jurisdiction|authorized\s*signatory)\b/i,
-	/\b(cgst\s*amount|sgst\s*amount|igst\s*amount|taxable\s*value|amount\s*in\s*words|rupees\s*only)\b/i,
-	/^(sr\.?\s*no|s\.?\s*no|item\s*name|medicine\s*name|product\s*name|particulars|description)\b/i,
-	/^[-=_*.\s|]{4,}$/
-];
-function isHeaderOrSummaryLine(line) {
-	const trimmed = line.trim();
-	if (trimmed.length < 3) return true;
-	if (SKIP_LINE_PATTERNS.some((rx) => rx.test(trimmed))) return true;
-	if ((trimmed.match(/\b(item|medicine|product|particulars|pack|batch|exp|expiry|qty|quantity|free|mrp|rate|ptr|disc|gst|hsn|amount|total)\b/gi) || []).length >= 3) return true;
-	return false;
-}
-function normalizeExpiry(raw) {
-	const m = raw.match(/(0?[1-9]|1[0-2])[\/\-](\d{2,4})/);
-	if (!m) return raw;
-	return `${m[1].padStart(2, "0")}/${m[2].length === 2 ? `20${m[2]}` : m[2]}`;
-}
-function normalizeDate(raw) {
-	const m = raw.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
-	if (!m) return raw;
-	return `${m[1].padStart(2, "0")}/${m[2].padStart(2, "0")}/${m[3].length === 2 ? `20${m[3]}` : m[3]}`;
-}
-function parseSingleLineItem(rawLine) {
-	let working = rawLine.replace(/[|¦]/g, " ").replace(/₹/g, " ").replace(/\bRs\.?\s*/gi, " ").replace(/\s+/g, " ").trim();
-	if (isHeaderOrSummaryLine(working)) return null;
-	working = working.replace(/^\d{1,3}[\.\)\-]\s+/, "").replace(/^\d{1,2}\s+(?=[A-Za-z])/, "");
-	let expiry = "";
-	let hsnCode = "";
-	let pack = "";
-	let batchNo = "";
-	let qty = 0;
-	let freeQty = 0;
-	let gstPercent = 0;
-	let discountPercent = 0;
-	const expMatch = working.match(/\b((?:0?[1-9]|1[0-2])[\/\-](?:20\d{2}|[2-3]\d))\b/);
-	if (expMatch) {
-		expiry = normalizeExpiry(expMatch[1]);
-		working = working.replace(expMatch[0], " ");
-	}
-	const hsnMatch = working.match(/\b(\d{6,8})\b/);
-	if (hsnMatch) {
-		hsnCode = hsnMatch[1];
-		working = working.replace(hsnMatch[0], " ");
-	}
-	const packMatch = working.match(/\b(\d+\s*[xX×*]\s*\d+)\b/);
-	if (packMatch) {
-		pack = packMatch[1].replace(/\s+/g, "").replace(/[X×*]/g, "x");
-		working = working.replace(packMatch[0], " ");
-	}
-	const qtyFreeMatch = working.match(/\b(\d{1,5})\s*\+\s*(\d{1,4})\b/);
-	if (qtyFreeMatch) {
-		qty = Number(qtyFreeMatch[1]) || 1;
-		freeQty = Number(qtyFreeMatch[2]) || 0;
-		working = working.replace(qtyFreeMatch[0], " ");
-	}
-	const pctMatches = Array.from(working.matchAll(/\b(\d{1,2}(?:\.\d{1,2})?)\s*%/g));
-	if (pctMatches.length > 0) {
-		const pctVals = pctMatches.map((m) => Number(m[1])).filter((n) => Number.isFinite(n));
-		const gstSlabs = /* @__PURE__ */ new Set([
-			0,
-			5,
-			12,
-			18,
-			28
-		]);
-		for (let i = pctVals.length - 1; i >= 0; i--) if (gstPercent === 0 && gstSlabs.has(pctVals[i])) gstPercent = pctVals[i];
-		else if (discountPercent === 0) discountPercent = pctVals[i];
-		pctMatches.forEach((m) => {
-			working = working.replace(m[0], " ");
-		});
-	}
-	const batchCandidates = Array.from(working.matchAll(/\b([A-Z]{1,4}\d{2,6}[A-Z0-9]{0,4}|\d{2,4}[A-Z]{1,3}\d{1,4})\b/g));
-	for (const bc of batchCandidates) {
-		const token = bc[1];
-		if (/^\d+(?:mg|ml|gm|mcg|iu|kg)$/i.test(token)) continue;
-		if ((bc.index || 0) >= 4) {
-			batchNo = token;
-			working = working.replace(token, " ");
-			break;
-		}
-	}
-	const numericEntries = Array.from(working.matchAll(/(?:^|\s)(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)(?=\s|$)/g)).map((m) => ({
-		raw: m[1],
-		val: Number(m[1].replace(/,/g, "")),
-		index: m.index || 0,
-		hasDecimal: m[1].includes(".")
-	})).filter((n) => Number.isFinite(n.val) && n.val >= 0);
-	if (working.search(/[A-Za-z]/) === -1) return null;
-	const tokens = working.trim().split(/\s+/);
-	const trailingNumbers = [];
-	let nameEndIdx = tokens.length;
-	for (let i = tokens.length - 1; i >= 0; i--) {
-		const cleanTok = tokens[i].replace(/,/g, "");
-		if (/^\d+(?:\.\d{1,2})?$/.test(cleanTok)) {
-			trailingNumbers.unshift({
-				val: Number(cleanTok),
-				hasDecimal: cleanTok.includes("."),
-				raw: tokens[i]
-			});
-			nameEndIdx = i;
-		} else if (trailingNumbers.length > 0 && /^[-–—]+$/.test(cleanTok)) nameEndIdx = i;
-		else break;
-	}
-	const medicineName = tokens.slice(0, nameEndIdx).join(" ").replace(/^[^A-Za-z0-9]+/, "").replace(/[^A-Za-z0-9\)\]\.%\/\-]+$/, "").trim();
-	if (medicineName.length < 2 || !/[A-Za-z]{2,}/.test(medicineName)) return null;
-	if (trailingNumbers.length === 0 && qty === 0 && !batchNo && !expiry && numericEntries.length === 0) return null;
-	let mrp = 0;
-	let purchaseRate = 0;
-	const nums = trailingNumbers.map((t) => t.val);
-	if (qty > 0) {
-		if (nums.length === 1) purchaseRate = nums[0];
-		else if (nums.length === 2) {
-			mrp = Math.max(nums[0], nums[1]);
-			purchaseRate = Math.min(nums[0], nums[1]);
-		} else if (nums.length >= 3) {
-			mrp = nums[0];
-			purchaseRate = nums[1];
-			if (purchaseRate > mrp && mrp > 0) {
-				const tmp = mrp;
-				mrp = purchaseRate;
-				purchaseRate = tmp;
-			}
-		}
-	} else if (nums.length === 1) {
-		qty = 1;
-		purchaseRate = nums[0];
-	} else if (nums.length === 2) {
-		const [a, b] = nums;
-		if (!trailingNumbers[0].hasDecimal && a >= 1 && a <= 5e3 && b > 0) {
-			qty = a;
-			purchaseRate = b;
-		} else {
-			qty = 1;
-			mrp = Math.max(a, b);
-			purchaseRate = Math.min(a, b);
-		}
-	} else if (nums.length === 3) {
-		const [a, b, c] = nums;
-		if (!trailingNumbers[0].hasDecimal && a >= 1 && a <= 5e3) {
-			qty = a;
-			const expected = a * b;
-			if (b > 0 && c > 0 && Math.abs(expected - c) <= Math.max(expected * .3, 5)) purchaseRate = b;
-			else {
-				mrp = Math.max(b, c);
-				purchaseRate = Math.min(b, c);
-			}
-		} else {
-			qty = 1;
-			mrp = Math.max(a, b);
-			purchaseRate = Math.min(a, b);
-		}
-	} else if (nums.length >= 4) {
-		const [n0, n1, n2, n3] = nums;
-		if (!trailingNumbers[0].hasDecimal && n0 >= 1 && n0 <= 5e3) {
-			qty = n0;
-			const lastNum = nums[nums.length - 1];
-			if (n2 > 0 && Math.abs(n0 * n2 - lastNum) <= Math.max(n0 * n2 * .35, 10)) {
-				mrp = n1 >= n2 ? n1 : 0;
-				purchaseRate = n2;
-			} else if (n1 > 0 && Math.abs(n0 * n1 - lastNum) <= Math.max(n0 * n1 * .35, 10)) purchaseRate = n1;
-			else if (!trailingNumbers[1].hasDecimal && n1 <= n0 && n2 > 0 && n3 > 0) {
-				freeQty = n1;
-				mrp = Math.max(n2, n3);
-				purchaseRate = Math.min(n2, n3);
-			} else {
-				mrp = Math.max(n1, n2);
-				purchaseRate = Math.min(n1, n2);
-			}
-		} else {
-			qty = 1;
-			mrp = Math.max(n0, n1);
-			purchaseRate = Math.min(n0, n1);
-		}
-	}
-	return {
-		medicineName,
-		manufacturer: "",
-		pack,
-		batchNo,
-		expiry,
-		qty: qty > 0 ? qty : 1,
-		freeQty: freeQty >= 0 ? freeQty : 0,
-		mrp: Number(mrp.toFixed(2)),
-		purchaseRate: Number(purchaseRate.toFixed(2)),
-		discountPercent: Math.min(100, Math.max(0, discountPercent)),
-		gstPercent: gstPercent > 0 ? gstPercent : 12,
-		hsnCode,
-		rackLocation: ""
-	};
-}
-function parseOcrTextToPurchaseDraft(rawText, ocrConfidence, scanMode = "Purchase Invoice") {
-	const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
-	let supplierName = "";
-	let supplierInvoiceNo = "";
-	let invoiceDate = "";
-	for (let i = 0; i < Math.min(lines.length, 10); i++) {
-		const line = lines[i];
-		if (!supplierInvoiceNo) {
-			const invMatch = line.match(/(?:supplier\s*)?(?:inv(?:oice)?|bill|voucher)\s*(?:no\.?|number|#)?\s*[:\-]\s*([A-Z0-9][A-Z0-9\/\-]{1,22})/i);
-			if (invMatch) supplierInvoiceNo = invMatch[1].trim();
-		}
-		if (!invoiceDate) {
-			const dateMatch = line.match(/\b(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})\b/);
-			if (dateMatch) invoiceDate = normalizeDate(dateMatch[1]);
-		}
-		if (!supplierName && i < 4 && line.length >= 4 && /[A-Za-z]{3,}/.test(line) && !isHeaderOrSummaryLine(line) && !/\b(inv|invoice|bill|date|gstin|phone|mob|email)\b/i.test(line) && !/\d+\.\d{2}/.test(line)) supplierName = line.replace(/\s*[-—–]\s*TAX\s*INVOICE.*/i, "").trim();
-	}
-	const lineItems = [];
-	for (const line of lines) {
-		if (supplierName && line.toLowerCase().includes(supplierName.toLowerCase()) && !/\d+\.\d{2}/.test(line)) continue;
-		const parsed = parseSingleLineItem(line);
-		if (parsed) lineItems.push(parsed);
-	}
-	if (lineItems.length === 0 && lines.length > 0) {
-		const fullText = lines.join(" ");
-		const mrpMatch = fullText.match(/M\.?R\.?P\.?\s*[:\-]?\s*(?:Rs\.?|₹)?\s*(\d+(?:\.\d{1,2})?)/i);
-		const expMatch = fullText.match(/(?:EXP\.?|EXPIRY)\s*[:\-]?\s*((?:0?[1-9]|1[0-2])[\/\-](?:20\d{2}|\d{2}))/i);
-		const batchMatch = fullText.match(/(?:B\.?\s*NO\.?|BATCH)\s*[:\-]?\s*([A-Z0-9\-]{3,14})/i);
-		if (scanMode === "Medicine Pack" || scanMode === "Barcode" || mrpMatch || batchMatch || expMatch) {
-			const candidateName = lines.find((l) => /[A-Za-z]{3,}/.test(l) && !isHeaderOrSummaryLine(l)) || lines[0];
-			lineItems.push({
-				medicineName: candidateName.slice(0, 80),
-				manufacturer: "",
-				pack: "",
-				batchNo: batchMatch ? batchMatch[1] : "",
-				expiry: expMatch ? normalizeExpiry(expMatch[1]) : "",
-				qty: 1,
-				freeQty: 0,
-				mrp: mrpMatch ? Number(mrpMatch[1]) || 0 : 0,
-				purchaseRate: 0,
-				discountPercent: 0,
-				gstPercent: 12,
-				hsnCode: "",
-				rackLocation: ""
-			});
-		} else {
-			const textRows = lines.filter((l) => !isHeaderOrSummaryLine(l) && /[A-Za-z]{3,}/.test(l) && l.length >= 3).slice(0, 12);
-			for (const row of textRows) {
-				const nums = Array.from(row.matchAll(/\b(\d+(?:\.\d{1,2})?)\b/g)).map((m) => Number(m[1]));
-				const cleanedName = row.replace(/\b\d+(?:\.\d{1,2})?\b/g, " ").replace(/\s+/g, " ").trim();
-				if (cleanedName.length >= 3) lineItems.push({
-					medicineName: cleanedName.slice(0, 80),
-					manufacturer: "",
-					pack: "",
-					batchNo: "",
-					expiry: "",
-					qty: nums.length >= 2 && nums[0] >= 1 && nums[0] <= 1e3 ? Math.round(nums[0]) : 1,
-					freeQty: 0,
-					mrp: 0,
-					purchaseRate: nums.length >= 1 ? nums[nums.length - 1] : 0,
-					discountPercent: 0,
-					gstPercent: 12,
-					hsnCode: "",
-					rackLocation: ""
-				});
-			}
-		}
-	}
-	return {
-		supplierName,
-		supplierInvoiceNo,
-		invoiceDate: invoiceDate || "05/12/2026",
-		confidence: Math.max(45, Math.min(96, Math.round(ocrConfidence || 72))),
-		lineItems
-	};
-}
-/**
-* Runs 100% on-device OCR via Tesseract.js (works in standalone Android APK & offline browser).
-*/
-async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
-	onProgress?.(8, "Enhancing bill image contrast...");
-	const processedUrl = await preprocessImageForOcr(imageDataUrl);
-	onProgress?.(18, "Loading on-device OCR engine...");
-	const { recognize } = await __vitePreload(async () => {
-		const { recognize } = await import("./src-wLKrah2U.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
-		return { recognize };
-	}, []);
-	const result = await recognize(processedUrl, "eng", { logger: (m) => {
-		if (m.status === "loading tesseract core") onProgress?.(25, "Initializing OCR engine...");
-		else if (m.status === "loading language traineddata") onProgress?.(40, "Loading English OCR dictionary...");
-		else if (m.status === "recognizing text") {
-			const pct = Math.round(45 + (m.progress || 0) * 50);
-			onProgress?.(pct, `Reading bill text (${Math.round((m.progress || 0) * 100)}%)...`);
-		}
-	} });
-	onProgress?.(98, "Parsing extracted line items...");
-	const rawText = result.data.text || "";
-	const draft = parseOcrTextToPurchaseDraft(rawText, result.data.confidence || 72, scanMode);
-	onProgress?.(100, "Complete");
-	return {
-		draft,
-		rawText
-	};
-}
-// src/views/AIScannerView.tsx
-var EMPTY_DRAFT = {
-	supplierName: "",
-	supplierInvoiceNo: "",
-	invoiceDate: "05/12/2026",
-	confidence: 0,
-	lineItems: []
-};
-function createBlankLineItem() {
-	return {
-		medicineName: "",
-		manufacturer: "",
-		pack: "",
-		batchNo: "",
-		expiry: "",
-		qty: 1,
-		freeQty: 0,
-		mrp: 0,
-		purchaseRate: 0,
-		discountPercent: 0,
-		gstPercent: 12,
-		hsnCode: "",
-		rackLocation: ""
-	};
-}
-function createSampleInvoiceImageBase64() {
-	const canvas = document.createElement("canvas");
-	canvas.width = 920;
-	canvas.height = 540;
-	const ctx = canvas.getContext("2d");
-	if (!ctx) return "";
-	ctx.fillStyle = "#FFFFFF";
-	ctx.fillRect(0, 0, canvas.width, canvas.height);
-	ctx.fillStyle = "#001539";
-	ctx.fillRect(0, 0, canvas.width, 64);
-	ctx.fillStyle = "#FFFFFF";
-	ctx.font = "bold 22px sans-serif";
-	ctx.fillText("CIPLA HEALTHCARE DEPOT — TAX INVOICE", 24, 40);
-	ctx.fillStyle = "#1B1B1F";
-	ctx.font = "14px monospace";
-	ctx.fillText("Supplier Inv No: CPL/MH/88412    Date: 05/12/2026    GSTIN: 27AAACC1450K1Z8", 24, 96);
-	ctx.strokeStyle = "#C4C6D0";
-	ctx.beginPath();
-	ctx.moveTo(24, 114);
-	ctx.lineTo(896, 114);
-	ctx.stroke();
-	ctx.font = "bold 13px sans-serif";
-	ctx.fillText("Item Name               Pack   Batch      Exp      Qty+Free  MRP     Rate    Disc%  GST   HSN", 24, 142);
-	ctx.font = "14px monospace";
-	ctx.fillText("Azithral 500mg Tab      1x5    AZ7712K    09/2028  200+20    131.00  89.40   5%     12%   30042019", 24, 180);
-	ctx.fillText("Telma 40mg Tab          1x15   TL3091B    06/2028  150+15    224.00  152.00  2%     12%   30049099", 24, 216);
-	ctx.fillStyle = "#006A69";
-	ctx.font = "bold 16px sans-serif";
-	ctx.fillText("Net Total: Rs. 43,922.00", 650, 296);
-	return canvas.toDataURL("image/png").split(",")[1] || "";
-}
-async function compressImageDataUrl(dataUrl, maxDim = 1600, quality = .85) {
-	return new Promise((resolve, reject) => {
-		const img = new Image();
-		img.onload = () => {
-			let { width, height } = img;
-			if (width > maxDim || height > maxDim) {
-				if (width >= height) {
-					height = Math.round(height * maxDim / width);
-					width = maxDim;
-				} else {
-					width = Math.round(width * maxDim / height);
-					height = maxDim;
-				}
-			}
-			const canvas = document.createElement("canvas");
-			canvas.width = width;
-			canvas.height = height;
-			const ctx = canvas.getContext("2d");
-			if (!ctx) {
-				reject(/* @__PURE__ */ new Error("Unable to prepare image for scanning."));
-				return;
-			}
-			ctx.fillStyle = "#FFFFFF";
-			ctx.fillRect(0, 0, width, height);
-			ctx.drawImage(img, 0, 0, width, height);
-			const compressed = canvas.toDataURL("image/jpeg", quality);
-			resolve({
-				dataUrl: compressed,
-				base64: compressed.split(",")[1] || "",
-				mimeType: "image/jpeg"
-			});
-		};
-		img.onerror = () => reject(/* @__PURE__ */ new Error("Could not decode the selected image file."));
-		img.src = dataUrl;
-	});
-}
-var AIScannerView = () => {
-	const { navigate, setScannedDraft, showToast, isPharmacy, itemNameLabel } = useApp();
-	const fileInputRef = (0, import_react.useRef)(null);
-	const nativeCameraInputRef = (0, import_react.useRef)(null);
-	const videoRef = (0, import_react.useRef)(null);
-	const streamRef = (0, import_react.useRef)(null);
-	const lastPayloadRef = (0, import_react.useRef)(null);
-	const [scanMode, setScanMode] = (0, import_react.useState)("Purchase Invoice");
-	const [scanEnginePref, setScanEnginePref] = (0, import_react.useState)("auto");
-	const [activeEngineLabel, setActiveEngineLabel] = (0, import_react.useState)("");
-	const [ocrProgress, setOcrProgress] = (0, import_react.useState)(null);
-	const [rawOcrText, setRawOcrText] = (0, import_react.useState)("");
-	const [showRawOcr, setShowRawOcr] = (0, import_react.useState)(false);
-	const [draft, setDraft] = (0, import_react.useState)(structuredClone(EMPTY_DRAFT));
-	const [previewDataUrl, setPreviewDataUrl] = (0, import_react.useState)(null);
-	const [isPdfPreview, setIsPdfPreview] = (0, import_react.useState)(false);
-	const [scanning, setScanning] = (0, import_react.useState)(false);
-	const [scanError, setScanError] = (0, import_react.useState)(null);
-	const [hasScanned, setHasScanned] = (0, import_react.useState)(false);
-	const [cameraActive, setCameraActive] = (0, import_react.useState)(false);
-	const [cameraStarting, setCameraStarting] = (0, import_react.useState)(false);
-	const [cameraFacing, setCameraFacing] = (0, import_react.useState)("environment");
-	const stopLiveCamera = () => {
-		if (streamRef.current) {
-			streamRef.current.getTracks().forEach((track) => track.stop());
-			streamRef.current = null;
-		}
-		if (videoRef.current) videoRef.current.srcObject = null;
-		setCameraActive(false);
-		setCameraStarting(false);
-	};
-	(0, import_react.useEffect)(() => {
-		return () => {
-			if (streamRef.current) {
-				streamRef.current.getTracks().forEach((track) => track.stop());
-				streamRef.current = null;
-			}
-		};
-	}, []);
-	const startLiveCamera = async (facing = cameraFacing) => {
-		setScanError(null);
-		if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-			nativeCameraInputRef.current?.click();
-			return;
-		}
-		stopLiveCamera();
-		setCameraStarting(true);
-		try {
-			let stream;
-			try {
-				stream = await navigator.mediaDevices.getUserMedia({
-					video: {
-						facingMode: { ideal: facing },
-						width: { ideal: 1280 },
-						height: { ideal: 960 }
-					},
-					audio: false
-				});
-			} catch {
-				stream = await navigator.mediaDevices.getUserMedia({
-					video: true,
-					audio: false
-				});
-			}
-			streamRef.current = stream;
-			setCameraActive(true);
-			setPreviewDataUrl(null);
-			setIsPdfPreview(false);
-			requestAnimationFrame(() => {
-				if (videoRef.current && streamRef.current) {
-					videoRef.current.srcObject = streamRef.current;
-					videoRef.current.play().catch(() => {});
-				}
-			});
-		} catch (err) {
-			const errMsg = err instanceof Error ? err.message : "Camera permission denied";
-			setScanError(`Live camera unavailable (${errMsg}). You can still capture with Device Camera or upload a photo/PDF below.`);
-			setCameraActive(false);
-		} finally {
-			setCameraStarting(false);
-		}
-	};
-	const handleFlipCamera = () => {
-		const nextFacing = cameraFacing === "environment" ? "user" : "environment";
-		setCameraFacing(nextFacing);
-		if (cameraActive) startLiveCamera(nextFacing);
-	};
-	const runLocalOfflineScan = async (base64, mimeType, mode, fallbackNote) => {
-		if (mimeType === "application/pdf") {
-			setScanError(fallbackNote || "PDF scanning requires online Gemini AI server connectivity. Take a photo or screenshot of the PDF page to scan offline right inside the APK!");
-			setHasScanned(false);
-			return;
-		}
-		const dataUrl = `data:${mimeType};base64,${base64}`;
-		setOcrProgress({
-			pct: 5,
-			stage: "Starting built-in on-device OCR..."
-		});
-		const { draft: ocrDraft, rawText } = await runOfflineBillOcr(dataUrl, mode, (pct, stage) => {
-			setOcrProgress({
-				pct,
-				stage
-			});
-		});
-		setRawOcrText(rawText);
-		if (ocrDraft.lineItems.length === 0 && !ocrDraft.supplierName && !ocrDraft.supplierInvoiceNo) {
-			setDraft({
-				...structuredClone(EMPTY_DRAFT),
-				lineItems: [createBlankLineItem()]
-			});
-			setHasScanned(false);
-			setActiveEngineLabel("Offline On-Device OCR");
-			setScanError("Could not detect clear text in this image. Ensure good lighting and straight angle, or edit the blank row below.");
-			return;
-		}
-		setDraft({
-			...ocrDraft,
-			lineItems: ocrDraft.lineItems.length > 0 ? ocrDraft.lineItems : [createBlankLineItem()]
-		});
-		setHasScanned(true);
-		setActiveEngineLabel("Offline On-Device OCR (Works in APK)");
-		setScanError(null);
-		triggerHaptic("success");
-		showToast(`Extracted ${ocrDraft.lineItems.length} item(s) via On-Device OCR — verify before loading`);
-	};
-	const runGeminiScan = async (base64, mimeType, mode) => {
-		lastPayloadRef.current = {
-			base64,
-			mimeType,
-			mode
-		};
-		setScanning(true);
-		setScanError(null);
-		setOcrProgress(null);
-		setRawOcrText("");
-		const configuredApiBase = "";
-		const isStandaloneNativeApk = Capacitor.isNativePlatform() && true;
-		const useOfflineDirectly = scanEnginePref === "offline" || isStandaloneNativeApk;
-		try {
-			if (useOfflineDirectly) {
-				await runLocalOfflineScan(base64, mimeType, mode);
-				return;
-			}
-			setOcrProgress({
-				pct: 25,
-				stage: "Analyzing bill with Gemini AI Vision..."
-			});
-			const controller = new AbortController();
-			const timeoutId = window.setTimeout(() => controller.abort(), 18e3);
-			let resp;
-			try {
-				resp = await fetch(`${configuredApiBase}/api/scan-document`, {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					signal: controller.signal,
-					body: JSON.stringify({
-						imageBase64: base64,
-						mimeType,
-						scanMode: mode
-					})
-				});
-			} finally {
-				window.clearTimeout(timeoutId);
-			}
-			const data = (resp.headers.get("content-type") || "").includes("application/json") ? await resp.json().catch(() => ({ error: "Invalid JSON returned by AI scanner service." })) : { error: `AI Scanner server returned HTTP ${resp.status}.` };
-			if (!resp.ok) {
-				if (mimeType !== "application/pdf") {
-					await runLocalOfflineScan(base64, mimeType, mode);
-					return;
-				}
-				throw new Error(data.error || `Document analysis failed (HTTP ${resp.status}).`);
-			}
-			const extractedItems = Array.isArray(data.lineItems) ? data.lineItems.map((li) => ({
-				medicineName: String(li.medicineName || "").trim(),
-				manufacturer: String(li.manufacturer || "").trim(),
-				pack: String(li.pack || "").trim(),
-				batchNo: String(li.batchNo || "").trim(),
-				expiry: String(li.expiry || "").trim(),
-				qty: Number(li.qty) > 0 ? Number(li.qty) : 1,
-				freeQty: Number(li.freeQty) >= 0 ? Number(li.freeQty) : 0,
-				mrp: Number(li.mrp) >= 0 ? Number(li.mrp) : 0,
-				purchaseRate: Number(li.purchaseRate) >= 0 ? Number(li.purchaseRate) : 0,
-				discountPercent: Number(li.discountPercent) >= 0 ? Number(li.discountPercent) : 0,
-				gstPercent: Number(li.gstPercent) >= 0 ? Number(li.gstPercent) : 0,
-				hsnCode: String(li.hsnCode || "").trim(),
-				rackLocation: String(li.rackLocation || "").trim()
-			})) : [];
-			const supplierName = String(data.supplierName || "").trim();
-			const supplierInvoiceNo = String(data.supplierInvoiceNo || "").trim();
-			const invoiceDate = String(data.invoiceDate || "05/12/2026").trim();
-			if (extractedItems.length === 0 && !supplierName && !supplierInvoiceNo) {
-				if (mimeType !== "application/pdf") {
-					await runLocalOfflineScan(base64, mimeType, mode);
-					return;
-				}
-				setDraft(structuredClone(EMPTY_DRAFT));
-				setHasScanned(false);
-				setScanError("No readable line items were detected in this PDF. Please try a clearer photo or tap + Add Row manually.");
-				return;
-			}
-			setDraft({
-				supplierName,
-				supplierInvoiceNo,
-				invoiceDate,
-				confidence: typeof data.confidence === "number" ? data.confidence : 92,
-				lineItems: extractedItems.length > 0 ? extractedItems : [createBlankLineItem()]
-			});
-			setHasScanned(true);
-			setActiveEngineLabel("Gemini AI Vision");
-			triggerHaptic("success");
-			showToast(extractedItems.length > 0 ? `Extracted ${extractedItems.length} line item(s) — review before loading` : "Extracted bill header — add line items below before loading");
-		} catch (err) {
-			if (mimeType !== "application/pdf") try {
-				await runLocalOfflineScan(base64, mimeType, mode);
-				return;
-			} catch (ocrErr) {
-				const ocrMsg = ocrErr instanceof Error ? ocrErr.message : "Offline OCR failed.";
-				setScanError(`On-device OCR could not read this photo (${ocrMsg}). Tap + Add Row or Retry Scan.`);
-				setHasScanned(false);
-				return;
-			}
-			const rawMsg = err instanceof Error ? err.message : "";
-			const msg = rawMsg.toLowerCase().includes("failed to fetch") || rawMsg.toLowerCase().includes("abort") ? "Online AI server unreachable for PDF. Take a screenshot/photo of the bill to scan offline on-device." : rawMsg || "Unable to analyze this bill. Please check lighting and tap Retry Scan.";
-			setScanError(msg);
-			setHasScanned(false);
-		} finally {
-			setScanning(false);
-			setOcrProgress(null);
-		}
-	};
-	const handleRetryScan = () => {
-		const last = lastPayloadRef.current;
-		if (!last || scanning) return;
-		triggerHaptic("tap");
-		runGeminiScan(last.base64, last.mimeType, last.mode);
-	};
-	const handleCaptureFrame = async () => {
-		const video = videoRef.current;
-		if (!video || !cameraActive) return;
-		const width = video.videoWidth || 1280;
-		const height = video.videoHeight || 720;
-		const canvas = document.createElement("canvas");
-		canvas.width = width;
-		canvas.height = height;
-		const ctx = canvas.getContext("2d");
-		if (!ctx) return;
-		ctx.drawImage(video, 0, 0, width, height);
-		const rawDataUrl = canvas.toDataURL("image/jpeg", .92);
-		stopLiveCamera();
-		setIsPdfPreview(false);
-		try {
-			const { dataUrl, base64, mimeType } = await compressImageDataUrl(rawDataUrl, 1600, .85);
-			setPreviewDataUrl(dataUrl);
-			if (base64) await runGeminiScan(base64, mimeType, scanMode);
-		} catch (err) {
-			setScanError(err instanceof Error ? err.message : "Failed to process captured photo.");
-		}
-	};
-	const handleFileChange = (e) => {
-		const file = e.target.files?.[0];
-		if (!file) return;
-		e.target.value = "";
-		stopLiveCamera();
-		setScanError(null);
-		if (file.size > 0xf00000) {
-			setScanError("Selected file is larger than 15 MB. Please upload a smaller image or PDF.");
-			return;
-		}
-		const reader = new FileReader();
-		reader.onload = async () => {
-			const result = String(reader.result || "");
-			if (!result) {
-				setScanError("Unable to read the selected file.");
-				return;
-			}
-			if (file.type === "application/pdf") {
-				setIsPdfPreview(true);
-				setPreviewDataUrl(result);
-				const base64 = result.split(",")[1];
-				if (base64) await runGeminiScan(base64, "application/pdf", scanMode);
-				return;
-			}
-			try {
-				setIsPdfPreview(false);
-				const { dataUrl, base64, mimeType } = await compressImageDataUrl(result, 1600, .85);
-				setPreviewDataUrl(dataUrl);
-				if (base64) await runGeminiScan(base64, mimeType, scanMode);
-			} catch (err) {
-				setScanError(err instanceof Error ? err.message : "Unsupported image format.");
-			}
-		};
-		reader.onerror = () => {
-			setScanError("Could not read the selected file from device.");
-		};
-		reader.readAsDataURL(file);
-	};
-	const handleTestSampleBill = () => {
-		stopLiveCamera();
-		setIsPdfPreview(false);
-		const base64 = createSampleInvoiceImageBase64();
-		if (!base64) return;
-		setPreviewDataUrl(`data:image/png;base64,${base64}`);
-		runGeminiScan(base64, "image/png", scanMode);
-	};
-	const handleRetake = () => {
-		setPreviewDataUrl(null);
-		setIsPdfPreview(false);
-		setScanError(null);
-		startLiveCamera(cameraFacing);
-	};
-	const updateLineItem = (idx, patch) => {
-		setDraft((prev) => {
-			const next = [...prev.lineItems];
-			next[idx] = {
-				...next[idx],
-				...patch
-			};
-			return {
-				...prev,
-				lineItems: next
-			};
-		});
-	};
-	const removeLineItem = (idx) => {
-		setDraft((prev) => ({
-			...prev,
-			lineItems: prev.lineItems.filter((_, i) => i !== idx)
-		}));
-	};
-	const addEmptyRow = () => {
-		setDraft((prev) => ({
-			...prev,
-			lineItems: [...prev.lineItems, createBlankLineItem()]
-		}));
-	};
-	const handleVerifyAndLoad = () => {
-		const validItems = draft.lineItems.filter((li) => li.medicineName.trim().length > 0);
-		if (validItems.length === 0) {
-			setScanError("Scan a supplier bill or add at least one item name before loading into Purchase Entry.");
-			return;
-		}
-		stopLiveCamera();
-		setScannedDraft({
-			...draft,
-			lineItems: validItems
-		});
-		navigate("purchase-entry");
-	};
-	const canLoad = !scanning && draft.lineItems.some((li) => li.medicineName.trim().length > 0);
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
-		title: "AI Bill Scanner",
-		subtitle: "Camera & Gallery OCR — Review & Load into Purchase",
-		backTo: "purchase-entry",
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex items-center gap-1.5",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-				type: "button",
-				disabled: scanning,
-				onClick: () => cameraActive ? stopLiveCamera() : startLiveCamera(cameraFacing),
-				className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm disabled:opacity-50",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined text-title-md",
-					"aria-hidden": "true",
-					children: cameraActive ? "videocam_off" : "photo_camera"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: cameraActive ? "Close Cam" : "Live Cam" })]
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-				type: "button",
-				disabled: scanning,
-				onClick: () => fileInputRef.current?.click(),
-				className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm disabled:opacity-50",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined text-title-md",
-					"aria-hidden": "true",
-					children: "photo_library"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Gallery" })]
-			})]
-		}),
-		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex gap-2.5",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-				type: "button",
-				disabled: scanning,
-				onClick: handleRetake,
-				className: "px-5 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-label-md disabled:opacity-50",
-				children: "Retake"
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-				type: "button",
-				disabled: !canLoad,
-				onClick: handleVerifyAndLoad,
-				className: "flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg disabled:opacity-45",
-				children: scanning ? "Scanning Bill..." : `Verify & Load Purchase (${draft.lineItems.length})`
-			})]
-		}),
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-				ref: fileInputRef,
-				type: "file",
-				accept: "image/*,application/pdf",
-				onChange: handleFileChange,
-				className: "hidden"
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-				ref: nativeCameraInputRef,
-				type: "file",
-				accept: "image/*",
-				capture: "environment",
-				onChange: handleFileChange,
-				className: "hidden"
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex flex-col gap-2",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex gap-1.5 overflow-x-auto pb-0.5",
-					children: [
-						{
-							id: "Purchase Invoice",
-							label: "Supplier Bill / Partial Table"
-						},
-						{
-							id: "Medicine Pack",
-							label: isPharmacy ? "Medicine Pack / Strip" : "Product Box / Label"
-						},
-						{
-							id: "Barcode",
-							label: "Barcode / Tag"
-						}
-					].map((mode) => {
-						const active = scanMode === mode.id;
-						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							disabled: scanning,
-							onClick: () => {
-								triggerHaptic("tap");
-								setScanMode(mode.id);
-							},
-							className: `px-3 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${active ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-semibold" : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
-							children: mode.label
-						}, mode.id);
-					})
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center gap-1.5 text-[11.5px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-[16px] text-light-secondary",
-							"aria-hidden": "true",
-							children: "memory"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "OCR Engine:" })]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "inline-flex p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant/60",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							disabled: scanning,
-							onClick: () => {
-								triggerHaptic("tap");
-								setScanEnginePref("auto");
-							},
-							className: `px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${scanEnginePref === "auto" ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
-							children: "Auto (AI + APK Offline)"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							disabled: scanning,
-							onClick: () => {
-								triggerHaptic("tap");
-								setScanEnginePref("offline");
-							},
-							className: `px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${scanEnginePref === "offline" ? "bg-light-secondary text-light-on-secondary" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
-							children: "Offline On-Device OCR"
-						})]
-					})]
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "relative p-4 rounded-xl bg-light-inverse-surface text-light-inverse-on-surface flex flex-col items-center justify-center gap-3 min-h-[220px] border-2 border-light-secondary overflow-hidden",
-				children: [scanning && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "absolute inset-0 z-10 bg-black/80 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 p-4 text-center",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-9 h-9 rounded-full border-3 border-light-secondary border-t-transparent animate-spin" }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "font-body text-title-sm text-white font-semibold",
-							children: ocrProgress?.stage || "Reading Bill Document..."
-						}),
-						ocrProgress && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "w-56 h-2 rounded-full bg-white/20 overflow-hidden",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "h-full bg-light-secondary transition-all duration-200",
-								style: { width: `${Math.max(8, Math.min(100, ocrProgress.pct))}%` }
-							})
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-body-sm text-white/75",
-							children: "Supports full GST bills & cropped partial tables (online AI + offline APK OCR)"
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							"aria-hidden": "true",
-							className: "pointer-events-none absolute inset-x-4 h-1 rounded-full bg-gradient-to-r from-transparent via-emerald-300 to-transparent shadow-[0_0_18px_4px_rgba(52,211,153,0.85)] animate-scanner-laser"
-						})
-					]
-				}), cameraActive ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "w-full flex flex-col items-center gap-3",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative w-full max-w-md aspect-[4/3] rounded-lg overflow-hidden bg-black border border-light-secondary/60",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
-								ref: videoRef,
-								autoPlay: true,
-								playsInline: true,
-								muted: true,
-								className: "w-full h-full object-cover"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "pointer-events-none absolute inset-4 border-2 border-dashed border-light-secondary/80 rounded-md overflow-hidden",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_12px_2px_rgba(52,211,153,0.8)] animate-scanner-laser" })
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "absolute top-2 left-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] font-mono",
-								children: ["LIVE · ", scanMode]
-							})
-						]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-wrap items-center justify-center gap-2",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								disabled: scanning,
-								onClick: handleCaptureFrame,
-								className: "inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold shadow-sm",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-title-md",
-									"aria-hidden": "true",
-									children: "camera"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Capture & Scan Bill" })]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: handleFlipCamera,
-								className: "inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-title-md",
-									"aria-hidden": "true",
-									children: "flip_camera_android"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Flip" })]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: stopLiveCamera,
-								className: "px-3 py-2 rounded-md bg-white/10 text-white text-label-sm hover:bg-white/20",
-								children: "Stop"
-							})
-						]
-					})]
-				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-					previewDataUrl ? isPdfPreview ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "px-4 py-3 rounded-lg bg-white/10 border border-white/20 flex items-center gap-2.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-headline-sm text-light-secondary",
-							"aria-hidden": "true",
-							children: "picture_as_pdf"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-body-sm text-white",
-							children: "PDF Bill Uploaded for OCR"
-						})]
-					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-						src: previewDataUrl,
-						alt: "Captured bill preview",
-						className: "max-h-48 rounded border border-white/20 object-contain"
-					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-display-lg text-light-secondary",
-						"aria-hidden": "true",
-						children: "document_scanner"
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "font-body text-title-md text-center",
-						children: cameraStarting ? "Opening camera viewfinder..." : hasScanned ? `Scan Complete · ${draft.confidence}% Confidence (${draft.lineItems.length} item${draft.lineItems.length === 1 ? "" : "s"})` : previewDataUrl ? "Image Ready — Re-scan or Capture Another Bill" : `Scan a ${scanMode} with Camera or Gallery`
-					}),
-					hasScanned && (draft.supplierName || draft.supplierInvoiceNo || activeEngineLabel) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-col items-center gap-1",
-						children: [(draft.supplierName || draft.supplierInvoiceNo) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-body-sm text-light-outline-variant text-center",
-							children: [draft.supplierName, draft.supplierInvoiceNo ? `Inv ${draft.supplierInvoiceNo}` : ""].filter(Boolean).join(" · ")
-						}), activeEngineLabel && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-							className: "px-2.5 py-0.5 rounded-full bg-white/15 text-emerald-300 text-[11px] font-semibold",
-							children: ["Engine: ", activeEngineLabel]
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-wrap items-center justify-center gap-2 pt-1",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								disabled: scanning || cameraStarting,
-								onClick: () => startLiveCamera(cameraFacing),
-								className: "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-semibold disabled:opacity-50",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-title-md",
-									"aria-hidden": "true",
-									children: "photo_camera"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Open Live Camera" })]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								disabled: scanning,
-								onClick: () => nativeCameraInputRef.current?.click(),
-								className: "inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25 disabled:opacity-50",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-title-md",
-									"aria-hidden": "true",
-									children: "add_a_photo"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Device Camera" })]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								disabled: scanning,
-								onClick: () => fileInputRef.current?.click(),
-								className: "inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25 disabled:opacity-50",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-title-md",
-									"aria-hidden": "true",
-									children: "upload_file"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Upload Photo / PDF" })]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								disabled: scanning,
-								onClick: handleTestSampleBill,
-								className: "px-3 py-2 rounded-md border border-white/25 text-white text-label-sm hover:bg-white/15 disabled:opacity-50",
-								children: "Scan Sample Bill"
-							})
-						]
-					})
-				] })]
-			}),
-			scanError && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "p-3.5 rounded-xl bg-light-error-container text-light-on-error-container flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-body-sm",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-start gap-2",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-title-md shrink-0 mt-0.5",
-						"aria-hidden": "true",
-						children: "error"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: scanError })]
-				}), lastPayloadRef.current && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					disabled: scanning,
-					onClick: handleRetryScan,
-					className: "inline-flex items-center justify-center gap-1 min-h-[40px] px-3.5 rounded-lg bg-light-error text-white text-label-sm font-semibold shrink-0 hover:opacity-90 disabled:opacity-50",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-body-lg",
-						"aria-hidden": "true",
-						children: "refresh"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Retry Scan" })]
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "p-3 rounded-xl bg-warning-container text-on-warning-container flex flex-col gap-2",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center justify-between gap-2",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-title-md shrink-0",
-							"aria-hidden": "true",
-							children: "verified_user"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-body-sm",
-							children: "Review & edit extracted bill details below before loading into Purchase Entry."
-						})]
-					}), rawOcrText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => setShowRawOcr((v) => !v),
-						className: "px-2.5 py-1 rounded-lg bg-black/10 text-[11px] font-bold shrink-0",
-						children: showRawOcr ? "Hide Raw OCR" : "View Raw OCR"
-					})]
-				}), showRawOcr && rawOcrText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", {
-					className: "p-2.5 rounded-lg bg-black/10 text-[11px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto",
-					children: rawOcrText
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-						className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
-						children: "Extracted Bill Header"
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-col gap-3.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
-								children: "Supplier Name"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								placeholder: "Extracted supplier...",
-								value: draft.supplierName,
-								onChange: (e) => setDraft({
-									...draft,
-									supplierName: e.target.value
-								}),
-								className: "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
-									children: "Supplier Inv No"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									placeholder: "e.g. INV/26/104",
-									value: draft.supplierInvoiceNo,
-									onChange: (e) => setDraft({
-										...draft,
-										supplierInvoiceNo: e.target.value
-									}),
-									className: "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
-									children: "Invoice Date"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									placeholder: "DD/MM/YYYY",
-									value: draft.invoiceDate,
-									onChange: (e) => setDraft({
-										...draft,
-										invoiceDate: e.target.value
-									}),
-									className: "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
-								})]
-							})]
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
-							className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
-							children: [
-								"Extracted Line Items (",
-								draft.lineItems.length,
-								")"
-							]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: addEmptyRow,
-							className: "inline-flex items-center gap-1 min-h-[40px] px-3.5 rounded-xl border border-light-primary/40 text-light-primary dark:text-dark-primary text-label-md font-semibold hover:bg-light-primary/5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "material-symbols-outlined text-title-md",
-								"aria-hidden": "true",
-								children: "add"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add Row" })]
-						})]
-					}),
-					draft.lineItems.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "p-6 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center flex flex-col items-center gap-1.5 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "material-symbols-outlined text-headline-sm opacity-60",
-								"aria-hidden": "true",
-								children: "receipt_long"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "font-medium text-light-on-surface dark:text-dark-on-surface",
-								children: "No bill items scanned yet"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-label-sm",
-								children: "Capture a supplier bill using Live Camera, Device Camera, Upload Photo/PDF, or test with Scan Sample Bill."
-							})
-						]
-					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-						className: "flex flex-col gap-3.5",
-						children: draft.lineItems.map((li, idx) => {
-							const discPct = li.discountPercent || 0;
-							const lineTotal = li.qty * li.purchaseRate * (1 - discPct / 100) * (1 + (li.gstPercent || 0) / 100);
-							const cellInputCls = "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant/80 dark:border-dark-outline-variant bg-white dark:bg-dark-surface text-[15px] text-light-on-surface dark:text-dark-on-surface";
-							const cellLabelCls = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
-							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5 tabular-nums",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center justify-between gap-2 pb-2 border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "inline-flex items-center gap-1.5 text-label-md font-bold text-light-primary dark:text-dark-primary",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "w-6 h-6 rounded-md bg-light-primary/10 dark:bg-dark-primary/20 inline-flex items-center justify-center font-mono text-label-sm",
-												children: idx + 1
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Item #", idx + 1] })]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "flex items-center gap-2",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-												className: "font-headline text-title-md text-light-primary dark:text-dark-primary",
-												children: ["₹", lineTotal.toLocaleString("en-IN", {
-													minimumFractionDigits: 2,
-													maximumFractionDigits: 2
-												})]
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												onClick: () => removeLineItem(idx),
-												title: "Remove line item",
-												className: "w-9 h-9 inline-flex items-center justify-center rounded-lg text-light-error hover:bg-light-error-container/50",
-												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "material-symbols-outlined text-title-md",
-													"aria-hidden": "true",
-													children: "delete"
-												})
-											})]
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-										className: "flex flex-col gap-1.5",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: cellLabelCls,
-											children: itemNameLabel
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "text",
-											placeholder: itemNameLabel,
-											value: li.medicineName,
-											onChange: (e) => updateLineItem(idx, { medicineName: e.target.value }),
-											className: `${cellInputCls} font-semibold`
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "grid grid-cols-2 gap-3",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "Pack"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "text",
-												placeholder: "1x10",
-												value: li.pack,
-												onChange: (e) => updateLineItem(idx, { pack: e.target.value }),
-												className: cellInputCls
-											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "HSN Code"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "text",
-												placeholder: "30049099",
-												value: li.hsnCode,
-												onChange: (e) => updateLineItem(idx, { hsnCode: e.target.value }),
-												className: `${cellInputCls} font-mono`
-											})]
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "grid grid-cols-2 gap-3",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "Batch No (Opt)"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "text",
-												placeholder: "Batch No",
-												value: li.batchNo,
-												onChange: (e) => updateLineItem(idx, { batchNo: e.target.value }),
-												className: `${cellInputCls} font-mono`
-											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "Expiry (Opt)"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "text",
-												placeholder: "MM/YYYY",
-												value: li.expiry,
-												onChange: (e) => updateLineItem(idx, { expiry: e.target.value }),
-												className: `${cellInputCls} font-mono`
-											})]
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "grid grid-cols-2 gap-3",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "Qty"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "number",
-												min: 0,
-												value: li.qty,
-												onChange: (e) => updateLineItem(idx, { qty: Math.max(0, Number(e.target.value)) }),
-												className: `${cellInputCls} font-semibold`
-											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "Free Qty"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "number",
-												min: 0,
-												value: li.freeQty,
-												onChange: (e) => updateLineItem(idx, { freeQty: Math.max(0, Number(e.target.value)) }),
-												className: cellInputCls
-											})]
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "grid grid-cols-2 gap-3",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "MRP (₹)"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "number",
-												min: 0,
-												step: "0.01",
-												value: li.mrp,
-												onChange: (e) => updateLineItem(idx, { mrp: Math.max(0, Number(e.target.value)) }),
-												className: cellInputCls
-											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "Purchase Rate (₹)"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "number",
-												min: 0,
-												step: "0.01",
-												value: li.purchaseRate,
-												onChange: (e) => updateLineItem(idx, { purchaseRate: Math.max(0, Number(e.target.value)) }),
-												className: `${cellInputCls} font-semibold`
-											})]
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "grid grid-cols-2 gap-3",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "Disc %"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "number",
-												min: 0,
-												max: 100,
-												step: "0.5",
-												value: li.discountPercent || 0,
-												onChange: (e) => updateLineItem(idx, { discountPercent: Math.max(0, Math.min(100, Number(e.target.value))) }),
-												className: cellInputCls
-											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "flex flex-col gap-1.5",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: cellLabelCls,
-												children: "GST %"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "number",
-												min: 0,
-												max: 28,
-												value: li.gstPercent,
-												onChange: (e) => updateLineItem(idx, { gstPercent: Math.max(0, Number(e.target.value)) }),
-												className: cellInputCls
-											})]
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-										className: "flex flex-col gap-1.5",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: cellLabelCls,
-											children: "Rack / Shelf Location (Opt)"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "text",
-											placeholder: "e.g. R1-A, Shelf 3",
-											value: li.rackLocation || "",
-											onChange: (e) => updateLineItem(idx, { rackLocation: e.target.value.toUpperCase() }),
-											className: `${cellInputCls} font-mono uppercase`
-										})]
-									})
-								]
-							}, idx);
-						})
-					})
-				]
-			})
-		]
-	});
-};
-// src/views/BatchStockView.tsx
-var ADD_REASON_PRESETS = [
-	"Purchase Extra",
-	"Customer Return",
-	"Physical Audit Surplus",
-	"Opening Stock"
-];
-var REDUCE_REASON_PRESETS = [
-	"Damage",
-	"Expired",
-	"Leakage",
-	"Manual Correction"
-];
-var INPUT_CLS$4 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
-var LABEL_CLS$4 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
-var BatchStockView = () => {
-	const { workspace, isPharmacy, stockFilter, setStockFilter, adjustBatchStock, updateBatchRack } = useApp();
-	const [search, setSearch] = (0, import_react.useState)("");
-	const [adjustingBatch, setAdjustingBatch] = (0, import_react.useState)(null);
-	const [adjustMode, setAdjustMode] = (0, import_react.useState)("add");
-	const [adjQty, setAdjQty] = (0, import_react.useState)(1);
-	const [adjReason, setAdjReason] = (0, import_react.useState)("Purchase Extra");
-	const [rackBatch, setRackBatch] = (0, import_react.useState)(null);
-	const [rackInput, setRackInput] = (0, import_react.useState)("");
-	const stockCols = workspace.columnProfiles.stock || [];
-	const showBatchExpiry = isPharmacy || Boolean(stockCols.find((c) => c.id === "batchExpiry")?.visible);
-	const existingRacks = (0, import_react.useMemo)(() => {
-		const set = /* @__PURE__ */ new Set();
-		workspace.medicines.forEach((m) => {
-			if (m.rackLocation?.trim()) set.add(m.rackLocation.trim());
-		});
-		workspace.batches.forEach((b) => {
-			if (b.rackLocation?.trim()) set.add(b.rackLocation.trim());
-		});
-		return Array.from(set).sort();
-	}, [workspace.medicines, workspace.batches]);
-	const totalValuePtr = (0, import_react.useMemo)(() => workspace.batches.reduce((acc, b) => acc + b.avail * b.ptr, 0), [workspace.batches]);
-	const counts = (0, import_react.useMemo)(() => {
-		const nearExpiry = workspace.batches.filter((b) => isNearExpiry(b.expiry)).length;
-		const expired = workspace.batches.filter((b) => isExpired(b.expiry)).length;
-		const lowStock = workspace.batches.filter((b) => {
-			const med = workspace.medicines.find((m) => m.id === b.medicineId);
-			return b.avail < (med?.reorderLevel ?? 60);
-		}).length;
-		return {
-			all: workspace.batches.length,
-			nearExpiry,
-			lowStock,
-			expired
-		};
-	}, [workspace.batches, workspace.medicines]);
-	const filteredBatches = (0, import_react.useMemo)(() => {
-		const q = search.trim().toLowerCase();
-		return workspace.batches.filter((b) => {
-			if (showBatchExpiry && stockFilter === "near-expiry" && !isNearExpiry(b.expiry)) return false;
-			if (showBatchExpiry && stockFilter === "expired" && !isExpired(b.expiry)) return false;
-			if (stockFilter === "low-stock") {
-				const med = workspace.medicines.find((m) => m.id === b.medicineId);
-				if (b.avail >= (med?.reorderLevel ?? 60)) return false;
-			}
-			if (!q) return true;
-			const med = workspace.medicines.find((m) => m.id === b.medicineId);
-			const rack = (b.rackLocation || med?.rackLocation || "").toLowerCase();
-			return b.medicineName.toLowerCase().includes(q) || b.batchNo.toLowerCase().includes(q) || b.manufacturer.toLowerCase().includes(q) || rack.includes(q);
-		});
-	}, [
-		workspace.batches,
-		workspace.medicines,
-		stockFilter,
-		search,
-		showBatchExpiry
-	]);
-	const openStockModal = (batch, mode) => {
-		setAdjustingBatch(batch);
-		setAdjustMode(mode);
-		setAdjQty(1);
-		setAdjReason(mode === "add" ? ADD_REASON_PRESETS[0] : REDUCE_REASON_PRESETS[0]);
-	};
-	const openRackModal = (batch, currentRack) => {
-		setRackBatch(batch);
-		setRackInput(currentRack);
-	};
-	const computedNewAvail = adjustingBatch ? adjustMode === "add" ? adjustingBatch.avail + Math.max(0, Math.round(adjQty)) : Math.max(0, adjustingBatch.avail - Math.max(0, Math.round(adjQty))) : 0;
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
-		title: isPharmacy ? "Batch-Wise Stock" : "Product Stock / Inventory",
-		subtitle: isPharmacy ? `FEFO Active · ${workspace.batches.length} Batches` : `${workspace.batches.length} Active Stock SKUs`,
-		backTo: "dashboard",
-		showBottomNav: true,
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-			className: "px-2.5 py-1 rounded-full bg-light-secondary text-light-on-secondary text-label-sm tabular-nums",
-			children: [formatLakhs(totalValuePtr), " Value"]
-		}),
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "relative",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-title-md",
-					"aria-hidden": "true",
-					children: "search"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-					type: "search",
-					value: search,
-					onChange: (e) => setSearch(e.target.value),
-					placeholder: isPharmacy ? "Search medicine, batch, rack/shelf, manufacturer..." : "Search product name, brand, rack/shelf...",
-					className: "w-full min-h-[48px] pl-11 pr-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "flex gap-1.5 overflow-x-auto pb-1",
-				children: (showBatchExpiry ? [
-					{
-						id: "all",
-						label: `All (${counts.all})`,
-						activeCls: "bg-light-primary text-light-on-primary",
-						idleCls: "bg-light-surface-container text-light-on-surface-variant"
-					},
-					{
-						id: "near-expiry",
-						label: `Near Expiry (${counts.nearExpiry})`,
-						activeCls: "bg-warning text-on-warning",
-						idleCls: "bg-warning-container text-on-warning-container"
-					},
-					{
-						id: "low-stock",
-						label: `Low Stock (${counts.lowStock})`,
-						activeCls: "bg-light-error text-light-on-error",
-						idleCls: "bg-light-error-container text-light-on-error-container"
-					},
-					{
-						id: "expired",
-						label: `Expired (${counts.expired})`,
-						activeCls: "bg-light-inverse-surface text-light-inverse-on-surface",
-						idleCls: "bg-light-surface-container text-light-on-surface-variant"
-					}
-				] : [{
-					id: "all",
-					label: `All Products (${counts.all})`,
-					activeCls: "bg-light-primary text-light-on-primary",
-					idleCls: "bg-light-surface-container text-light-on-surface-variant"
-				}, {
-					id: "low-stock",
-					label: `Low Stock (${counts.lowStock})`,
-					activeCls: "bg-light-error text-light-on-error",
-					idleCls: "bg-light-error-container text-light-on-error-container"
-				}]).map((f) => {
-					const active = stockFilter === f.id;
-					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => setStockFilter(f.id),
-						className: `px-3.5 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${active ? f.activeCls : f.idleCls}`,
-						children: f.label
-					}, f.id);
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "grid grid-cols-1 md:grid-cols-2 gap-3",
-				children: [filteredBatches.map((b) => {
-					const expired = isExpired(b.expiry);
-					const nearExp = isNearExpiry(b.expiry);
-					const med = workspace.medicines.find((m) => m.id === b.medicineId);
-					const isLow = b.avail < (med?.reorderLevel ?? 60);
-					const effectiveRack = b.rackLocation || med?.rackLocation || "";
-					return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
-						className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-start justify-between gap-2",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "min-w-0",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-										className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate",
-										children: b.medicineName
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-										className: "text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
-										children: [b.manufacturer, showBatchExpiry && b.batchNo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [" · Batch ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "font-mono text-light-primary dark:text-dark-primary",
-											children: b.batchNo
-										})] })]
-									})]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex flex-col items-end gap-1 shrink-0",
-									children: [showBatchExpiry && b.expiry ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-										className: `px-2 py-0.5 rounded text-label-sm ${expired ? "bg-light-error-container text-light-on-error-container animate-alert-pulse" : nearExp ? "bg-warning-container text-on-warning-container animate-alert-amber-pulse" : "bg-success-container text-on-success-container"}`,
-										children: ["Exp ", b.expiry]
-									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: `px-2 py-0.5 rounded text-label-sm ${isLow ? "bg-warning-container text-on-warning-container animate-alert-amber-pulse" : "bg-success-container text-on-success-container"}`,
-										children: isLow ? "Low Stock" : "In Stock"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-										type: "button",
-										onClick: () => openRackModal(b, effectiveRack),
-										className: `inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${effectiveRack ? "bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container" : "border-dashed border-light-outline-variant text-light-on-surface-variant hover:border-light-primary hover:text-light-primary"}`,
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "material-symbols-outlined text-[13px]",
-											"aria-hidden": "true",
-											children: "shelves"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: effectiveRack ? `Rack: ${effectiveRack}` : "+ Rack" })]
-									})]
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "grid grid-cols-4 gap-1 p-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container text-center tabular-nums",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-										children: "Open+Pur"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-semibold text-body-sm",
-										children: b.openPur
-									})] }),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-										children: "Sold+Free"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-semibold text-body-sm",
-										children: b.soldFree
-									})] }),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-										children: b.returnsAdj >= 0 ? "Return/Add" : "Reduced"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-semibold text-body-sm",
-										children: b.returnsAdj > 0 ? `+${b.returnsAdj}` : b.returnsAdj
-									})] }),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "block text-[11px] text-light-secondary dark:text-dark-secondary",
-										children: "Avail"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-bold text-body-md text-light-primary dark:text-dark-primary",
-										children: b.avail
-									})] })
-								]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "flex flex-wrap items-center justify-between gap-2 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex flex-wrap items-center gap-2",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-										"MRP ₹",
-										b.mrp.toFixed(2),
-										" · PTR ₹",
-										b.ptr.toFixed(2)
-									] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-										className: `font-medium ${expired ? "text-light-error" : nearExp ? "text-light-secondary dark:text-dark-secondary" : isLow ? "text-warning" : "text-success dark:text-dark-secondary"}`,
-										children: [
-											"·",
-											" ",
-											expired ? "Expired" : nearExp ? `FEFO #${b.fefoRank ?? 1}` : isLow ? "Low Stock" : "Healthy"
-										]
-									})]
-								})
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "grid grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => openStockModal(b, "add"),
-									className: "min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-success-container text-on-success-container border border-success/30 text-label-md font-semibold hover:opacity-90 transition-opacity",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-title-md",
-										"aria-hidden": "true",
-										children: "add_circle"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "+ Add Stock" })]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => openStockModal(b, "reduce"),
-									className: "min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold hover:opacity-90 transition-opacity",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-title-md",
-										"aria-hidden": "true",
-										children: "remove_circle"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "− Reduce Stock" })]
-								})]
-							})
-						]
-					}, b.id);
-				}), filteredBatches.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "col-span-full p-6 rounded-xl border border-dashed border-light-outline-variant text-center text-body-md text-light-on-surface-variant",
-					children: "No batches match this filter."
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-					className: "font-body text-title-md text-light-primary dark:text-dark-primary",
-					children: "Recent Stock Movement"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex flex-col gap-2.5 divide-y divide-light-outline-variant/60 dark:divide-dark-outline-variant/60",
-					children: workspace.stockMovements.slice(0, 8).map((mov) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "pt-2 first:pt-0",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-							className: "text-body-sm font-medium",
-							children: [
-								mov.title,
-								" ·",
-								" ",
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: mov.isPositive ? "text-success dark:text-dark-secondary" : "text-light-error dark:text-dark-error",
-									children: mov.deltaText
-								})
-							]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-							children: mov.detail
-						})]
-					}, mov.id))
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: Boolean(adjustingBatch),
-				title: adjustMode === "add" ? "+ Add Stock" : "− Reduce Stock",
-				subtitle: adjustingBatch ? `${adjustingBatch.medicineName}${adjustingBatch.batchNo ? ` · Batch ${adjustingBatch.batchNo}` : ""}` : void 0,
-				onClose: () => setAdjustingBatch(null),
-				fullScreenMobile: true,
-				maxWidthClass: "max-w-lg",
-				stickyFooter: adjustingBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center justify-between gap-4",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "min-w-0 tabular-nums",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "block text-[12px] font-medium text-light-on-surface-variant",
-								children: "New Available Stock"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: `block font-headline text-headline-sm font-bold ${adjustMode === "add" ? "text-success" : "text-light-error"}`,
-								children: [computedNewAvail, " Units"]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "block text-[11px] text-light-on-surface-variant",
-								children: [
-									"Current: ",
-									adjustingBatch.avail,
-									" (",
-									adjustMode === "add" ? "+" : "−",
-									Math.max(0, Math.round(adjQty)),
-									")"
-								]
-							})
-						]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "submit",
-						form: "stock-adjust-form",
-						className: `min-h-[50px] px-6 rounded-xl text-title-sm font-bold shadow-sm shrink-0 ${adjustMode === "add" ? "bg-success text-white" : "bg-light-error text-light-on-error"}`,
-						children: adjustMode === "add" ? "Add Stock" : "Reduce Stock"
-					})]
-				}),
-				children: adjustingBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-					id: "stock-adjust-form",
-					onSubmit: (e) => {
-						e.preventDefault();
-						const qty = Math.max(0, Math.round(adjQty));
-						if (qty > 0) {
-							const delta = adjustMode === "add" ? qty : -qty;
-							adjustBatchStock(adjustingBatch.id, delta, adjReason.trim() || (adjustMode === "add" ? "Stock Added" : "Stock Reduced"));
-						}
-						setAdjustingBatch(null);
-					},
-					className: "flex flex-col gap-4 pb-2",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 text-body-sm flex items-center justify-between gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "font-semibold text-light-on-surface dark:text-dark-on-surface",
-								children: adjustingBatch.medicineName
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-								className: "text-[12px] text-light-on-surface-variant mt-0.5 tabular-nums",
-								children: [
-									"Current Avail: ",
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: adjustingBatch.avail }),
-									" → New Avail:",
-									" ",
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
-										className: adjustMode === "add" ? "text-success" : "text-light-error",
-										children: computedNewAvail
-									})
-								]
-							})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: `px-2.5 py-1 rounded-lg text-label-sm font-semibold shrink-0 ${adjustMode === "add" ? "bg-success-container text-on-success-container" : "bg-light-error-container text-light-on-error-container"}`,
-								children: adjustMode === "add" ? "+ ADD" : "− REDUCE"
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$4,
-								children: adjustMode === "add" ? "Quantity to Add *" : "Quantity to Reduce *"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "number",
-								min: 1,
-								max: adjustMode === "reduce" ? Math.max(1, adjustingBatch.avail) : void 0,
-								required: true,
-								value: adjQty,
-								onChange: (e) => setAdjQty(Math.max(1, Number(e.target.value))),
-								className: `${INPUT_CLS$4} font-bold tabular-nums`
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-col gap-2",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$4,
-									children: "Reason"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "flex flex-wrap gap-2",
-									children: (adjustMode === "add" ? ADD_REASON_PRESETS : REDUCE_REASON_PRESETS).map((preset) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										onClick: () => setAdjReason(preset),
-										className: `min-h-[36px] px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors ${adjReason === preset ? adjustMode === "add" ? "bg-success text-white border-success" : "bg-light-error text-white border-light-error" : "bg-light-surface-container dark:bg-dark-surface-container border-light-outline-variant text-light-on-surface-variant"}`,
-										children: preset
-									}, preset))
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: adjReason,
-									onChange: (e) => setAdjReason(e.target.value),
-									placeholder: "Enter custom reason...",
-									className: INPUT_CLS$4
-								})
-							]
-						})
-					]
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: Boolean(rackBatch),
-				title: "Assign Rack / Shelf Location",
-				subtitle: rackBatch ? `${rackBatch.medicineName}${rackBatch.batchNo ? ` · Batch ${rackBatch.batchNo}` : ""}` : void 0,
-				onClose: () => setRackBatch(null),
-				fullScreenMobile: true,
-				maxWidthClass: "max-w-lg",
-				stickyFooter: rackBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex gap-3",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => {
-							updateBatchRack(rackBatch.id, "");
-							setRackBatch(null);
-						},
-						className: "min-h-[50px] px-5 rounded-xl border border-light-outline-variant text-title-sm font-semibold",
-						children: "Clear"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "submit",
-						form: "rack-assign-form",
-						className: "flex-1 min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-title-sm font-bold shadow-sm",
-						children: "Save Rack Location"
-					})]
-				}),
-				children: rackBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-					id: "rack-assign-form",
-					onSubmit: (e) => {
-						e.preventDefault();
-						updateBatchRack(rackBatch.id, rackInput.trim().toUpperCase());
-						setRackBatch(null);
-					},
-					className: "flex flex-col gap-4 pb-2",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-							className: "text-body-sm text-light-on-surface-variant",
-							children: [
-								"Assign or update optional rack / shelf location for ",
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: rackBatch.medicineName }),
-								". Syncs automatically with Item Master."
-							]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$4,
-								children: "Rack / Shelf No."
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								value: rackInput,
-								onChange: (e) => setRackInput(e.target.value.toUpperCase()),
-								placeholder: "e.g. R1-A, Shelf 3, Cold-2",
-								className: `${INPUT_CLS$4} font-mono uppercase`,
-								autoFocus: true
-							})]
-						}),
-						existingRacks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-col gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$4,
-								children: "Existing Racks"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "flex flex-wrap gap-2",
-								children: existingRacks.slice(0, 12).map((rack) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => setRackInput(rack),
-									className: `min-h-[36px] px-3 py-1 rounded-lg text-[13px] font-mono border transition-colors ${rackInput === rack ? "bg-light-primary text-light-on-primary border-light-primary" : "bg-light-surface-container dark:bg-dark-surface-container border-light-outline-variant hover:border-light-primary"}`,
-									children: rack
-								}, rack))
-							})]
-						})
-					]
-				})
-			})
-		]
-	});
-};
-// src/views/MedicineMasterView.tsx
-var MedicineMasterView = () => {
-	const { activeFirm, isPharmacy, itemLabel, workspace, navigate, saveMedicine, language, showToast } = useApp();
-	const [search, setSearch] = (0, import_react.useState)("");
-	const [schFilter, setSchFilter] = (0, import_react.useState)("ALL");
-	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
-	const [rackItem, setRackItem] = (0, import_react.useState)(null);
-	const [rackInput, setRackInput] = (0, import_react.useState)("");
-	const existingRacks = (0, import_react.useMemo)(() => {
-		const set = /* @__PURE__ */ new Set();
-		workspace.medicines.forEach((m) => {
-			if (m.rackLocation?.trim()) set.add(m.rackLocation.trim());
-		});
-		return Array.from(set).sort();
-	}, [workspace.medicines]);
-	const filtered = (0, import_react.useMemo)(() => {
-		const q = search.trim().toLowerCase();
-		return workspace.medicines.filter((m) => {
-			if (isPharmacy && schFilter !== "ALL" && m.schedule !== schFilter) return false;
-			if (!q) return true;
-			return m.name.toLowerCase().includes(q) || m.genericSalt.toLowerCase().includes(q) || m.hsn.toLowerCase().includes(q) || m.barcode.includes(q) || m.code.toLowerCase().includes(q) || (m.rackLocation || "").toLowerCase().includes(q);
-		});
-	}, [
-		workspace.medicines,
-		search,
-		schFilter,
-		isPharmacy
-	]);
-	const handleExportCsv = () => {
-		if (isPharmacy) downloadCSV(`${activeFirm.initials}_Medicine_Master.csv`, [
-			"Code",
-			"Medicine Name",
-			"Generic Salt",
-			"Manufacturer",
-			"Pack",
-			"Rack/Shelf",
-			"HSN",
-			"GST%",
-			"MRP",
-			"Pur Rate",
-			"Sale Rate",
-			"Schedule"
-		], filtered.map((m) => [
-			m.code,
-			m.name,
-			m.genericSalt,
-			m.manufacturer,
-			m.pack,
-			m.rackLocation || "",
-			m.hsn,
-			m.gstPercent,
-			m.mrp,
-			m.purRate,
-			m.saleRate,
-			m.schedule
-		]));
-		else downloadCSV(`${activeFirm.initials}_Product_Master.csv`, [
-			"Code",
-			"Product Name",
-			"Description",
-			"Brand / Mfg",
-			"Pack / Unit",
-			"Rack/Shelf",
-			"HSN",
-			"GST%",
-			"MRP",
-			"Pur Rate",
-			"Sale Rate"
-		], filtered.map((m) => [
-			m.code,
-			m.name,
-			m.genericSalt,
-			m.manufacturer,
-			m.pack,
-			m.rackLocation || "",
-			m.hsn,
-			m.gstPercent,
-			m.mrp,
-			m.purRate,
-			m.saleRate
-		]));
-		showToast(`Exported ${itemLabel} Master CSV`);
-	};
-	const handleVoiceCreateItem = (transcript) => {
-		const parsed = parseItemMasterVoiceCommand(transcript);
-		if (!parsed.name) {
-			showToast(`Could not detect ${itemLabel.toLowerCase()} name — try again`);
-			return;
-		}
-		const mrp = parsed.mrp ?? 0;
-		const purRate = parsed.purRate ?? (mrp > 0 ? Math.round(mrp * .72 * 100) / 100 : 0);
-		const saleRate = parsed.saleRate ?? (mrp > 0 ? Math.round(mrp * .85 * 100) / 100 : 0);
-		const saved = saveMedicine({
-			name: parsed.name,
-			genericSalt: "",
-			code: `${isPharmacy ? "MED" : "PRD"}${149 + workspace.medicines.length}`,
-			pack: parsed.pack || (isPharmacy ? "1x10 Tab" : "1 Pc"),
-			manufacturer: parsed.manufacturer || "",
-			category: isPharmacy ? "Tablet / Cardiac" : "General Supply",
-			hsn: parsed.hsn || (isPharmacy ? "30049099" : ""),
-			gstPercent: parsed.gstPercent ?? (isPharmacy ? 12 : 18),
-			oldMrp: mrp,
-			mrp,
-			purRate,
-			saleRate,
-			schedule: "None",
-			barcode: "",
-			rackLocation: parsed.rackLocation || "",
-			minStock: 20,
-			reorderLevel: 50,
-			rxRequired: false,
-			active: true,
-			formType: isPharmacy ? "pharma" : "general"
-		});
-		setVoiceModalOpen(false);
-		showToast(`Voice added ${saved.name}${saved.rackLocation ? ` (Rack ${saved.rackLocation})` : ""}`);
-	};
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
-		title: `${itemLabel} Master`,
-		subtitle: `${workspace.medicines.length} Active SKUs · ${activeFirm.name}`,
-		backTo: "dashboard",
-		showBottomNav: true,
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex items-center gap-1.5",
-			children: [
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => setVoiceModalOpen(true),
-					className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-title-md",
-						"aria-hidden": "true",
-						children: "mic"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "hidden sm:inline",
-						children: "Voice"
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: handleExportCsv,
-					className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-title-md",
-						"aria-hidden": "true",
-						children: "upload_file"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "hidden sm:inline",
-						children: "Excel"
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => navigate("add-medicine", { medicineId: void 0 }),
-					className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-title-md",
-						"aria-hidden": "true",
-						children: "add"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add" })]
-				})
-			]
-		}),
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "relative",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-[20px]",
-					"aria-hidden": "true",
-					children: "search"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-					type: "search",
-					value: search,
-					onChange: (e) => setSearch(e.target.value),
-					placeholder: isPharmacy ? "Search brand, generic, rack/shelf, HSN, barcode..." : "Search product name, SKU code, rack/shelf, HSN...",
-					className: "w-full min-h-[48px] pl-10 pr-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
-				})]
-			}),
-			isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "flex gap-2 overflow-x-auto pb-1",
-				children: [
-					{
-						id: "ALL",
-						label: `All (${workspace.medicines.length})`,
-						cls: "bg-light-primary text-light-on-primary"
-					},
-					{
-						id: "None",
-						label: "None",
-						cls: "bg-light-surface-container text-light-on-surface-variant"
-					},
-					{
-						id: "H1",
-						label: "Schedule H1",
-						cls: "bg-light-secondary-container text-light-on-secondary-container"
-					},
-					{
-						id: "H",
-						label: "Schedule H",
-						cls: "bg-warning-container text-on-warning-container"
-					},
-					{
-						id: "X",
-						label: "Schedule X",
-						cls: "bg-light-error-container text-light-on-error-container"
-					},
-					{
-						id: "OTC",
-						label: "OTC",
-						cls: "bg-light-surface-container text-light-on-surface-variant"
-					}
-				].map((chip) => {
-					const active = schFilter === chip.id;
-					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => setSchFilter(chip.id),
-						className: `px-3 py-1 rounded-full text-label-sm whitespace-nowrap transition-opacity ${active ? `${chip.cls} ring-2 ring-light-primary/40` : `${chip.cls} opacity-80`}`,
-						children: chip.label
-					}, chip.id);
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", {
-				className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3",
-				children: filtered.map((m) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
-					onClick: () => navigate("add-medicine", { medicineId: m.id }),
-					className: "cursor-pointer p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary transition-colors flex flex-col gap-2",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-start justify-between gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "min-w-0",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-									className: "font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate",
-									children: m.name
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
-									children: m.genericSalt || m.category
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex flex-col items-end gap-1 shrink-0",
-								children: [isPharmacy ? m.schedule && m.schedule !== "None" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: `px-2 py-0.5 rounded text-label-sm ${m.schedule === "H1" ? "bg-light-secondary-container text-light-on-secondary-container" : m.schedule === "H" ? "bg-warning-container text-on-warning-container" : m.schedule === "X" ? "bg-light-error-container text-light-on-error-container" : "bg-light-surface-container text-light-on-surface-variant"}`,
-									children: m.schedule === "OTC" ? "OTC" : `Sch ${m.schedule}`
-								}) : null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "px-2 py-0.5 rounded text-label-sm bg-light-surface-container text-light-on-surface-variant font-mono",
-									children: m.code
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: (e) => {
-										e.stopPropagation();
-										setRackItem(m);
-										setRackInput(m.rackLocation || "");
-									},
-									className: `inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${m.rackLocation ? "bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container" : "border-dashed border-light-outline-variant text-light-on-surface-variant hover:border-light-primary hover:text-light-primary"}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-[13px]",
-										"aria-hidden": "true",
-										children: "shelves"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: m.rackLocation ? `Rack: ${m.rackLocation}` : "+ Rack" })]
-								})]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-wrap items-center gap-x-3 gap-y-1 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-								m.manufacturer,
-								" · ",
-								m.pack
-							] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "font-mono text-mono-sm",
-								children: [
-									"HSN ",
-									m.hsn,
-									" · ",
-									m.gstPercent,
-									"%"
-								]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-4 gap-1 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant text-center tabular-nums",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "block text-[11px] text-light-on-surface-variant",
-									children: "MRP"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "font-semibold text-body-sm",
-									children: ["₹", m.mrp.toFixed(2)]
-								})] }),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "block text-[11px] text-light-on-surface-variant",
-									children: "Pur Rate"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "font-semibold text-body-sm",
-									children: ["₹", m.purRate.toFixed(2)]
-								})] }),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "block text-[11px] text-light-on-surface-variant",
-									children: "Sale Rate"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "font-semibold text-body-sm text-light-primary dark:text-dark-primary",
-									children: ["₹", m.saleRate.toFixed(2)]
-								})] }),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "block text-[11px] text-light-on-surface-variant",
-									children: "Min/Reord"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "font-semibold text-body-sm",
-									children: [
-										m.minStock,
-										" / ",
-										m.reorderLevel
-									]
-								})] })
-							]
-						})
-					]
-				}, m.id))
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: Boolean(rackItem),
-				title: "Assign Rack / Shelf Location",
-				subtitle: rackItem?.name,
-				onClose: () => setRackItem(null),
-				children: rackItem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-					onSubmit: (e) => {
-						e.preventDefault();
-						const { id, ...rest } = rackItem;
-						saveMedicine({
-							...rest,
-							rackLocation: rackInput.trim().toUpperCase()
-						}, id);
-						setRackItem(null);
-					},
-					className: "flex flex-col gap-4",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-							className: "text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-							children: [
-								"Set optional rack/shelf location for ",
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: rackItem.name }),
-								". Syncs with ",
-								itemLabel,
-								" Master, Stock & Sales screen lookup (never printed on invoice)."
-							]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
-								children: "Rack / Shelf Code"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								value: rackInput,
-								onChange: (e) => setRackInput(e.target.value.toUpperCase()),
-								placeholder: "e.g. R1-A, Shelf 2",
-								className: "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px] uppercase"
-							})]
-						}),
-						existingRacks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "flex flex-wrap gap-2",
-							children: existingRacks.slice(0, 12).map((rack) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: () => setRackInput(rack),
-								className: "px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[12px] font-mono font-semibold border border-light-outline-variant dark:border-dark-outline-variant",
-								children: rack
-							}, rack))
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex gap-2.5 pt-1",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: () => {
-									const { id, ...rest } = rackItem;
-									saveMedicine({
-										...rest,
-										rackLocation: ""
-									}, id);
-									setRackItem(null);
-								},
-								className: "min-h-[48px] px-4 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold",
-								children: "Clear"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "submit",
-								className: "flex-1 min-h-[48px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
-								children: "Save Rack Location"
-							})]
-						})
-					]
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VoiceCommandModal, {
-				open: voiceModalOpen,
-				title: `Voice Add ${itemLabel}`,
-				subtitle: "Speak item name, pack, HSN, GST %, MRP, and rack location.",
-				placeholder: isPharmacy ? "e.g. \"Dolo 650 pack 1x15 HSN 30049099 GST 12 MRP 34 rack R1-A\"" : "e.g. \"Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1\"",
-				submitLabel: `Create ${itemLabel}`,
-				defaultLang: language === "hi" ? "hi-IN" : "en-IN",
-				examplePhrases: isPharmacy ? ["Dolo 650 pack 1x15 HSN 30049099 GST 12 MRP 34 rack R1-A", "Augmentin 625 company GSK pack 1x10 GST 12 MRP 223 rack A2"] : ["Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1", "Castrol 5W30 Oil pack 4L HSN 27101980 GST 18 MRP 3320 rack B2"],
-				onClose: () => setVoiceModalOpen(false),
-				onApply: handleVoiceCreateItem
-			})
-		]
-	});
-};
-// src/views/AddMedicineView.tsx
-var INPUT_CLS$3 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
-var LABEL_CLS$3 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
-var AddMedicineView = () => {
-	const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, navigate, language, showToast } = useApp();
-	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
-	const existing = (0, import_react.useMemo)(() => workspace.medicines.find((m) => m.id === editingMedicineId) || null, [workspace.medicines, editingMedicineId]);
-	const [name, setName] = (0, import_react.useState)(existing?.name ?? (isPharmacy ? "Telma 40mg Tablet" : ""));
-	const [genericSalt, setGenericSalt] = (0, import_react.useState)(existing?.genericSalt ?? (isPharmacy ? "Telmisartan IP 40mg" : ""));
-	const [code, setCode] = (0, import_react.useState)(existing?.code ?? `${isPharmacy ? "MED" : "PRD"}${149 + workspace.medicines.length}`);
-	const [pack, setPack] = (0, import_react.useState)(existing?.pack ?? (isPharmacy ? "1x15 Tab" : "1 Pc"));
-	const [manufacturer, setManufacturer] = (0, import_react.useState)(existing?.manufacturer ?? "");
-	const [category, setCategory] = (0, import_react.useState)(existing?.category ?? (isPharmacy ? "Tablet / Cardiac" : "General Supply"));
-	const [hsn, setHsn] = (0, import_react.useState)(existing?.hsn ?? (isPharmacy ? "30049099" : ""));
-	const [gstPercent, setGstPercent] = (0, import_react.useState)(existing?.gstPercent ?? (isPharmacy ? 12 : 18));
-	const [mrp, setMrp] = (0, import_react.useState)(existing?.mrp ?? (isPharmacy ? 224 : 0));
-	const [purRate, setPurRate] = (0, import_react.useState)(existing?.purRate ?? (isPharmacy ? 152 : 0));
-	const [saleRate, setSaleRate] = (0, import_react.useState)(existing?.saleRate ?? (isPharmacy ? 168 : 0));
-	const [schedule, setSchedule] = (0, import_react.useState)(existing?.schedule ?? "None");
-	const [barcode, setBarcode] = (0, import_react.useState)(existing?.barcode ?? "");
-	const [rackLocation, setRackLocation] = (0, import_react.useState)(existing?.rackLocation ?? "");
-	const [minStock, setMinStock] = (0, import_react.useState)(existing?.minStock ?? 20);
-	const [reorderLevel, setReorderLevel] = (0, import_react.useState)(existing?.reorderLevel ?? 50);
-	const [rxRequired, setRxRequired] = (0, import_react.useState)(existing?.rxRequired ?? false);
-	const [active, setActive] = (0, import_react.useState)(existing?.active ?? true);
-	const handleVoiceFill = (transcript) => {
-		const parsed = parseItemMasterVoiceCommand(transcript);
-		if (parsed.name) setName(parsed.name);
-		if (parsed.pack) setPack(parsed.pack);
-		if (parsed.hsn) setHsn(parsed.hsn);
-		if (parsed.gstPercent !== void 0) setGstPercent(parsed.gstPercent);
-		if (parsed.mrp !== void 0) {
-			setMrp(parsed.mrp);
-			if (parsed.purRate === void 0 && purRate === 0) setPurRate(Math.round(parsed.mrp * .72 * 100) / 100);
-			if (parsed.saleRate === void 0 && saleRate === 0) setSaleRate(Math.round(parsed.mrp * .85 * 100) / 100);
-		}
-		if (parsed.purRate !== void 0) setPurRate(parsed.purRate);
-		if (parsed.saleRate !== void 0) setSaleRate(parsed.saleRate);
-		if (parsed.rackLocation) setRackLocation(parsed.rackLocation);
-		if (parsed.manufacturer) setManufacturer(parsed.manufacturer);
-		setVoiceModalOpen(false);
-		showToast(`Voice filled ${parsed.name || itemLabel} details — review & save`);
-	};
-	const handleSubmit = (e) => {
-		e.preventDefault();
-		if (!name.trim()) return;
-		saveMedicine({
-			name: name.trim(),
-			genericSalt: genericSalt.trim(),
-			code: code.trim(),
-			pack: pack.trim() || (isPharmacy ? "1x10" : "1 Pc"),
-			manufacturer: manufacturer.trim(),
-			category,
-			hsn: hsn.trim(),
-			gstPercent,
-			oldMrp: existing?.oldMrp ?? mrp,
-			mrp,
-			purRate,
-			saleRate,
-			schedule: isPharmacy ? schedule : "None",
-			barcode: barcode.trim(),
-			rackLocation: rackLocation.trim().toUpperCase(),
-			minStock,
-			reorderLevel,
-			rxRequired: isPharmacy ? rxRequired : false,
-			active,
-			formType: isPharmacy ? "pharma" : "general"
-		}, existing?.id);
-		navigate("medicine-master");
-	};
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
-		title: existing ? `Edit ${itemLabel} SKU` : `Add New ${itemLabel}`,
-		subtitle: `${itemLabel} Master · SKU Setup`,
-		backTo: "medicine-master",
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex items-center gap-1.5",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-				type: "button",
-				onClick: () => setVoiceModalOpen(true),
-				className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-semibold",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined text-title-md",
-					"aria-hidden": "true",
-					children: "mic"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Voice Fill" })]
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-				type: "button",
-				onClick: () => {
-					const generated = `890${Math.floor(1e9 + Math.random() * 8999999999)}`;
-					setBarcode(generated);
-					showToast(`Scanned/generated barcode ${generated}`);
-				},
-				className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined text-title-md",
-					"aria-hidden": "true",
-					children: "qr_code_scanner"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Scan" })]
-			})]
-		}),
-		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-			type: "submit",
-			form: "add-medicine-form",
-			className: "w-full min-h-[52px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-title-sm font-bold shadow-sm",
-			children: existing ? `Update ${itemLabel}` : `Save ${itemLabel}`
-		}),
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-			id: "add-medicine-form",
-			onSubmit: handleSubmit,
-			className: "grid grid-cols-1 md:grid-cols-2 gap-4",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-						className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
-						children: isPharmacy ? "Identification & Composition" : "Product Identification"
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-						className: "flex flex-col gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$3,
-							children: isPharmacy ? "Medicine / Brand Name *" : "Product Name *"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							required: true,
-							type: "text",
-							value: name,
-							onChange: (e) => setName(e.target.value),
-							placeholder: isPharmacy ? "e.g. Azithral 500mg" : "e.g. Bosch Brake Pad Set",
-							className: `${INPUT_CLS$3} font-semibold`
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-						className: "flex flex-col gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$3,
-							children: isPharmacy ? "Generic / Salt Name" : "Specs / Part No / Description"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							type: "text",
-							value: genericSalt,
-							onChange: (e) => setGenericSalt(e.target.value),
-							className: INPUT_CLS$3
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "grid grid-cols-2 gap-3.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
-								children: "Item Code"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								value: code,
-								onChange: (e) => setCode(e.target.value),
-								className: `${INPUT_CLS$3} font-mono`
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
-								children: "Pack / Unit"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								value: pack,
-								onChange: (e) => setPack(e.target.value),
-								className: INPUT_CLS$3
-							})]
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
-								children: isPharmacy ? "Manufacturer" : "Brand / Manufacturer"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								value: manufacturer,
-								onChange: (e) => setManufacturer(e.target.value),
-								className: INPUT_CLS$3
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
-								children: "Category"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
-								value: category,
-								onChange: (e) => setCategory(e.target.value),
-								className: INPUT_CLS$3,
-								children: isPharmacy ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Tablet / Cardiac",
-										children: "Tablet / Cardiac"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Antibiotic",
-										children: "Antibiotic"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Syrup",
-										children: "Syrup"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Injection",
-										children: "Injection"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Analgesic / Antipyretic",
-										children: "Analgesic / Antipyretic"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Gastro / PPI",
-										children: "Gastro / PPI"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Surgical Consumable",
-										children: "Surgical Consumable"
-									})
-								] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "General Supply",
-										children: "General Supply"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Auto Spare Part",
-										children: "Auto Spare Part"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Brakes & Engine",
-										children: "Brakes & Engine"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Lubricants & Filters",
-										children: "Lubricants & Filters"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Hardware & Electrical",
-										children: "Hardware & Electrical"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "Packaging & Consumables",
-										children: "Packaging & Consumables"
-									})
-								] })
-							})]
-						})]
-					})
-				]
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex flex-col gap-4",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-					className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
-							children: "GST & Pricing"
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "HSN Code"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: hsn,
-									onChange: (e) => setHsn(e.target.value),
-									className: `${INPUT_CLS$3} font-mono`
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "GST %"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
-									value: gstPercent,
-									onChange: (e) => setGstPercent(Number(e.target.value)),
-									className: `${INPUT_CLS$3} font-semibold`,
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 12,
-											children: "12%"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 5,
-											children: "5%"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 18,
-											children: "18%"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 28,
-											children: "28%"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 0,
-											children: "0% (Exempt)"
-										})
-									]
-								})]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
-								children: "MRP (₹)"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "number",
-								step: "0.01",
-								value: mrp,
-								onChange: (e) => setMrp(Number(e.target.value)),
-								className: `${INPUT_CLS$3} font-semibold tabular-nums`
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "Purchase Rate (₹)"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									step: "0.01",
-									value: purRate,
-									onChange: (e) => setPurRate(Number(e.target.value)),
-									className: `${INPUT_CLS$3} tabular-nums`
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "Sale Rate (₹)"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									step: "0.01",
-									value: saleRate,
-									onChange: (e) => setSaleRate(Number(e.target.value)),
-									className: `${INPUT_CLS$3} font-semibold tabular-nums`
-								})]
-							})]
-						})
-					]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-					className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
-							children: isPharmacy ? "Drug Schedule & Stock Control" : "Stock Control & Barcode"
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: `grid gap-3.5 ${isPharmacy ? "grid-cols-2" : "grid-cols-1"}`,
-							children: [isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "Drug Schedule"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
-									value: schedule,
-									onChange: (e) => setSchedule(e.target.value),
-									className: INPUT_CLS$3,
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: "None",
-											children: "None (Do Not Print)"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: "OTC",
-											children: "OTC / General"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: "H",
-											children: "Schedule H"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: "H1",
-											children: "Schedule H1"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: "X",
-											children: "Schedule X"
-										})
-									]
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "Barcode"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: barcode,
-									onChange: (e) => setBarcode(e.target.value),
-									className: `${INPUT_CLS$3} font-mono`
-								})]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: LABEL_CLS$3,
-								children: [
-									"Rack / Shelf Location",
-									" ",
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "opacity-70 font-normal",
-										children: "(Optional · Syncs with Stock)"
-									})
-								]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								value: rackLocation,
-								onChange: (e) => setRackLocation(e.target.value.toUpperCase()),
-								placeholder: "e.g. R1-A, Shelf 3, Cold-2",
-								className: `${INPUT_CLS$3} font-mono uppercase`
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "Min Stock Level"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									value: minStock,
-									onChange: (e) => setMinStock(Number(e.target.value)),
-									className: `${INPUT_CLS$3} tabular-nums`
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "Reorder Level"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "number",
-									value: reorderLevel,
-									onChange: (e) => setReorderLevel(Number(e.target.value)),
-									className: `${INPUT_CLS$3} tabular-nums`
-								})]
-							})]
-						}),
-						isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex items-center justify-between pt-2.5 border-t border-light-outline-variant dark:border-dark-outline-variant cursor-pointer min-h-[44px]",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-[15px] font-medium",
-								children: "Prescription Required"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "checkbox",
-								checked: rxRequired,
-								onChange: (e) => setRxRequired(e.target.checked),
-								className: "w-5 h-5 rounded text-light-secondary"
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex items-center justify-between cursor-pointer min-h-[44px]",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-[15px] font-medium",
-								children: "Active SKU"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "checkbox",
-								checked: active,
-								onChange: (e) => setActive(e.target.checked),
-								className: "w-5 h-5 rounded text-light-secondary"
-							})]
-						})
-					]
-				})]
-			})]
-		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VoiceCommandModal, {
-			open: voiceModalOpen,
-			title: `Voice Fill ${itemLabel} Form`,
-			subtitle: "Speak item name, pack, HSN, GST %, MRP, and rack location while watching fields update.",
-			placeholder: isPharmacy ? "e.g. \"Telma 40 pack 1x15 HSN 30049099 GST 12 MRP 224 rack R2-B\"" : "e.g. \"Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1\"",
-			submitLabel: "Auto-Fill Form",
-			defaultLang: language === "hi" ? "hi-IN" : "en-IN",
-			examplePhrases: isPharmacy ? ["Telma 40 company Glenmark pack 1x15 HSN 30049099 GST 12 MRP 224 rack R2-B", "Dolo 650 pack 1x15 GST 12 MRP 34 rack R1-A"] : ["Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1", "LED Flood Light 50W company Philips pack 1 Pc GST 18 MRP 1250 rack A3"],
-			guidedSteps: [
-				{
-					id: "name",
-					label: `${itemLabel} Name`,
-					hint: `Speak ${itemLabel.toLowerCase()} name`,
-					currentValue: name || "Empty",
-					onValue: (spoken) => setName(spoken.trim())
-				},
-				{
-					id: "pack",
-					label: "Pack / Unit",
-					hint: isPharmacy ? "e.g. \"1x10\" or \"100 ml\"" : "e.g. \"1 Pc\" or \"1 Box\"",
-					currentValue: pack,
-					onValue: (spoken) => setPack(spoken.trim())
-				},
-				{
-					id: "hsn",
-					label: "HSN / SAC Code",
-					hint: "Speak HSN digits",
-					currentValue: hsn || "Empty",
-					onValue: (spoken) => {
-						const digits = spoken.replace(/\D/g, "");
-						if (digits) setHsn(digits);
-					}
-				},
-				{
-					id: "mrp",
-					label: "MRP (₹)",
-					hint: "Speak MRP number",
-					currentValue: mrp ? `₹${mrp}` : "0",
-					onValue: (spoken) => {
-						const num = parseFloat(spoken.replace(/[^0-9.]/g, ""));
-						if (Number.isFinite(num) && num >= 0) setMrp(num);
-					}
-				},
-				{
-					id: "saleRate",
-					label: "Selling Rate (₹)",
-					hint: "Speak selling rate",
-					currentValue: saleRate ? `₹${saleRate}` : "0",
-					onValue: (spoken) => {
-						const num = parseFloat(spoken.replace(/[^0-9.]/g, ""));
-						if (Number.isFinite(num) && num >= 0) setSaleRate(num);
-					}
-				},
-				{
-					id: "rack",
-					label: "Rack / Shelf Location",
-					hint: "e.g. \"R1-A\" or \"Shelf 3\"",
-					currentValue: rackLocation || "Optional",
-					onValue: (spoken) => setRackLocation(spoken.trim().toUpperCase())
-				}
-			],
-			onClose: () => setVoiceModalOpen(false),
-			onApply: handleVoiceFill
-		})]
-	});
-};
-// src/views/ColumnManagerView.tsx
-var ColumnManagerView = () => {
-	const { activeFirm, isPharmacy, workspace, saveColumnProfile, addCustomColumn, removeCustomColumn, navigate } = useApp();
-	const targets = isPharmacy ? [
-		{
-			id: "pharma",
-			label: "Form 1: Pharmacy Invoice"
-		},
-		{
-			id: "surgical",
-			label: "Form 2: Surgical / Supply"
-		},
-		{
-			id: "general",
-			label: "Form 3: General Invoice"
-		},
-		{
-			id: "purchase",
-			label: "Purchase Entry"
-		},
-		{
-			id: "stock",
-			label: "Stock Register"
-		}
-	] : [
-		{
-			id: "general",
-			label: "Sales Invoice"
-		},
-		{
-			id: "purchase",
-			label: "Purchase Entry"
-		},
-		{
-			id: "stock",
-			label: "Stock Register"
-		},
-		{
-			id: "pharma",
-			label: "Alternate Invoice Layout"
-		},
-		{
-			id: "surgical",
-			label: "Supply / Quote Layout"
-		}
-	];
-	const defaultTarget = isPharmacy ? "pharma" : "general";
-	const [target, setTarget] = (0, import_react.useState)(defaultTarget);
-	const [localCols, setLocalCols] = (0, import_react.useState)(() => structuredClone(workspace.columnProfiles[defaultTarget] || []));
-	const [customModalOpen, setCustomModalOpen] = (0, import_react.useState)(false);
-	const [customLabel, setCustomLabel] = (0, import_react.useState)("");
-	const [inlineCustomName, setInlineCustomName] = (0, import_react.useState)("");
-	(0, import_react.useEffect)(() => {
-		const nextDefault = isPharmacy ? "pharma" : "general";
-		setTarget(nextDefault);
-		setLocalCols(structuredClone(workspace.columnProfiles[nextDefault] || []));
-	}, [activeFirm.id, isPharmacy]);
-	const handleSelectTarget = (nextTarget) => {
-		setTarget(nextTarget);
-		setLocalCols(structuredClone(workspace.columnProfiles[nextTarget] || []));
-	};
-	const toggleCol = (id) => {
-		setLocalCols((prev) => {
-			const next = prev.map((c) => c.id === id && !c.mandatory ? {
-				...c,
-				visible: !c.visible
-			} : c);
-			saveColumnProfile(target, next);
-			return next;
-		});
-	};
-	const handleDeleteCustomCol = (id) => {
-		removeCustomColumn(target, id);
-		setLocalCols((prev) => prev.filter((c) => c.id !== id || !c.isCustom));
-	};
-	const handleCreateCustomColumn = (rawName) => {
-		const trimmed = rawName.trim();
-		if (!trimmed) return;
-		const created = addCustomColumn(target, trimmed);
-		setLocalCols((prev) => [...prev, created]);
-	};
-	const moveCol = (index, dir) => {
-		const nextIdx = index + dir;
-		if (nextIdx < 0 || nextIdx >= localCols.length) return;
-		const copy = [...localCols];
-		const [removed] = copy.splice(index, 1);
-		copy.splice(nextIdx, 0, removed);
-		setLocalCols(copy);
-		saveColumnProfile(target, copy);
-	};
-	const handleSave = () => {
-		saveColumnProfile(target, localCols);
-		navigate(target === "purchase" ? "purchase-entry" : target === "stock" ? "batch-stock" : "sales-invoice");
-	};
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
-		title: "Column Manager",
-		subtitle: `${activeFirm.name} · ${isPharmacy ? "Pharmacy Profile" : `${activeFirm.businessType} Profile`}`,
-		backTo: "sales-invoice",
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-			type: "button",
-			onClick: () => setCustomModalOpen(true),
-			className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-				className: "material-symbols-outlined text-title-md",
-				"aria-hidden": "true",
-				children: "add"
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Custom" })]
-		}),
-		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-			type: "button",
-			onClick: handleSave,
-			className: "w-full py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg",
-			children: "Done & Return to Form"
-		}),
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "flex gap-1.5 overflow-x-auto pb-1",
-				children: targets.map((tItem) => {
-					const active = target === tItem.id;
-					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => handleSelectTarget(tItem.id),
-						className: `px-3 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${active ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
-						children: tItem.label
-					}, tItem.id);
-				})
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center justify-between gap-2",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", {
-						className: "font-headline text-title-md text-light-primary dark:text-dark-primary flex items-center gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-title-md",
-							"aria-hidden": "true",
-							children: "add_box"
-						}), "Create Custom Column Manually"]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-[11px] text-light-on-surface-variant",
-						children: "Appears immediately on Invoice"
-					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-					onSubmit: (e) => {
-						e.preventDefault();
-						if (!inlineCustomName.trim()) return;
-						handleCreateCustomColumn(inlineCustomName);
-						setInlineCustomName("");
-					},
-					className: "flex flex-col sm:flex-row gap-2",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-						type: "text",
-						value: inlineCustomName,
-						onChange: (e) => setInlineCustomName(e.target.value),
-						placeholder: isPharmacy ? "Enter custom column name (e.g. Rack No, Cold Chain, Doctor Ref)" : "Enter custom column name (e.g. Part No, Vehicle Model, Warranty, Color)",
-						className: "flex-1 min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "submit",
-						className: "min-h-[50px] px-5 py-2.5 rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-[20px]",
-							"aria-hidden": "true",
-							children: "add_circle"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add & Enable Column" })]
-					})]
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "p-3 rounded-md bg-light-secondary-container/60 dark:bg-dark-secondary-container/40 text-light-on-secondary-container dark:text-dark-on-secondary-container flex items-start gap-2.5",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined text-title-lg shrink-0",
-					"aria-hidden": "true",
-					children: "print_lock"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-					className: "font-body text-body-sm",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: "Live Sync & Smart Print Rule:" }), " Ticking any standard or custom column activates it immediately in your Invoice sheet and PDF output. Disabled columns stay cleanly hidden."]
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden",
-				children: localCols.map((col, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: `p-3.5 flex items-center justify-between gap-2 ${!col.visible ? "bg-light-surface-container-low/50 dark:bg-dark-surface-container/60" : ""}`,
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center gap-2.5 min-w-0",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-col gap-0.5 shrink-0",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								disabled: idx === 0,
-								onClick: () => moveCol(idx, -1),
-								"aria-label": "Move up",
-								className: "text-light-on-surface-variant disabled:opacity-25 hover:text-light-primary",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-body-md",
-									"aria-hidden": "true",
-									children: "keyboard_arrow_up"
-								})
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								disabled: idx === localCols.length - 1,
-								onClick: () => moveCol(idx, 1),
-								"aria-label": "Move down",
-								className: "text-light-on-surface-variant disabled:opacity-25 hover:text-light-primary",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-body-md",
-									"aria-hidden": "true",
-									children: "keyboard_arrow_down"
-								})
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "min-w-0",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: `font-body text-title-md truncate ${col.visible ? "text-light-on-surface dark:text-dark-on-surface" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
-									children: col.label
-								}), col.isCustom && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "px-1.5 py-0.5 rounded bg-light-secondary-container text-light-on-secondary-container text-[10px] font-semibold",
-									children: "Custom"
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: `text-label-sm ${col.mandatory ? "text-light-primary dark:text-dark-primary font-semibold" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
-								children: col.subtitle
-							})]
-						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center gap-2.5 shrink-0",
-						children: [col.isCustom && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							onClick: () => handleDeleteCustomCol(col.id),
-							"aria-label": `Delete custom column ${col.label}`,
-							className: "text-light-error hover:opacity-80 p-1",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "material-symbols-outlined text-title-md",
-								"aria-hidden": "true",
-								children: "delete"
-							})
-						}), col.mandatory ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "material-symbols-outlined text-light-primary dark:text-dark-primary shrink-0",
-							"aria-hidden": "true",
-							children: "lock"
-						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							type: "checkbox",
-							checked: col.visible,
-							onChange: () => toggleCol(col.id),
-							"aria-label": `Enable column ${col.label}`,
-							className: "w-5 h-5 rounded text-light-secondary focus:ring-light-secondary shrink-0 cursor-pointer"
-						})]
-					})]
-				}, col.id))
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
-				open: customModalOpen,
-				title: "Add Custom Column",
-				onClose: () => setCustomModalOpen(false),
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-					onSubmit: (e) => {
-						e.preventDefault();
-						if (!customLabel.trim()) return;
-						handleCreateCustomColumn(customLabel);
-						setCustomLabel("");
-						setCustomModalOpen(false);
-					},
-					className: "flex flex-col gap-4",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-						className: "flex flex-col gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
-							children: "Column Title *"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							required: true,
-							type: "text",
-							value: customLabel,
-							onChange: (e) => setCustomLabel(e.target.value),
-							placeholder: "e.g. Part No, Rack No, Vehicle Model, Warranty",
-							className: "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
-						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-						type: "submit",
-						className: "min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
-						children: ["Add & Enable Column in ", targets.find((tItem) => tItem.id === target)?.label]
-					})]
-				})
-			})
-		]
-	});
-};
 // node_modules/@capacitor/synapse/dist/synapse.mjs
 function s$1(t) {
 	t.CapacitorUtils.Synapse = new Proxy({}, { get(e, n) {
@@ -39080,13 +34699,123 @@ var Encoding;
 	*/
 	Encoding["UTF16"] = "utf16";
 })(Encoding || (Encoding = {}));
+// \0vite/preload-helper.js
+var scriptRel, assetsURL, seen, failedCssLinks, isCssPreloadUrl, preloadOnce, __vitePreload;
+var init_preload_helper = __esmMin((() => {
+	scriptRel = "modulepreload";
+	assetsURL = function(dep) {
+		return "/" + dep;
+	};
+	seen = {};
+	failedCssLinks = {};
+	isCssPreloadUrl = function isCssPreloadUrl(url) {
+		return url.pathname.endsWith(".css");
+	};
+	preloadOnce = function preloadOnce(seen, href, preload) {
+		if (href in seen) return seen[href];
+		const promise = preload();
+		if (!promise) {
+			seen[href] = void 0;
+			return;
+		}
+		const preloadPromise = promise.then(() => {
+			seen[href] = void 0;
+		}, (err) => {
+			delete seen[href];
+			throw err;
+		});
+		seen[href] = preloadPromise;
+		return preloadPromise;
+	};
+	__vitePreload = function preload(baseModule, deps, importerUrl) {
+		let promise = Promise.resolve();
+		if (deps && deps.length > 0) {
+			let preloadedHrefs;
+			const cspNonceMeta = document.querySelector("meta[property=csp-nonce]");
+			const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
+			function allSettled(promises) {
+				return Promise.all(promises.map((p) => Promise.resolve(p).then((value) => ({
+					status: "fulfilled",
+					value
+				}), (reason) => ({
+					status: "rejected",
+					reason
+				}))));
+			}
+			function importMetaResolve(specifier) {
+				if (import.meta.resolve) return new URL(import.meta.resolve(specifier));
+				return new URL(
+					specifier,
+					/** #__KEEP__ */
+					import.meta.url
+				);
+			}
+			promise = allSettled(deps.map((depString) => {
+				depString = assetsURL(depString, importerUrl);
+				const dep = importMetaResolve(depString);
+				const isCss = isCssPreloadUrl(dep);
+				return preloadOnce(seen, dep.href, () => {
+					if (preloadedHrefs === void 0) {
+						preloadedHrefs = {
+							all: /* @__PURE__ */ new Set(),
+							styles: /* @__PURE__ */ new Set()
+						};
+						const links = document.getElementsByTagName("link");
+						for (let i = links.length - 1; i >= 0; i--) {
+							const link = links[i];
+							preloadedHrefs.all.add(link.href);
+							if (link.rel === "stylesheet") preloadedHrefs.styles.add(link.href);
+						}
+					}
+					const preloadedHrefSet = isCss ? preloadedHrefs.styles : preloadedHrefs.all;
+					const failedCssLink = isCss ? failedCssLinks[dep.href] : void 0;
+					if (!failedCssLink && preloadedHrefSet.has(dep.href)) return;
+					const link = document.createElement("link");
+					link.rel = isCss ? "stylesheet" : scriptRel;
+					if (!isCss) link.as = "script";
+					link.crossOrigin = "";
+					link.href = dep.href;
+					if (cspNonce) link.setAttribute("nonce", cspNonce);
+					if (failedCssLink) delete failedCssLinks[dep.href];
+					if (failedCssLink?.isConnected) failedCssLink.replaceWith(link);
+					else document.head.appendChild(link);
+					if (isCss) return new Promise((res, rej) => {
+						const handleSettle = (e) => {
+							link.removeEventListener("load", handleSettle);
+							link.removeEventListener("error", handleSettle);
+							if (e.type === "error") {
+								failedCssLinks[dep.href] = link;
+								rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
+							} else res(e);
+						};
+						link.addEventListener("load", handleSettle);
+						link.addEventListener("error", handleSettle);
+					});
+				});
+			}).filter((p) => p !== void 0));
+		}
+		function handlePreloadError(err) {
+			const e = new Event("vite:preloadError", { cancelable: true });
+			e.payload = err;
+			window.dispatchEvent(e);
+			if (!e.defaultPrevented) throw err;
+		}
+		return promise.then((res) => {
+			for (const item of res || []) {
+				if (item.status !== "rejected") continue;
+				handlePreloadError(item.reason);
+			}
+			return baseModule().catch(handlePreloadError);
+		});
+	};
+}));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
 init_preload_helper();
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-8o8gL9qY.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-DOOsMcjN.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/share/dist/esm/index.js
 init_preload_helper();
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-DqW8wD_2.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-CdhYIme2.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@babel/runtime/helpers/esm/typeof.js
 function _typeof(o) {
 	"@babel/helpers - typeof";
@@ -53342,14 +49071,14 @@ var init_jspdf_es_min = __esmMin((() => {
 		}, t.loadImageFile = t.loadFile;
 	}(E.API), function(e) {
 		function r() {
-			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-BXXykHC8.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-l3V1qVGb.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
 			}));
 		}
 		function i() {
-			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-Ckp5sht8.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-Cb7s0Hpb.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load dompurify: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -54707,7 +50436,7 @@ var init_jspdf_es_min = __esmMin((() => {
 		* ====================================================================
 		*/
 		function e() {
-			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-qfWhKQU3.js"), [])).catch((function(t) {
+			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-DCKqaahP.js"), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -78162,11 +73891,6097 @@ async function shareFileNatively(filename, blob, title, text) {
 	triggerBlobDownload(safeName, blob);
 	return "downloaded";
 }
+// src/views/PurchaseEntryView.tsx
+var GST_RATE_OPTIONS = [
+	0,
+	5,
+	12,
+	18,
+	28
+];
+var DRUG_SCHEDULE_OPTIONS = [
+	{
+		value: "None",
+		label: "None (Do Not Print)"
+	},
+	{
+		value: "OTC",
+		label: "General / OTC"
+	},
+	{
+		value: "H",
+		label: "Schedule H"
+	},
+	{
+		value: "H1",
+		label: "Schedule H1"
+	},
+	{
+		value: "X",
+		label: "Schedule X"
+	}
+];
+var INPUT_CLS$5 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
+var LABEL_CLS$5 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+function computePurchaseLineTotals(item, taxMode) {
+	const gross = Math.max(0, item.qty) * Math.max(0, item.purRate);
+	const gDisc = gross * (Math.min(100, Math.max(0, item.discountPercent || 0)) / 100);
+	const afterGen = gross - gDisc;
+	const splPct = Math.min(100, Math.max(0, item.specialDiscPercent || 0));
+	const sDisc = splPct > 0 ? afterGen * (splPct / 100) : 0;
+	const afterDisc = afterGen - sDisc;
+	const rate = Math.max(0, item.gstPercent || 0);
+	if (taxMode === "incl") {
+		const totalVal = afterDisc;
+		const taxableVal = rate > 0 ? totalVal / (1 + rate / 100) : totalVal;
+		return {
+			gross,
+			gDisc,
+			sDisc,
+			taxableVal,
+			gstAmt: totalVal - taxableVal,
+			totalVal
+		};
+	}
+	const taxableVal = afterDisc;
+	const gstAmt = taxableVal * (rate / 100);
+	return {
+		gross,
+		gDisc,
+		sDisc,
+		taxableVal,
+		gstAmt,
+		totalVal: taxableVal + gstAmt
+	};
+}
+var PurchaseEntryView = () => {
+	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedSupplierId, editingPurchaseId, setEditingPurchaseId, scannedDraft, setScannedDraft, savePurchaseEntry, toggleQuickColumn, addCustomColumn, removeCustomColumn, language, showToast } = useApp();
+	const getNextUniqueSupplierInvNo = (initials, entries) => {
+		const used = new Set(entries.map((p) => p.supplierInvNo.trim().toLowerCase()));
+		let num = entries.length + 1;
+		let candidate = `SUP/${initials}/${String(num).padStart(3, "0")}`;
+		while (used.has(candidate.toLowerCase())) {
+			num += 1;
+			candidate = `SUP/${initials}/${String(num).padStart(3, "0")}`;
+		}
+		return candidate;
+	};
+	const formMode = isPharmacy ? "pharma" : "general";
+	const [taxMode, setTaxMode] = (0, import_react.useState)("excl");
+	const [supplierId, setSupplierId] = (0, import_react.useState)(selectedSupplierId || workspace.suppliers[0]?.id || "");
+	const [purchaseNo, setPurchaseNo] = (0, import_react.useState)(`PUR-${2092 + workspace.purchaseEntries.length}`);
+	const [supplierInvNo, setSupplierInvNo] = (0, import_react.useState)(() => getNextUniqueSupplierInvNo(activeFirm.initials, workspace.purchaseEntries));
+	const [purchaseDate, setPurchaseDate] = (0, import_react.useState)("05/12/2026");
+	const [previewOpen, setPreviewOpen] = (0, import_react.useState)(false);
+	const [entryFy, setEntryFy] = (0, import_react.useState)(activeFy === "ALL" ? getFinancialYearFromDate("05/12/2026") : activeFy);
+	const [showPurColBar, setShowPurColBar] = (0, import_react.useState)(false);
+	const [supPickerOpen, setSupPickerOpen] = (0, import_react.useState)(false);
+	const [barcodeModalOpen, setBarcodeModalOpen] = (0, import_react.useState)(false);
+	const [barcodeInput, setBarcodeInput] = (0, import_react.useState)("");
+	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
+	const [customFyModalOpen, setCustomFyModalOpen] = (0, import_react.useState)(false);
+	const [customFyInput, setCustomFyInput] = (0, import_react.useState)("");
+	const [orderNo, setOrderNo] = (0, import_react.useState)("");
+	const [orderDate, setOrderDate] = (0, import_react.useState)("");
+	const [remarks, setRemarks] = (0, import_react.useState)("");
+	const [items, setItems] = (0, import_react.useState)(() => {
+		const seed = workspace.purchaseEntries[0];
+		return seed ? structuredClone(seed.items).map((x) => ({
+			...x,
+			specialDiscPercent: 0
+		})) : [];
+	});
+	const [itemModalOpen, setItemModalOpen] = (0, import_react.useState)(false);
+	const [editingItemId, setEditingItemId] = (0, import_react.useState)(null);
+	const [draftItem, setDraftItem] = (0, import_react.useState)(null);
+	const [voiceHighlightFields, setVoiceHighlightFields] = (0, import_react.useState)([]);
+	const [customColModalOpen, setCustomColModalOpen] = (0, import_react.useState)(false);
+	const [newCustomColLabel, setNewCustomColLabel] = (0, import_react.useState)("");
+	const fieldCls = (key, extra = "") => `${INPUT_CLS$5} ${extra} ${voiceHighlightFields.includes(key) ? "!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all" : ""}`;
+	const existingRackSuggestions = (0, import_react.useMemo)(() => {
+		const set = /* @__PURE__ */ new Set();
+		workspace.medicines.forEach((m) => {
+			if (m.rackLocation?.trim()) set.add(m.rackLocation.trim());
+		});
+		workspace.batches.forEach((b) => {
+			if (b.rackLocation?.trim()) set.add(b.rackLocation.trim());
+		});
+		return Array.from(set).sort();
+	}, [workspace.medicines, workspace.batches]);
+	(0, import_react.useEffect)(() => {
+		if (editingPurchaseId) return;
+		setSupplierId(workspace.suppliers[0]?.id || "");
+		setPurchaseNo(`PUR-${2092 + workspace.purchaseEntries.length}`);
+		setSupplierInvNo(getNextUniqueSupplierInvNo(activeFirm.initials, workspace.purchaseEntries));
+		setOrderNo("");
+		setOrderDate("");
+		setRemarks("");
+		const seed = workspace.purchaseEntries[0];
+		setItems(seed ? structuredClone(seed.items).map((x) => ({
+			...x,
+			specialDiscPercent: 0
+		})) : []);
+		setItemModalOpen(false);
+		setEditingItemId(null);
+		setDraftItem(null);
+	}, [activeFirm.id]);
+	(0, import_react.useEffect)(() => {
+		if (!editingPurchaseId) return;
+		const existing = workspace.purchaseEntries.find((p) => p.id === editingPurchaseId);
+		if (!existing) return;
+		setPurchaseNo(existing.purchaseNo);
+		setSupplierInvNo(existing.supplierInvNo);
+		setPurchaseDate(existing.date);
+		setEntryFy(existing.fy || getFinancialYearFromDate(existing.date));
+		setTaxMode(existing.taxMode || "excl");
+		setSupplierId(existing.supplierId);
+		setOrderNo(existing.orderNo || "");
+		setOrderDate(existing.orderDate || "");
+		setRemarks(existing.remarks || "");
+		setItems(structuredClone(existing.items));
+		setItemModalOpen(false);
+		setEditingItemId(null);
+		setDraftItem(null);
+	}, [editingPurchaseId, activeFirm.id]);
+	(0, import_react.useEffect)(() => {
+		if (scannedDraft) {
+			setSupplierInvNo(scannedDraft.supplierInvoiceNo || supplierInvNo);
+			setPurchaseDate(scannedDraft.invoiceDate || purchaseDate);
+			const matchedSup = workspace.suppliers.find((s) => s.name.toLowerCase().includes(scannedDraft.supplierName.toLowerCase().split(" ")[0] || ""));
+			if (matchedSup) setSupplierId(matchedSup.id);
+			setItems(scannedDraft.lineItems.map((li, i) => {
+				const matchedMed = workspace.medicines.find((m) => m.name.toLowerCase().includes(li.medicineName.toLowerCase().split(" ")[0] || ""));
+				return {
+					id: `scan-${Date.now()}-${i}`,
+					medicineId: matchedMed?.id || `med-scan-${i}`,
+					medicineName: li.medicineName,
+					mfg: li.manufacturer || matchedMed?.manufacturer || (isPharmacy ? "Pharma" : "Supplier"),
+					pack: li.pack || matchedMed?.pack || (isPharmacy ? "1x10" : "1 Pc"),
+					batchNo: li.batchNo || "",
+					expiry: li.expiry || "",
+					hsn: li.hsnCode || matchedMed?.hsn || (isPharmacy ? "30049099" : ""),
+					mrp: li.mrp || matchedMed?.mrp || 0,
+					purRate: li.purchaseRate || 0,
+					discountPercent: li.discountPercent || 0,
+					specialDiscPercent: 0,
+					qty: li.qty || 1,
+					freeQty: li.freeQty || 0,
+					gstPercent: li.gstPercent ?? matchedMed?.gstPercent ?? (isPharmacy ? 12 : 18),
+					schedule: isPharmacy ? matchedMed?.schedule || "None" : "None",
+					rackLocation: li.rackLocation || matchedMed?.rackLocation || ""
+				};
+			}));
+			setScannedDraft(null);
+			showToast("Verified AI scan loaded into Purchase Entry");
+		}
+	}, [scannedDraft]);
+	const supplier = (0, import_react.useMemo)(() => workspace.suppliers.find((s) => s.id === supplierId) || workspace.suppliers[0], [workspace.suppliers, supplierId]);
+	const purCols = workspace.columnProfiles.purchase || [];
+	const customPurchaseCols = (0, import_react.useMemo)(() => purCols.filter((c) => c.visible && c.isCustom), [purCols]);
+	const isColVisible = (colId) => {
+		const col = purCols.find((c) => c.id === colId);
+		if (col) return col.visible;
+		if (colId === "batchExpiry" || colId === "drugSchedule") return isPharmacy;
+		return true;
+	};
+	const summary = (0, import_react.useMemo)(() => {
+		let totalUnits = 0;
+		let genDiscountAmt = 0;
+		let splDiscountAmt = 0;
+		let taxableValue = 0;
+		let totalGst = 0;
+		let netTotal = 0;
+		for (const it of items) {
+			totalUnits += it.qty + it.freeQty;
+			const line = computePurchaseLineTotals(it, taxMode);
+			genDiscountAmt += line.gDisc;
+			splDiscountAmt += line.sDisc;
+			taxableValue += line.taxableVal;
+			totalGst += line.gstAmt;
+			netTotal += line.totalVal;
+		}
+		return {
+			totalUnits,
+			genDiscountAmt,
+			splDiscountAmt,
+			taxableValue,
+			totalGst,
+			netTotal
+		};
+	}, [items, taxMode]);
+	const draftTotals = (0, import_react.useMemo)(() => draftItem ? computePurchaseLineTotals(draftItem, taxMode) : {
+		gross: 0,
+		gDisc: 0,
+		sDisc: 0,
+		taxableVal: 0,
+		gstAmt: 0,
+		totalVal: 0
+	}, [draftItem, taxMode]);
+	const openAddItemModal = (medId) => {
+		const med = medId ? workspace.medicines.find((m) => m.id === medId) : void 0;
+		const newId = `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+		const nextDraft = med ? {
+			id: newId,
+			medicineId: med.id,
+			medicineName: med.name,
+			mfg: med.manufacturer,
+			pack: med.pack,
+			batchNo: "",
+			expiry: "",
+			hsn: med.hsn,
+			oldMrp: med.oldMrp || 0,
+			mrp: med.mrp,
+			purRate: med.purRate,
+			discountPercent: 0,
+			specialDiscPercent: 0,
+			qty: 50,
+			freeQty: 0,
+			gstPercent: med.gstPercent,
+			schedule: isPharmacy ? med.schedule || "None" : "None",
+			rackLocation: med.rackLocation || "",
+			customValues: {}
+		} : {
+			id: newId,
+			medicineId: `med-manual-${Date.now()}`,
+			medicineName: "",
+			mfg: "",
+			pack: isPharmacy ? "1x10" : "1 Pc",
+			batchNo: "",
+			expiry: "",
+			hsn: isPharmacy ? "30049099" : "",
+			oldMrp: 0,
+			mrp: 0,
+			purRate: 0,
+			discountPercent: 0,
+			specialDiscPercent: 0,
+			qty: 1,
+			freeQty: 0,
+			gstPercent: isPharmacy ? 5 : 18,
+			schedule: "None",
+			rackLocation: "",
+			customValues: {}
+		};
+		setEditingItemId(null);
+		setDraftItem(nextDraft);
+		setItemModalOpen(true);
+	};
+	const openEditItemModal = (item) => {
+		setEditingItemId(item.id);
+		setDraftItem({
+			...structuredClone(item),
+			specialDiscPercent: item.specialDiscPercent ?? 0,
+			customValues: { ...item.customValues || {} }
+		});
+		setItemModalOpen(true);
+	};
+	const closeItemModal = () => {
+		setItemModalOpen(false);
+		setEditingItemId(null);
+		setDraftItem(null);
+	};
+	const updateDraft = (patch) => {
+		setDraftItem((prev) => prev ? {
+			...prev,
+			...patch
+		} : prev);
+	};
+	const handleDraftMedicineNameChange = (rawName) => {
+		const matched = workspace.medicines.find((m) => m.name.toLowerCase() === rawName.trim().toLowerCase());
+		setDraftItem((prev) => {
+			if (!prev) return prev;
+			if (matched) return {
+				...prev,
+				medicineId: matched.id,
+				medicineName: matched.name,
+				mfg: matched.manufacturer,
+				pack: matched.pack,
+				hsn: matched.hsn,
+				oldMrp: matched.oldMrp || prev.oldMrp || 0,
+				mrp: matched.mrp,
+				purRate: matched.purRate,
+				gstPercent: matched.gstPercent,
+				schedule: isPharmacy ? matched.schedule : prev.schedule,
+				rackLocation: prev.rackLocation || matched.rackLocation || ""
+			};
+			return {
+				...prev,
+				medicineName: rawName
+			};
+		});
+	};
+	const handleInModalVoiceApply = (updates) => {
+		if (updates.length === 0) return;
+		const touchedFields = updates.map((u) => u.field);
+		setDraftItem((prev) => {
+			if (!prev) return prev;
+			let next = { ...prev };
+			for (const u of updates) switch (u.field) {
+				case "name": {
+					const matched = workspace.medicines.find((m) => m.name.toLowerCase() === u.value.trim().toLowerCase());
+					if (matched) next = {
+						...next,
+						medicineId: matched.id,
+						medicineName: matched.name,
+						mfg: next.mfg || matched.manufacturer,
+						pack: next.pack || matched.pack,
+						hsn: next.hsn || matched.hsn,
+						oldMrp: next.oldMrp || matched.oldMrp || 0,
+						mrp: next.mrp || matched.mrp,
+						purRate: next.purRate || matched.purRate,
+						gstPercent: matched.gstPercent,
+						rackLocation: next.rackLocation || matched.rackLocation || ""
+					};
+					else next.medicineName = u.value;
+					break;
+				}
+				case "manufacturer":
+					next.mfg = u.value;
+					break;
+				case "batch":
+					next.batchNo = u.value.toUpperCase();
+					break;
+				case "expiry":
+					next.expiry = u.value;
+					break;
+				case "pack":
+					next.pack = u.value;
+					break;
+				case "hsn":
+					next.hsn = u.value;
+					break;
+				case "mrp":
+					next.mrp = Math.max(0, Number(u.value) || 0);
+					break;
+				case "oldMrp":
+					next.oldMrp = Math.max(0, Number(u.value) || 0);
+					break;
+				case "rate":
+					next.purRate = Math.max(0, Number(u.value) || 0);
+					break;
+				case "qty":
+					next.qty = Math.max(0, Number(u.value) || 0);
+					break;
+				case "freeQty":
+					next.freeQty = Math.max(0, Number(u.value) || 0);
+					break;
+				case "discountPercent":
+					next.discountPercent = Math.min(100, Math.max(0, Number(u.value) || 0));
+					break;
+				case "specialDiscountPercent":
+					next.specialDiscPercent = Math.min(100, Math.max(0, Number(u.value) || 0));
+					break;
+				case "gstPercent":
+					next.gstPercent = Math.max(0, Number(u.value) || 0);
+					break;
+				case "rackLocation":
+					next.rackLocation = u.value.toUpperCase();
+					break;
+				case "schedule": {
+					const mapped = u.value === "Sch H1" ? "H1" : u.value === "Sch H" ? "H" : u.value === "Sch X" ? "X" : u.value === "OTC" ? "OTC" : "None";
+					next.schedule = mapped;
+					break;
+				}
+			}
+			return next;
+		});
+		setVoiceHighlightFields(touchedFields);
+		window.setTimeout(() => {
+			setVoiceHighlightFields((curr) => curr.filter((k) => !touchedFields.includes(k)));
+		}, 2200);
+	};
+	const handleSaveDraftItem = () => {
+		if (!draftItem) return;
+		if (!draftItem.medicineName.trim()) {
+			showToast(`Please enter ${itemLabel.toLowerCase()} name`);
+			return;
+		}
+		const cleaned = {
+			...draftItem,
+			medicineName: draftItem.medicineName.trim(),
+			mfg: draftItem.mfg.trim(),
+			pack: draftItem.pack.trim() || (isPharmacy ? "1x10" : "1 Pc"),
+			batchNo: draftItem.batchNo.trim(),
+			expiry: draftItem.expiry.trim(),
+			hsn: draftItem.hsn.trim(),
+			rackLocation: draftItem.rackLocation?.trim() || "",
+			discountPercent: Math.min(100, Math.max(0, draftItem.discountPercent || 0)),
+			specialDiscPercent: Math.min(100, Math.max(0, draftItem.specialDiscPercent || 0))
+		};
+		if (editingItemId) {
+			setItems((prev) => prev.map((x) => x.id === editingItemId ? cleaned : x));
+			showToast(`Updated ${cleaned.medicineName}`);
+		} else {
+			setItems((prev) => [...prev, cleaned]);
+			showToast(`Added ${cleaned.medicineName}`);
+		}
+		closeItemModal();
+	};
+	const handleBarcodeLookup = (e) => {
+		e.preventDefault();
+		const med = workspace.medicines.find((m) => m.barcode === barcodeInput.trim() || m.code.toLowerCase() === barcodeInput.trim().toLowerCase());
+		if (med) {
+			setBarcodeInput("");
+			setBarcodeModalOpen(false);
+			openAddItemModal(med.id);
+			showToast(`Loaded ${med.name} via barcode`);
+		} else showToast("Barcode not found in Medicine Master — try 8901234567890");
+	};
+	const handleVoiceApply = (transcript) => {
+		const parsedItems = parsePurchaseVoiceItems(transcript, workspace.medicines, isPharmacy).map((item) => ({
+			...item,
+			specialDiscPercent: 0
+		}));
+		if (parsedItems.length === 0) {
+			showToast("Could not detect any items from speech — try speaking item name & qty");
+			return;
+		}
+		setItems((prev) => [...prev, ...parsedItems]);
+		setVoiceModalOpen(false);
+		showToast(parsedItems.length === 1 ? `Voice added ${parsedItems[0].qty} × ${parsedItems[0].medicineName}` : `Voice added ${parsedItems.length} items to Purchase Entry`);
+	};
+	const buildPurchasePayload = () => {
+		const cleanedItems = items.map((it, idx) => ({
+			...it,
+			medicineName: it.medicineName.trim() || `${itemLabel} ${idx + 1}`,
+			mfg: it.mfg.trim() || (isPharmacy ? "Pharma Mfg" : "General Mfg"),
+			pack: it.pack.trim() || (isPharmacy ? "1x10" : "1 Pc"),
+			batchNo: it.batchNo.trim(),
+			expiry: it.expiry.trim(),
+			rackLocation: it.rackLocation?.trim() || void 0,
+			discountPercent: Math.min(100, Math.max(0, it.discountPercent || 0)),
+			specialDiscPercent: Math.min(100, Math.max(0, it.specialDiscPercent || 0))
+		}));
+		return {
+			purchaseNo,
+			supplierInvNo,
+			date: purchaseDate,
+			fy: entryFy || getFinancialYearFromDate(purchaseDate),
+			formMode,
+			taxMode,
+			supplierId: supplier?.id || "sup-general",
+			supplierName: supplier?.name || "General Supplier",
+			supplierGstin: supplier?.gstin || "",
+			supplierDl: isPharmacy ? supplier?.drugLicence || "" : "",
+			items: cleanedItems,
+			genDiscountAmt: summary.genDiscountAmt,
+			splDiscountAmt: summary.splDiscountAmt,
+			taxableValue: summary.taxableValue,
+			gstInput: summary.totalGst,
+			netTotal: summary.netTotal,
+			orderNo: orderNo.trim() || void 0,
+			orderDate: orderDate.trim() || void 0,
+			remarks: remarks.trim() || void 0
+		};
+	};
+	const handleOpenPreviewOnly = () => {
+		if (items.length === 0) {
+			showToast("Add at least one purchase item to preview");
+			return;
+		}
+		setPreviewOpen(true);
+	};
+	const handleDownloadPreviewPDF = async () => {
+		try {
+			const draftRecord = {
+				id: editingPurchaseId || "__preview_purchase__",
+				...buildPurchasePayload()
+			};
+			const blob = generatePurchasePDFBlob(activeFirm, draftRecord);
+			const filename = `${(supplierInvNo || purchaseNo).replace(/[^\w-]/g, "_")}_Purchase.pdf`;
+			await downloadPDFBlob(filename, blob);
+			showToast(`Downloaded ${filename}`);
+		} catch {
+			showToast("Unable to generate Purchase PDF");
+		}
+	};
+	const handleSharePreviewPDF = async () => {
+		try {
+			const draftRecord = {
+				id: editingPurchaseId || "__preview_purchase__",
+				...buildPurchasePayload()
+			};
+			const blob = generatePurchasePDFBlob(activeFirm, draftRecord);
+			const filename = `${(supplierInvNo || purchaseNo).replace(/[^\w-]/g, "_")}_Purchase.pdf`;
+			const result = await shareFileNatively(filename, blob, `Purchase Bill ${supplierInvNo || purchaseNo}`, `${activeFirm.name} · Purchase ${supplierInvNo || purchaseNo}`);
+			showToast(result === "shared" ? "Shared Purchase PDF" : `Downloaded ${filename} to share`);
+		} catch {
+			showToast("Unable to share Purchase PDF");
+		}
+	};
+	const handleSavePurchase = () => {
+		if (items.length === 0) {
+			showToast("Add at least one purchase item");
+			return;
+		}
+		if (!savePurchaseEntry(buildPurchasePayload(), editingPurchaseId)) return;
+		setPreviewOpen(false);
+		setEditingPurchaseId(null);
+		navigate("batch-stock");
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
+		title: editingPurchaseId ? "Edit Purchase Entry" : "Purchase Entry",
+		subtitle: "Updates Batch Stock & GST Input on Save",
+		backTo: "dashboard",
+		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center gap-1.5",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: (e) => {
+					triggerActionFeedback(e);
+					handleOpenPreviewOnly();
+				},
+				className: "inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined text-[18px]",
+					"aria-hidden": "true",
+					children: "visibility"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				className: "px-2.5 py-1 rounded-full bg-light-secondary text-light-on-secondary text-label-sm font-mono",
+				children: purchaseNo
+			})]
+		}),
+		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center justify-between gap-2.5",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "min-w-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "block text-[11px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant",
+					children: "Net Purchase Total"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "font-headline text-[18px] sm:text-headline-md font-bold text-light-primary dark:text-dark-primary tabular-nums truncate block",
+					children: formatINR(summary.netTotal)
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2 shrink-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: (e) => {
+						triggerActionFeedback(e);
+						handleOpenPreviewOnly();
+					},
+					className: "min-h-[46px] px-3.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13px] font-bold inline-flex items-center gap-1.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[18px]",
+						"aria-hidden": "true",
+						children: "visibility"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: (e) => {
+						triggerActionFeedback(e);
+						handleSavePurchase();
+					},
+					className: "min-h-[46px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm inline-flex items-center gap-1.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[18px]",
+						"aria-hidden": "true",
+						children: "save"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: editingPurchaseId ? "Update Stock" : "Save & Post" })]
+				})]
+			})]
+		}),
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "grid grid-cols-3 gap-2.5",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => navigate("ai-scanner"),
+						className: "p-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex flex-col items-center gap-1 hover:opacity-90",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-title-lg",
+							"aria-hidden": "true",
+							children: "document_scanner"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-label-sm font-semibold",
+							children: "AI Scan Bill"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => setVoiceModalOpen(true),
+						className: "p-3 rounded-xl border bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container flex flex-col items-center gap-1 transition-colors",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-title-lg",
+							"aria-hidden": "true",
+							children: "mic"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-label-sm font-semibold",
+							children: "Voice Command"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => setBarcodeModalOpen(true),
+						className: "p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-title-lg",
+							"aria-hidden": "true",
+							children: "qr_code_scanner"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-label-sm font-semibold",
+							children: "Barcode"
+						})]
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				"aria-label": "GST Tax Mode",
+				className: "flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-label-md font-semibold text-light-on-surface dark:text-dark-on-surface",
+						children: "GST Tax Calculation Mode"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+						children: taxMode === "incl" ? "Purchase rates already include GST (reverse tax split)" : "GST is added on top of net purchase rate"
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "grid grid-cols-2 gap-1 p-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant shrink-0",
+					children: [{
+						id: "excl",
+						label: "Excluding GST"
+					}, {
+						id: "incl",
+						label: "Including GST"
+					}].map((mode) => {
+						const active = taxMode === mode.id;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setTaxMode(mode.id),
+							className: `py-2 px-3 rounded-md text-label-sm font-body font-semibold text-center transition-colors ${active ? "bg-light-secondary text-light-on-secondary dark:bg-dark-secondary dark:text-dark-on-secondary" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+							children: mode.label
+						}, mode.id);
+					})
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => setSupPickerOpen(true),
+						className: "flex items-center justify-between p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-left hover:border-light-primary transition-colors",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Supplier / Stockist"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate mt-0.5",
+									children: supplier?.name || "Select Supplier"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+									className: "font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
+									children: [
+										"GSTIN: ",
+										supplier?.gstin || "URP",
+										isPharmacy && supplier?.drugLicence ? ` · DL: ${supplier.drugLicence}` : ""
+									]
+								})
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-light-on-surface-variant shrink-0",
+							"aria-hidden": "true",
+							children: "expand_more"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+						className: "flex flex-col gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: LABEL_CLS$5,
+							children: "Supplier Invoice No"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							type: "text",
+							value: supplierInvNo,
+							onChange: (e) => setSupplierInvNo(e.target.value),
+							className: `${INPUT_CLS$5} font-mono`
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-2 gap-3.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$5,
+								children: "Purchase Date"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								value: purchaseDate,
+								onChange: (e) => {
+									setPurchaseDate(e.target.value);
+									setEntryFy(getFinancialYearFromDate(e.target.value));
+								},
+								className: INPUT_CLS$5
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$5,
+								children: "Financial Year"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+								value: entryFy,
+								onChange: (e) => {
+									if (e.target.value === "__ADD_CUSTOM_FY__") {
+										setCustomFyInput("");
+										setCustomFyModalOpen(true);
+										return;
+									}
+									setEntryFy(e.target.value);
+								},
+								className: INPUT_CLS$5,
+								children: [availableFys.map((fy) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+									value: fy,
+									children: fy
+								}, fy)), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+									value: "__ADD_CUSTOM_FY__",
+									children: "+ Add Custom Financial Year..."
+								})]
+							})]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[13px] font-semibold text-light-primary dark:text-dark-primary",
+								children: ["Order Reference & Remarks ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-normal opacity-75",
+									children: "(Optional)"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-2 gap-3.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "flex flex-col gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: LABEL_CLS$5,
+										children: "Order No."
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										value: orderNo,
+										onChange: (e) => setOrderNo(e.target.value),
+										placeholder: "e.g. PO-2026-08",
+										className: `${INPUT_CLS$5} font-mono`
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "flex flex-col gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: LABEL_CLS$5,
+										children: "Order Date"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										value: orderDate,
+										onChange: (e) => setOrderDate(e.target.value),
+										placeholder: "DD/MM/YYYY",
+										className: INPUT_CLS$5
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Remarks"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: remarks,
+									onChange: (e) => setRemarks(e.target.value),
+									placeholder: "Optional purchase / delivery note",
+									className: INPUT_CLS$5
+								})]
+							})
+						]
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("datalist", {
+				id: "purchase-med-suggestions",
+				children: workspace.medicines.map((m) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
+					value: m.name,
+					children: [
+						m.manufacturer,
+						" · ",
+						m.pack,
+						" · GST ",
+						m.gstPercent,
+						"%",
+						m.rackLocation ? ` · Rack ${m.rackLocation}` : ""
+					]
+				}, m.id))
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("datalist", {
+				id: "purchase-rack-suggestions",
+				children: existingRackSuggestions.map((rack) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: rack }, rack))
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "flex flex-col gap-3",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "font-body text-title-sm font-semibold",
+							children: isPharmacy ? `Medicine Items (${items.length})` : `Product Items (${items.length})`
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+							children: [
+								"Tax Mode: ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: taxMode === "incl" ? "Including GST" : "Excluding GST" }),
+								" · Tap any item to edit"
+							]
+						})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-wrap items-center gap-1.5",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => openAddItemModal(),
+									className: "inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold shadow-sm hover:opacity-95",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-title-md",
+										"aria-hidden": "true",
+										children: "add_circle"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add Item" })]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => {
+										triggerHaptic("tap");
+										setNewCustomColLabel("");
+										setCustomColModalOpen(true);
+									},
+									className: "inline-flex items-center gap-1 min-h-[40px] px-3 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-sm font-body font-bold shadow-sm hover:opacity-95",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-title-md",
+										"aria-hidden": "true",
+										children: "view_column"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "+ Custom Column" })]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => setShowPurColBar((s) => !s),
+									className: "inline-flex items-center gap-1 min-h-[40px] px-2.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-sm font-body font-semibold",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-title-md",
+										"aria-hidden": "true",
+										children: "add_box"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Toggle Cols" })]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => navigate("column-manager"),
+									className: "min-h-[40px] px-2.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary text-label-sm font-body font-semibold",
+									children: "Customize"
+								})
+							]
+						})]
+					}),
+					showPurColBar && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-label-sm text-light-on-surface-variant mr-1",
+							children: "Toggle (+/-):"
+						}), purCols.filter((c) => !c.mandatory).map((col) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => toggleQuickColumn("purchase", col.id),
+							className: `px-2.5 py-1 rounded-full text-label-sm ${col.visible ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "bg-white dark:bg-dark-surface-container-high border border-dashed border-light-secondary text-light-secondary"}`,
+							children: [
+								col.visible ? "−" : "+",
+								" ",
+								col.label
+							]
+						}, col.id))]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-col gap-3",
+						children: [items.map((it, idx) => {
+							const { gstAmt, totalVal } = computePurchaseLineTotals(it, taxMode);
+							const metaTags = [];
+							if (it.mfg) metaTags.push(it.mfg);
+							if (isColVisible("batchExpiry") && it.batchNo) metaTags.push(`Batch: ${it.batchNo}`);
+							if (isColVisible("batchExpiry") && it.expiry) metaTags.push(`Exp: ${it.expiry}`);
+							if (isColVisible("pack") && it.pack) metaTags.push(`Pack: ${it.pack}`);
+							if (isColVisible("rackLocation") && it.rackLocation) metaTags.push(`Rack: ${it.rackLocation}`);
+							if (isColVisible("hsn") && it.hsn) metaTags.push(`HSN: ${it.hsn}`);
+							if (isColVisible("drugSchedule") && it.schedule && it.schedule !== "None") metaTags.push(`Sch ${it.schedule}`);
+							if (isColVisible("serialNo") && it.serialNo) metaTags.push(`S/N: ${it.serialNo}`);
+							customPurchaseCols.forEach((cc) => {
+								const val = it.customValues?.[cc.id]?.trim();
+								if (val) metaTags.push(`${cc.label}: ${val}`);
+							});
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("article", {
+								className: "rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low hover:border-light-primary/60 transition-colors",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									role: "button",
+									tabIndex: 0,
+									onClick: () => openEditItemModal(it),
+									onKeyDown: (e) => {
+										if (e.key === "Enter" || e.key === " ") {
+											e.preventDefault();
+											openEditItemModal(it);
+										}
+									},
+									className: "p-4 flex items-start justify-between gap-3 cursor-pointer",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "min-w-0 flex-1 flex flex-col gap-1.5",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex items-center gap-2 min-w-0",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "inline-flex items-center justify-center w-6 h-6 rounded-md bg-light-primary/10 dark:bg-dark-primary/20 text-light-primary dark:text-dark-primary font-mono text-label-sm font-bold shrink-0",
+													children: idx + 1
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+													className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate",
+													children: it.medicineName || `Tap to enter ${itemLabel.toLowerCase()}...`
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums",
+												children: [
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+														"Qty: ",
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+															className: "text-light-on-surface dark:text-dark-on-surface",
+															children: it.qty
+														}),
+														it.freeQty > 0 ? `+${it.freeQty} Free` : ""
+													] }),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+														"Rate:",
+														" ",
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+															className: "text-light-on-surface dark:text-dark-on-surface",
+															children: formatINR(it.purRate)
+														})
+													] }),
+													isColVisible("oldMrp") && (it.oldMrp ?? 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "line-through opacity-75",
+														children: ["Old MRP: ", formatINR(it.oldMrp || 0)]
+													})] }),
+													isColVisible("mrp") && it.mrp > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["MRP: ", formatINR(it.mrp)] })] }),
+													(it.discountPercent ?? 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "text-light-secondary dark:text-dark-secondary font-medium",
+														children: [
+															"Gen ",
+															it.discountPercent,
+															"%"
+														]
+													})] }),
+													(it.specialDiscPercent ?? 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "text-light-secondary dark:text-dark-secondary font-medium",
+														children: [
+															"Spl ",
+															it.specialDiscPercent,
+															"%"
+														]
+													})] }),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "·" }),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+														"GST ",
+														it.gstPercent,
+														"%"
+													] })
+												]
+											}),
+											metaTags.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
+												children: metaTags.join(" · ")
+											})
+										]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex flex-col items-end gap-2 shrink-0 tabular-nums",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "text-right",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block font-headline text-title-md text-light-primary dark:text-dark-primary",
+												children: formatINR(totalVal)
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "block text-[11px] text-light-secondary dark:text-dark-secondary",
+												children: ["GST ", formatINR(gstAmt)]
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-1.5",
+											onClick: (e) => e.stopPropagation(),
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												onClick: () => openEditItemModal(it),
+												className: "inline-flex items-center gap-1 min-h-[34px] px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary text-label-sm font-semibold hover:opacity-90",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "material-symbols-outlined text-body-md",
+													"aria-hidden": "true",
+													children: "edit"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Edit" })]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => setItems((prev) => prev.filter((x) => x.id !== it.id)),
+												className: "inline-flex items-center justify-center w-9 h-9 rounded-lg text-light-error dark:text-dark-error hover:bg-light-error-container/30",
+												"aria-label": "Remove item",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "material-symbols-outlined text-title-md",
+													"aria-hidden": "true",
+													children: "delete"
+												})
+											})]
+										})]
+									})]
+								})
+							}, it.id);
+						}), items.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "p-6 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant",
+							children: [
+								"No purchase items yet. Tap ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("strong", { children: ["+ Add ", itemLabel] }),
+								" below to open the spacious entry sheet."
+							]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => openAddItemModal(),
+						className: "w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary dark:border-dark-secondary bg-light-secondary-container/30 dark:bg-dark-secondary-container/20 text-light-primary dark:text-dark-primary font-body text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/60 transition-colors",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-title-lg text-light-secondary dark:text-dark-secondary",
+							"aria-hidden": "true",
+							children: "add_circle"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["+ Add ", itemLabel] })]
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "text-label-md text-light-primary dark:text-dark-primary font-semibold",
+							children: [
+								"Linked ERP Posting (",
+								taxMode === "incl" ? "Including GST" : "Excluding GST",
+								")"
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "text-label-md text-light-on-surface-variant tabular-nums",
+							children: ["Taxable: ", formatINR(summary.taxableValue)]
+						})]
+					}),
+					(summary.genDiscountAmt > 0 || summary.splDiscountAmt > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap gap-3 text-body-sm text-light-secondary dark:text-dark-secondary tabular-nums",
+						children: [summary.genDiscountAmt > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["General Disc: -", formatINR(summary.genDiscountAmt)] }), summary.splDiscountAmt > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Special Disc: -", formatINR(summary.splDiscountAmt)] })]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap gap-3 text-body-sm font-medium tabular-nums",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-success dark:text-dark-secondary",
+								children: [
+									isPharmacy ? "Batch Stock" : "Stock",
+									" +",
+									summary.totalUnits
+								]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								"aria-hidden": "true",
+								children: "·"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-light-secondary dark:text-dark-secondary",
+								children: ["GST Input +", formatINR(summary.totalGst)]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								"aria-hidden": "true",
+								children: "·"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Supplier Ledger Cr" })
+						]
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: itemModalOpen && Boolean(draftItem),
+				title: editingItemId ? `Edit ${itemLabel}` : `Add ${itemLabel}`,
+				subtitle: `Purchase Entry · ${taxMode === "incl" ? "Including GST" : "Excluding GST"}`,
+				onClose: closeItemModal,
+				fullScreenMobile: true,
+				maxWidthClass: "max-w-xl",
+				stickyFooter: draftItem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between gap-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "min-w-0 tabular-nums",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant",
+								children: "Amount"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block font-headline text-headline-sm font-bold text-light-primary dark:text-dark-primary truncate",
+								children: formatINR(draftTotals.totalVal)
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
+								children: [
+									"Taxable ",
+									formatINR(draftTotals.taxableVal),
+									" · GST ",
+									formatINR(draftTotals.gstAmt),
+									draftTotals.sDisc > 0 ? ` · Spl -${formatINR(draftTotals.sDisc)}` : ""
+								]
+							})
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: handleSaveDraftItem,
+						className: "min-h-[50px] px-7 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-title-sm font-bold shadow-sm hover:opacity-95 shrink-0",
+						children: editingItemId ? "Save" : "Add"
+					})]
+				}),
+				children: draftItem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-4 pb-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(InlineModalVoiceBar, {
+							mode: "purchase",
+							onApplyFields: handleInModalVoiceApply
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: LABEL_CLS$5,
+								children: [itemNameLabel, " *"]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								list: "purchase-med-suggestions",
+								value: draftItem.medicineName,
+								onChange: (e) => handleDraftMedicineNameChange(e.target.value),
+								placeholder: `Type or select ${itemLabel.toLowerCase()}...`,
+								className: fieldCls("name", "font-semibold"),
+								autoFocus: !editingItemId
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$5,
+								children: "Manufacturer / Brand"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								value: draftItem.mfg,
+								onChange: (e) => updateDraft({ mfg: e.target.value }),
+								placeholder: isPharmacy ? "e.g. Micro Labs / Cipla" : "e.g. Bosch / Stanley",
+								className: fieldCls("manufacturer")
+							})]
+						}),
+						isColVisible("batchExpiry") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Batch No (Optional)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: draftItem.batchNo,
+									onChange: (e) => updateDraft({ batchNo: e.target.value }),
+									placeholder: "Optional",
+									className: fieldCls("batch", "font-mono")
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Expiry Date (Optional)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: draftItem.expiry,
+									onChange: (e) => updateDraft({ expiry: e.target.value }),
+									placeholder: "MM/YYYY",
+									className: fieldCls("expiry")
+								})]
+							})]
+						}),
+						(isColVisible("pack") || isColVisible("hsn")) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [isColVisible("pack") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Pack / Unit"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: draftItem.pack,
+									onChange: (e) => updateDraft({ pack: e.target.value }),
+									placeholder: isPharmacy ? "1x10" : "1 Pc",
+									className: fieldCls("pack")
+								})]
+							}), isColVisible("hsn") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "HSN Code"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: draftItem.hsn,
+									onChange: (e) => updateDraft({ hsn: e.target.value }),
+									placeholder: "HSN",
+									className: fieldCls("hsn", "font-mono")
+								})]
+							})]
+						}),
+						(isColVisible("oldMrp") || isColVisible("mrp")) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `grid ${isColVisible("oldMrp") && isColVisible("mrp") ? "grid-cols-2" : "grid-cols-1"} gap-3.5`,
+							children: [isColVisible("oldMrp") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: LABEL_CLS$5,
+									children: ["Old MRP (₹) ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "opacity-70 font-normal",
+										children: "(Opt)"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									step: "0.01",
+									min: 0,
+									value: draftItem.oldMrp || "",
+									onChange: (e) => updateDraft({ oldMrp: Math.max(0, Number(e.target.value) || 0) }),
+									placeholder: "Optional",
+									className: fieldCls("oldMrp", "tabular-nums")
+								})]
+							}), isColVisible("mrp") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "MRP (₹)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									step: "0.01",
+									min: 0,
+									value: draftItem.mrp || "",
+									onChange: (e) => updateDraft({ mrp: Math.max(0, Number(e.target.value) || 0) }),
+									placeholder: "0.00",
+									className: fieldCls("mrp", "font-semibold tabular-nums")
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$5,
+								children: taxMode === "incl" ? "Purchase Rate — Incl. GST (₹) *" : "Purchase Rate (₹) *"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "number",
+								step: "0.01",
+								min: 0,
+								value: draftItem.purRate || "",
+								onChange: (e) => updateDraft({ purRate: Math.max(0, Number(e.target.value) || 0) }),
+								placeholder: "0.00",
+								className: fieldCls("rate", "font-bold tabular-nums")
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Qty *"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									min: 0,
+									value: draftItem.qty || "",
+									onChange: (e) => updateDraft({ qty: Math.max(0, Number(e.target.value) || 0) }),
+									placeholder: "1",
+									className: fieldCls("qty", "font-bold tabular-nums")
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Free Qty"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									min: 0,
+									value: draftItem.freeQty || "",
+									onChange: (e) => updateDraft({ freeQty: Math.max(0, Number(e.target.value) || 0) }),
+									placeholder: "0",
+									className: fieldCls("freeQty", "text-light-secondary dark:text-dark-secondary tabular-nums")
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Gen Disc %"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									step: "0.5",
+									min: 0,
+									max: 100,
+									value: draftItem.discountPercent || "",
+									onChange: (e) => updateDraft({ discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }),
+									placeholder: "0",
+									className: fieldCls("discountPercent", "tabular-nums")
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Special Disc % (Opt)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									step: "0.5",
+									min: 0,
+									max: 100,
+									value: draftItem.specialDiscPercent || "",
+									onChange: (e) => updateDraft({ specialDiscPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }),
+									placeholder: "0",
+									className: fieldCls("specialDiscountPercent", "tabular-nums")
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "GST %"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+									"aria-label": "GST Rate",
+									value: draftItem.gstPercent,
+									onChange: (e) => updateDraft({ gstPercent: Number(e.target.value) }),
+									className: fieldCls("gstPercent", "font-semibold"),
+									children: [GST_RATE_OPTIONS.map((rate) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
+										value: rate,
+										children: [rate, "%"]
+									}, rate)), !GST_RATE_OPTIONS.includes(draftItem.gstPercent) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
+										value: draftItem.gstPercent,
+										children: [draftItem.gstPercent, "%"]
+									})]
+								})]
+							}), isColVisible("rackLocation") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Rack Location (Opt)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									list: "purchase-rack-suggestions",
+									value: draftItem.rackLocation || "",
+									onChange: (e) => updateDraft({ rackLocation: e.target.value.toUpperCase() }),
+									placeholder: "e.g. R1-A",
+									className: fieldCls("rackLocation", "font-mono uppercase")
+								})]
+							})]
+						}),
+						(isColVisible("drugSchedule") || isColVisible("serialNo")) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [isColVisible("drugSchedule") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Drug Schedule (Opt)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
+									"aria-label": "Drug Schedule",
+									value: draftItem.schedule || "None",
+									onChange: (e) => updateDraft({ schedule: e.target.value }),
+									className: fieldCls("schedule"),
+									children: DRUG_SCHEDULE_OPTIONS.map((opt) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: opt.value,
+										children: opt.label
+									}, opt.label))
+								})]
+							}), isColVisible("serialNo") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$5,
+									children: "Serial No"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: draftItem.serialNo || "",
+									onChange: (e) => updateDraft({ serialNo: e.target.value }),
+									placeholder: "S/N",
+									className: `${INPUT_CLS$5} font-mono`
+								})]
+							})]
+						}),
+						customPurchaseCols.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[13px] font-semibold text-light-primary dark:text-dark-primary",
+								children: "Custom Fields"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
+								children: customPurchaseCols.map((cc) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "flex flex-col gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: LABEL_CLS$5,
+										children: cc.label
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										value: draftItem.customValues?.[cc.id] || "",
+										onChange: (e) => updateDraft({ customValues: {
+											...draftItem.customValues || {},
+											[cc.id]: e.target.value
+										} }),
+										placeholder: `Enter ${cc.label}`,
+										className: INPUT_CLS$5
+									})]
+								}, cc.id))
+							})]
+						})
+					]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: supPickerOpen,
+				title: "Select Supplier / Stockist",
+				onClose: () => setSupPickerOpen(false),
+				fullScreenMobile: true,
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex flex-col gap-2.5",
+					children: workspace.suppliers.map((s) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => {
+							setSupplierId(s.id);
+							setSupPickerOpen(false);
+						},
+						className: `p-3.5 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${s.id === supplierId ? "border-2 border-light-primary dark:border-dark-primary bg-light-surface-container-low dark:bg-dark-surface-container" : "border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary/50"}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-title-md font-semibold truncate",
+									children: s.name
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+									className: "text-body-sm text-light-on-surface-variant",
+									children: [
+										s.location,
+										" · ",
+										s.termsDays,
+										"d"
+									]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+									className: "font-mono text-mono-sm text-light-on-surface-variant",
+									children: ["GSTIN: ", s.gstin]
+								})
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "font-headline text-label-lg tabular-nums shrink-0",
+							children: formatINR(s.currentBalance, false)
+						})]
+					}, s.id))
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: barcodeModalOpen,
+				title: "Barcode Quick Lookup",
+				onClose: () => setBarcodeModalOpen(false),
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "submit",
+					form: "purchase-barcode-form",
+					className: "w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-title-sm font-bold",
+					children: "Lookup & Add Item"
+				}),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					id: "purchase-barcode-form",
+					onSubmit: handleBarcodeLookup,
+					className: "flex flex-col gap-3.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "text-body-sm text-light-on-surface-variant",
+						children: [
+							"Enter or scan medicine barcode / item code (e.g. ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "font-mono",
+								children: "8901234567890"
+							}),
+							" or",
+							" ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "font-mono",
+								children: "MED148"
+							}),
+							")."
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+						className: "flex flex-col gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: LABEL_CLS$5,
+							children: "Barcode / Item Code"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							type: "text",
+							value: barcodeInput,
+							onChange: (e) => setBarcodeInput(e.target.value),
+							placeholder: "8901234567890",
+							className: `${INPUT_CLS$5} font-mono`,
+							autoFocus: true
+						})]
+					})]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: customColModalOpen,
+				title: "Create Custom Column Manually",
+				subtitle: "Define any optional column (e.g., Scheme, Box No, Remarks) — fills only when needed",
+				onClose: () => setCustomColModalOpen(false),
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "submit",
+					form: "purchase-create-custom-col-form",
+					className: "w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
+					children: "+ Add Custom Column"
+				}),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					id: "purchase-create-custom-col-form",
+					onSubmit: (e) => {
+						e.preventDefault();
+						if (!newCustomColLabel.trim()) return;
+						addCustomColumn("purchase", newCustomColLabel.trim());
+						triggerHaptic("success");
+						setNewCustomColLabel("");
+						setCustomColModalOpen(false);
+					},
+					className: "flex flex-col gap-4",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$5,
+								children: "Custom Column Name *"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								required: true,
+								type: "text",
+								value: newCustomColLabel,
+								onChange: (e) => setNewCustomColLabel(e.target.value),
+								placeholder: "e.g. Scheme, Box No, Remarks, PTR Net",
+								className: INPUT_CLS$5,
+								autoFocus: true
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "flex flex-wrap gap-1.5",
+							children: [
+								"Scheme",
+								"Box No",
+								"Remarks",
+								"Deal / Offer",
+								"Challan Ref"
+							].map((preset) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => setNewCustomColLabel(preset),
+								className: "px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-[12px] font-semibold text-light-primary dark:text-dark-primary",
+								children: ["+ ", preset]
+							}, preset))
+						}),
+						purCols.filter((c) => c.isCustom).length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[12px] font-bold text-light-on-surface-variant",
+								children: "Existing Custom Purchase Columns"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex flex-wrap gap-2",
+								children: purCols.filter((c) => c.isCustom).map((cc) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-light-secondary-container/60 dark:bg-dark-secondary-container/40 text-[13px] font-semibold",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: cc.label }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => removeCustomColumn("purchase", cc.id),
+										"aria-label": `Remove ${cc.label}`,
+										className: "text-light-error hover:opacity-80",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-[16px]",
+											"aria-hidden": "true",
+											children: "close"
+										})
+									})]
+								}, cc.id))
+							})]
+						})
+					]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: customFyModalOpen,
+				title: "Add Custom Financial Year",
+				subtitle: "Example: 2028-29, 2029-30, or FY 2030-31",
+				onClose: () => setCustomFyModalOpen(false),
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "submit",
+					form: "purchase-custom-fy-form",
+					className: "w-full min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
+					children: "Add & Select Financial Year"
+				}),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("form", {
+					id: "purchase-custom-fy-form",
+					onSubmit: (e) => {
+						e.preventDefault();
+						const created = addCustomFy(customFyInput);
+						if (created) {
+							setEntryFy(created);
+							setCustomFyModalOpen(false);
+							setCustomFyInput("");
+						}
+					},
+					className: "flex flex-col gap-3",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+						className: "flex flex-col gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: LABEL_CLS$5,
+							children: "Financial Year *"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							required: true,
+							type: "text",
+							value: customFyInput,
+							onChange: (e) => setCustomFyInput(e.target.value),
+							placeholder: "e.g. 2028-29",
+							className: INPUT_CLS$5,
+							autoFocus: true
+						})]
+					})
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VoiceCommandModal, {
+				open: voiceModalOpen,
+				title: "Voice Purchase Entry",
+				subtitle: "Speak items with batch, expiry, qty, rate & rack while viewing the form.",
+				placeholder: "e.g. \"Paracetamol 500 batch A12 expiry 08/28 qty 10 rate 45 rack R2\"",
+				submitLabel: "Add to Purchase",
+				defaultLang: language === "hi" ? "hi-IN" : "en-IN",
+				examplePhrases: isPharmacy ? ["Paracetamol 500 batch A12 expiry 08/28 qty 10 rate 45 rack R2", "Azithral 500 batch AZ99 expiry 09/28 qty 50 free 5 rate 89 rack A1, next Pan 40 qty 30 rate 74 rack B2"] : ["Bosch Brake Pad qty 15 rate 480 rack S1-A", "Engine Oil 5W30 qty 20 rate 620 rack A3, next Oil Filter qty 30 rate 140 rack B1"],
+				guidedSteps: [
+					{
+						id: "supplier",
+						label: "Supplier / Stockist",
+						hint: "Speak supplier name",
+						currentValue: supplier?.name,
+						onValue: (spoken) => {
+							const lower = spoken.toLowerCase();
+							const matched = workspace.suppliers.find((s) => s.name.toLowerCase().includes(lower) || lower.includes(s.name.toLowerCase().split(" ")[0] || ""));
+							if (matched) {
+								setSupplierId(matched.id);
+								showToast(`Selected supplier: ${matched.name}`);
+							} else showToast(`No supplier matched "${spoken}"`);
+						}
+					},
+					{
+						id: "invNo",
+						label: "Supplier Invoice No",
+						hint: "Speak bill number",
+						currentValue: supplierInvNo,
+						onValue: (spoken) => {
+							const cleaned = spoken.replace(/\s+/g, "").toUpperCase();
+							if (cleaned) {
+								setSupplierInvNo(cleaned);
+								showToast(`Supplier Inv No: ${cleaned}`);
+							}
+						}
+					},
+					{
+						id: "item",
+						label: `Add ${itemLabel} (Name, Qty, Rate)`,
+						hint: isPharmacy ? "e.g. \"Dolo 650 batch B1 qty 50 rate 22 rack R1\"" : "e.g. \"Brake Pad qty 15 rate 480\"",
+						currentValue: `${items.length} item(s)`,
+						onValue: (spoken) => {
+							const parsedItems = parsePurchaseVoiceItems(spoken, workspace.medicines, isPharmacy).map((item) => ({
+								...item,
+								specialDiscPercent: 0
+							}));
+							if (parsedItems.length > 0) {
+								setItems((prev) => [...prev, ...parsedItems]);
+								showToast(`Added ${parsedItems.map((x) => `${x.qty}× ${x.medicineName}`).join(", ")}`);
+							} else showToast("Speak item name, qty & rate to add");
+						}
+					},
+					{
+						id: "remarks",
+						label: "Remarks (Opt)",
+						hint: "Speak optional note or Skip",
+						currentValue: remarks || "None",
+						onValue: (spoken) => setRemarks(spoken.trim())
+					}
+				],
+				onClose: () => setVoiceModalOpen(false),
+				onApply: handleVoiceApply
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: previewOpen,
+				title: `Purchase Bill Preview · ${supplierInvNo || purchaseNo}`,
+				subtitle: "Read-Only Preview · Stock & Purchase Register are NOT updated until you tap Save",
+				onClose: () => setPreviewOpen(false),
+				fullScreenMobile: true,
+				maxWidthClass: "max-w-3xl",
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "grid grid-cols-2 sm:grid-cols-4 gap-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleSavePurchase();
+							},
+							className: "min-h-[46px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "save"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save & Post" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleDownloadPreviewPDF();
+							},
+							className: "min-h-[46px] px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[13px] font-bold inline-flex items-center justify-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "picture_as_pdf"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "PDF" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								window.print();
+							},
+							className: "min-h-[46px] px-3 rounded-xl bg-light-primary text-light-on-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "print"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Print" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleSharePreviewPDF();
+							},
+							className: "min-h-[46px] px-3 rounded-xl bg-[#16A34A] hover:opacity-95 text-white text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "share"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share" })]
+						})
+					]
+				}),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-[12px] font-semibold flex items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[18px]",
+							"aria-hidden": "true",
+							children: "visibility"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Read-Only Preview · Not Saved Yet (Tap “Save & Post” to update stock)" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+						className: "print-only-sheet bg-white text-slate-900 border-2 border-slate-300 rounded-xl p-4 sm:p-5 flex flex-col gap-4 shadow-sm",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "min-w-0",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+											className: "font-headline text-[16px] font-bold uppercase text-[#1E3A8A] leading-tight",
+											children: activeFirm.name
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-[11.5px] text-slate-600",
+											children: activeFirm.address
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+											className: "font-mono text-[10.5px] text-slate-700 mt-0.5",
+											children: [
+												"GSTIN: ",
+												activeFirm.gstin || "URP",
+												isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ""
+											]
+										})
+									]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-right shrink-0",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "inline-block px-2.5 py-1 rounded bg-[#1E3A8A] text-white text-[10.5px] font-bold uppercase",
+											children: "PURCHASE ENTRY"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "font-mono text-[11px] font-bold mt-1",
+											children: purchaseNo
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-[11px] text-slate-600",
+											children: purchaseDate
+										})
+									]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-2 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
+										children: "Supplier / Stockist"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-bold text-slate-900",
+										children: supplier?.name || "General Supplier"
+									}),
+									supplier?.gstin && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "block font-mono text-[10.5px] text-slate-600",
+										children: ["GSTIN: ", supplier.gstin]
+									})
+								] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-right",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
+											children: "Supplier Bill No"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-mono font-bold text-slate-900",
+											children: supplierInvNo || "—"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "block text-[10.5px] text-slate-600",
+											children: [
+												"FY: ",
+												entryFy,
+												" · ",
+												taxMode === "incl" ? "Tax Incl." : "Tax Excl."
+											]
+										})
+									]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "overflow-x-auto",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
+									className: "w-full text-left border-collapse text-[11.5px] tabular-nums",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+										className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2",
+												children: "#"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2",
+												children: itemNameLabel
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2",
+												children: "Batch / Exp"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2 text-right",
+												children: "Qty+Free"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2 text-right",
+												children: "Pur Rate"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2 text-right",
+												children: "MRP"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2 text-right",
+												children: "GST%"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2 text-right",
+												children: "Total"
+											})
+										]
+									}) }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
+										className: "divide-y divide-slate-200",
+										children: items.map((it, idx) => {
+											const calc = computePurchaseLineTotals(it, taxMode);
+											return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2",
+													children: idx + 1
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 font-semibold",
+													children: it.medicineName
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
+													className: "py-2 px-2 font-mono text-[10.5px]",
+													children: [
+														it.batchNo || "—",
+														" ",
+														it.expiry ? `· ${it.expiry}` : ""
+													]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right font-semibold",
+													children: it.freeQty > 0 ? `${it.qty}+${it.freeQty}` : it.qty
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right",
+													children: formatINR(it.purRate)
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right",
+													children: formatINR(it.mrp)
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
+													className: "py-2 px-2 text-right",
+													children: [it.gstPercent, "%"]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right font-bold",
+													children: formatINR(calc.totalVal)
+												})
+											] }, it.id);
+										})
+									})]
+								})
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "ml-auto w-full max-w-xs text-[12px] flex flex-col gap-1 pt-2 border-t border-slate-200 tabular-nums",
+								children: [
+									summary.genDiscountAmt > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex justify-between text-emerald-700",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "General Discount" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["-", formatINR(summary.genDiscountAmt)] })]
+									}),
+									summary.splDiscountAmt > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex justify-between text-emerald-700",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Special Discount" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["-", formatINR(summary.splDiscountAmt)] })]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex justify-between",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-slate-600",
+											children: "Taxable Value"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-semibold",
+											children: formatINR(summary.taxableValue)
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex justify-between",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-slate-600",
+											children: "Input GST Total"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-semibold",
+											children: formatINR(summary.totalGst)
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex justify-between font-bold text-[14px] text-[#1E3A8A] pt-1.5 border-t border-slate-300",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Net Purchase Total" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatINR(summary.netTotal) })]
+									})
+								]
+							})
+						]
+					})]
+				})
+			})
+		]
+	});
+};
+// src/utils/offlineBillOcr.ts
+init_preload_helper();
+/**
+* Enhances mobile bill photos / cropped partial tables before Tesseract OCR:
+* - Upscales small cropped tables so tiny text is legible
+* - Converts to high-contrast grayscale on white paper background
+*/
+async function preprocessImageForOcr(dataUrl) {
+	return new Promise((resolve) => {
+		const img = new Image();
+		img.onload = () => {
+			try {
+				let { width, height } = img;
+				const minTargetWidth = 1400;
+				const maxDim = 2200;
+				if (width < minTargetWidth) {
+					const scale = Math.min(2.2, minTargetWidth / Math.max(1, width));
+					width = Math.round(width * scale);
+					height = Math.round(height * scale);
+				}
+				if (width > maxDim || height > maxDim) {
+					if (width >= height) {
+						height = Math.round(height * maxDim / width);
+						width = maxDim;
+					} else {
+						width = Math.round(width * maxDim / height);
+						height = maxDim;
+					}
+				}
+				const canvas = document.createElement("canvas");
+				canvas.width = width;
+				canvas.height = height;
+				const ctx = canvas.getContext("2d");
+				if (!ctx) {
+					resolve(dataUrl);
+					return;
+				}
+				ctx.fillStyle = "#FFFFFF";
+				ctx.fillRect(0, 0, width, height);
+				ctx.drawImage(img, 0, 0, width, height);
+				const imageData = ctx.getImageData(0, 0, width, height);
+				const data = imageData.data;
+				let minLum = 255;
+				let maxLum = 0;
+				for (let i = 0; i < data.length; i += 4) {
+					const lum = .299 * data[i] + .587 * data[i + 1] + .114 * data[i + 2];
+					if (lum < minLum) minLum = lum;
+					if (lum > maxLum) maxLum = lum;
+				}
+				const range = Math.max(1, maxLum - minLum);
+				for (let i = 0; i < data.length; i += 4) {
+					let norm = (.299 * data[i] + .587 * data[i + 1] + .114 * data[i + 2] - minLum) / range * 255;
+					norm = (norm - 128) * 1.25 + 128;
+					const clamped = Math.max(0, Math.min(255, Math.round(norm)));
+					data[i] = clamped;
+					data[i + 1] = clamped;
+					data[i + 2] = clamped;
+				}
+				ctx.putImageData(imageData, 0, 0);
+				resolve(canvas.toDataURL("image/png"));
+			} catch {
+				resolve(dataUrl);
+			}
+		};
+		img.onerror = () => resolve(dataUrl);
+		img.src = dataUrl;
+	});
+}
+var SKIP_LINE_PATTERNS = [
+	/\b(grand\s*total|sub\s*total|net\s*total|net\s*amount|net\s*payable|total\s*amount|bill\s*amount|round\s*off)\b/i,
+	/\b(tax\s*invoice|gst\s*invoice|cash\s*memo|delivery\s*challan|proforma|original\s*for\s*recipient)\b/i,
+	/\b(gstin|drug\s*lic|dl\s*no|fssai|ifsc|a\/c\s*no|account\s*no|bank\s*name|branch|pan\s*no)\b/i,
+	/\b(billed\s*to|bill\s*to|ship\s*to|buyer|customer|consignee|terms\s*&?\s*conditions|jurisdiction|authorized\s*signatory)\b/i,
+	/\b(cgst\s*amount|sgst\s*amount|igst\s*amount|taxable\s*value|amount\s*in\s*words|rupees\s*only)\b/i,
+	/^(sr\.?\s*no|s\.?\s*no|item\s*name|medicine\s*name|product\s*name|particulars|description)\b/i,
+	/^[-=_*.\s|]{4,}$/
+];
+function isHeaderOrSummaryLine(line) {
+	const trimmed = line.trim();
+	if (trimmed.length < 3) return true;
+	if (SKIP_LINE_PATTERNS.some((rx) => rx.test(trimmed))) return true;
+	if ((trimmed.match(/\b(item|medicine|product|particulars|pack|batch|exp|expiry|qty|quantity|free|mrp|rate|ptr|disc|gst|hsn|amount|total)\b/gi) || []).length >= 3) return true;
+	return false;
+}
+function normalizeExpiry(raw) {
+	const m = raw.match(/(0?[1-9]|1[0-2])[\/\-](\d{2,4})/);
+	if (!m) return raw;
+	return `${m[1].padStart(2, "0")}/${m[2].length === 2 ? `20${m[2]}` : m[2]}`;
+}
+function normalizeDate(raw) {
+	const m = raw.match(/(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})/);
+	if (!m) return raw;
+	return `${m[1].padStart(2, "0")}/${m[2].padStart(2, "0")}/${m[3].length === 2 ? `20${m[3]}` : m[3]}`;
+}
+function parseSingleLineItem(rawLine) {
+	let working = rawLine.replace(/[|¦]/g, " ").replace(/₹/g, " ").replace(/\bRs\.?\s*/gi, " ").replace(/\s+/g, " ").trim();
+	if (isHeaderOrSummaryLine(working)) return null;
+	working = working.replace(/^\d{1,3}[\.\)\-]\s+/, "").replace(/^\d{1,2}\s+(?=[A-Za-z])/, "");
+	let expiry = "";
+	let hsnCode = "";
+	let pack = "";
+	let batchNo = "";
+	let qty = 0;
+	let freeQty = 0;
+	let gstPercent = 0;
+	let discountPercent = 0;
+	const expMatch = working.match(/\b((?:0?[1-9]|1[0-2])[\/\-](?:20\d{2}|[2-3]\d))\b/);
+	if (expMatch) {
+		expiry = normalizeExpiry(expMatch[1]);
+		working = working.replace(expMatch[0], " ");
+	}
+	const hsnMatch = working.match(/\b(\d{6,8})\b/);
+	if (hsnMatch) {
+		hsnCode = hsnMatch[1];
+		working = working.replace(hsnMatch[0], " ");
+	}
+	const packMatch = working.match(/\b(\d+\s*[xX×*]\s*\d+)\b/);
+	if (packMatch) {
+		pack = packMatch[1].replace(/\s+/g, "").replace(/[X×*]/g, "x");
+		working = working.replace(packMatch[0], " ");
+	}
+	const qtyFreeMatch = working.match(/\b(\d{1,5})\s*\+\s*(\d{1,4})\b/);
+	if (qtyFreeMatch) {
+		qty = Number(qtyFreeMatch[1]) || 1;
+		freeQty = Number(qtyFreeMatch[2]) || 0;
+		working = working.replace(qtyFreeMatch[0], " ");
+	}
+	const pctMatches = Array.from(working.matchAll(/\b(\d{1,2}(?:\.\d{1,2})?)\s*%/g));
+	if (pctMatches.length > 0) {
+		const pctVals = pctMatches.map((m) => Number(m[1])).filter((n) => Number.isFinite(n));
+		const gstSlabs = /* @__PURE__ */ new Set([
+			0,
+			5,
+			12,
+			18,
+			28
+		]);
+		for (let i = pctVals.length - 1; i >= 0; i--) if (gstPercent === 0 && gstSlabs.has(pctVals[i])) gstPercent = pctVals[i];
+		else if (discountPercent === 0) discountPercent = pctVals[i];
+		pctMatches.forEach((m) => {
+			working = working.replace(m[0], " ");
+		});
+	}
+	const batchCandidates = Array.from(working.matchAll(/\b([A-Z]{1,4}\d{2,6}[A-Z0-9]{0,4}|\d{2,4}[A-Z]{1,3}\d{1,4})\b/g));
+	for (const bc of batchCandidates) {
+		const token = bc[1];
+		if (/^\d+(?:mg|ml|gm|mcg|iu|kg)$/i.test(token)) continue;
+		if ((bc.index || 0) >= 4) {
+			batchNo = token;
+			working = working.replace(token, " ");
+			break;
+		}
+	}
+	const numericEntries = Array.from(working.matchAll(/(?:^|\s)(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)(?=\s|$)/g)).map((m) => ({
+		raw: m[1],
+		val: Number(m[1].replace(/,/g, "")),
+		index: m.index || 0,
+		hasDecimal: m[1].includes(".")
+	})).filter((n) => Number.isFinite(n.val) && n.val >= 0);
+	if (working.search(/[A-Za-z]/) === -1) return null;
+	const tokens = working.trim().split(/\s+/);
+	const trailingNumbers = [];
+	let nameEndIdx = tokens.length;
+	for (let i = tokens.length - 1; i >= 0; i--) {
+		const cleanTok = tokens[i].replace(/,/g, "");
+		if (/^\d+(?:\.\d{1,2})?$/.test(cleanTok)) {
+			trailingNumbers.unshift({
+				val: Number(cleanTok),
+				hasDecimal: cleanTok.includes("."),
+				raw: tokens[i]
+			});
+			nameEndIdx = i;
+		} else if (trailingNumbers.length > 0 && /^[-–—]+$/.test(cleanTok)) nameEndIdx = i;
+		else break;
+	}
+	const medicineName = tokens.slice(0, nameEndIdx).join(" ").replace(/^[^A-Za-z0-9]+/, "").replace(/[^A-Za-z0-9\)\]\.%\/\-]+$/, "").trim();
+	if (medicineName.length < 2 || !/[A-Za-z]{2,}/.test(medicineName)) return null;
+	if (trailingNumbers.length === 0 && qty === 0 && !batchNo && !expiry && numericEntries.length === 0) return null;
+	let mrp = 0;
+	let purchaseRate = 0;
+	const nums = trailingNumbers.map((t) => t.val);
+	if (qty > 0) {
+		if (nums.length === 1) purchaseRate = nums[0];
+		else if (nums.length === 2) {
+			mrp = Math.max(nums[0], nums[1]);
+			purchaseRate = Math.min(nums[0], nums[1]);
+		} else if (nums.length >= 3) {
+			mrp = nums[0];
+			purchaseRate = nums[1];
+			if (purchaseRate > mrp && mrp > 0) {
+				const tmp = mrp;
+				mrp = purchaseRate;
+				purchaseRate = tmp;
+			}
+		}
+	} else if (nums.length === 1) {
+		qty = 1;
+		purchaseRate = nums[0];
+	} else if (nums.length === 2) {
+		const [a, b] = nums;
+		if (!trailingNumbers[0].hasDecimal && a >= 1 && a <= 5e3 && b > 0) {
+			qty = a;
+			purchaseRate = b;
+		} else {
+			qty = 1;
+			mrp = Math.max(a, b);
+			purchaseRate = Math.min(a, b);
+		}
+	} else if (nums.length === 3) {
+		const [a, b, c] = nums;
+		if (!trailingNumbers[0].hasDecimal && a >= 1 && a <= 5e3) {
+			qty = a;
+			const expected = a * b;
+			if (b > 0 && c > 0 && Math.abs(expected - c) <= Math.max(expected * .3, 5)) purchaseRate = b;
+			else {
+				mrp = Math.max(b, c);
+				purchaseRate = Math.min(b, c);
+			}
+		} else {
+			qty = 1;
+			mrp = Math.max(a, b);
+			purchaseRate = Math.min(a, b);
+		}
+	} else if (nums.length >= 4) {
+		const [n0, n1, n2, n3] = nums;
+		if (!trailingNumbers[0].hasDecimal && n0 >= 1 && n0 <= 5e3) {
+			qty = n0;
+			const lastNum = nums[nums.length - 1];
+			if (n2 > 0 && Math.abs(n0 * n2 - lastNum) <= Math.max(n0 * n2 * .35, 10)) {
+				mrp = n1 >= n2 ? n1 : 0;
+				purchaseRate = n2;
+			} else if (n1 > 0 && Math.abs(n0 * n1 - lastNum) <= Math.max(n0 * n1 * .35, 10)) purchaseRate = n1;
+			else if (!trailingNumbers[1].hasDecimal && n1 <= n0 && n2 > 0 && n3 > 0) {
+				freeQty = n1;
+				mrp = Math.max(n2, n3);
+				purchaseRate = Math.min(n2, n3);
+			} else {
+				mrp = Math.max(n1, n2);
+				purchaseRate = Math.min(n1, n2);
+			}
+		} else {
+			qty = 1;
+			mrp = Math.max(n0, n1);
+			purchaseRate = Math.min(n0, n1);
+		}
+	}
+	return {
+		medicineName,
+		manufacturer: "",
+		pack,
+		batchNo,
+		expiry,
+		qty: qty > 0 ? qty : 1,
+		freeQty: freeQty >= 0 ? freeQty : 0,
+		mrp: Number(mrp.toFixed(2)),
+		purchaseRate: Number(purchaseRate.toFixed(2)),
+		discountPercent: Math.min(100, Math.max(0, discountPercent)),
+		gstPercent: gstPercent > 0 ? gstPercent : 12,
+		hsnCode,
+		rackLocation: ""
+	};
+}
+function parseOcrTextToPurchaseDraft(rawText, ocrConfidence, scanMode = "Purchase Invoice") {
+	const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+	let supplierName = "";
+	let supplierInvoiceNo = "";
+	let invoiceDate = "";
+	for (let i = 0; i < Math.min(lines.length, 10); i++) {
+		const line = lines[i];
+		if (!supplierInvoiceNo) {
+			const invMatch = line.match(/(?:supplier\s*)?(?:inv(?:oice)?|bill|voucher)\s*(?:no\.?|number|#)?\s*[:\-]\s*([A-Z0-9][A-Z0-9\/\-]{1,22})/i);
+			if (invMatch) supplierInvoiceNo = invMatch[1].trim();
+		}
+		if (!invoiceDate) {
+			const dateMatch = line.match(/\b(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})\b/);
+			if (dateMatch) invoiceDate = normalizeDate(dateMatch[1]);
+		}
+		if (!supplierName && i < 4 && line.length >= 4 && /[A-Za-z]{3,}/.test(line) && !isHeaderOrSummaryLine(line) && !/\b(inv|invoice|bill|date|gstin|phone|mob|email)\b/i.test(line) && !/\d+\.\d{2}/.test(line)) supplierName = line.replace(/\s*[-—–]\s*TAX\s*INVOICE.*/i, "").trim();
+	}
+	const lineItems = [];
+	for (const line of lines) {
+		if (supplierName && line.toLowerCase().includes(supplierName.toLowerCase()) && !/\d+\.\d{2}/.test(line)) continue;
+		const parsed = parseSingleLineItem(line);
+		if (parsed) lineItems.push(parsed);
+	}
+	if (lineItems.length === 0 && lines.length > 0) {
+		const fullText = lines.join(" ");
+		const mrpMatch = fullText.match(/M\.?R\.?P\.?\s*[:\-]?\s*(?:Rs\.?|₹)?\s*(\d+(?:\.\d{1,2})?)/i);
+		const expMatch = fullText.match(/(?:EXP\.?|EXPIRY)\s*[:\-]?\s*((?:0?[1-9]|1[0-2])[\/\-](?:20\d{2}|\d{2}))/i);
+		const batchMatch = fullText.match(/(?:B\.?\s*NO\.?|BATCH)\s*[:\-]?\s*([A-Z0-9\-]{3,14})/i);
+		if (scanMode === "Medicine Pack" || scanMode === "Barcode" || mrpMatch || batchMatch || expMatch) {
+			const candidateName = lines.find((l) => /[A-Za-z]{3,}/.test(l) && !isHeaderOrSummaryLine(l)) || lines[0];
+			lineItems.push({
+				medicineName: candidateName.slice(0, 80),
+				manufacturer: "",
+				pack: "",
+				batchNo: batchMatch ? batchMatch[1] : "",
+				expiry: expMatch ? normalizeExpiry(expMatch[1]) : "",
+				qty: 1,
+				freeQty: 0,
+				mrp: mrpMatch ? Number(mrpMatch[1]) || 0 : 0,
+				purchaseRate: 0,
+				discountPercent: 0,
+				gstPercent: 12,
+				hsnCode: "",
+				rackLocation: ""
+			});
+		} else {
+			const textRows = lines.filter((l) => !isHeaderOrSummaryLine(l) && /[A-Za-z]{3,}/.test(l) && l.length >= 3).slice(0, 12);
+			for (const row of textRows) {
+				const nums = Array.from(row.matchAll(/\b(\d+(?:\.\d{1,2})?)\b/g)).map((m) => Number(m[1]));
+				const cleanedName = row.replace(/\b\d+(?:\.\d{1,2})?\b/g, " ").replace(/\s+/g, " ").trim();
+				if (cleanedName.length >= 3) lineItems.push({
+					medicineName: cleanedName.slice(0, 80),
+					manufacturer: "",
+					pack: "",
+					batchNo: "",
+					expiry: "",
+					qty: nums.length >= 2 && nums[0] >= 1 && nums[0] <= 1e3 ? Math.round(nums[0]) : 1,
+					freeQty: 0,
+					mrp: 0,
+					purchaseRate: nums.length >= 1 ? nums[nums.length - 1] : 0,
+					discountPercent: 0,
+					gstPercent: 12,
+					hsnCode: "",
+					rackLocation: ""
+				});
+			}
+		}
+	}
+	return {
+		supplierName,
+		supplierInvoiceNo,
+		invoiceDate: invoiceDate || "05/12/2026",
+		confidence: Math.max(45, Math.min(96, Math.round(ocrConfidence || 72))),
+		lineItems
+	};
+}
+/**
+* Runs 100% on-device OCR via Tesseract.js (works in standalone Android APK & offline browser).
+*/
+async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
+	onProgress?.(8, "Enhancing bill image contrast...");
+	const processedUrl = await preprocessImageForOcr(imageDataUrl);
+	onProgress?.(18, "Loading on-device OCR engine...");
+	const { recognize } = await __vitePreload(async () => {
+		const { recognize } = await import("./src-ByXF6bDe.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
+		return { recognize };
+	}, []);
+	const result = await recognize(processedUrl, "eng", { logger: (m) => {
+		if (m.status === "loading tesseract core") onProgress?.(25, "Initializing OCR engine...");
+		else if (m.status === "loading language traineddata") onProgress?.(40, "Loading English OCR dictionary...");
+		else if (m.status === "recognizing text") {
+			const pct = Math.round(45 + (m.progress || 0) * 50);
+			onProgress?.(pct, `Reading bill text (${Math.round((m.progress || 0) * 100)}%)...`);
+		}
+	} });
+	onProgress?.(98, "Parsing extracted line items...");
+	const rawText = result.data.text || "";
+	const draft = parseOcrTextToPurchaseDraft(rawText, result.data.confidence || 72, scanMode);
+	onProgress?.(100, "Complete");
+	return {
+		draft,
+		rawText
+	};
+}
+// src/views/AIScannerView.tsx
+var EMPTY_DRAFT = {
+	supplierName: "",
+	supplierInvoiceNo: "",
+	invoiceDate: "05/12/2026",
+	confidence: 0,
+	lineItems: []
+};
+function createBlankLineItem() {
+	return {
+		medicineName: "",
+		manufacturer: "",
+		pack: "",
+		batchNo: "",
+		expiry: "",
+		qty: 1,
+		freeQty: 0,
+		mrp: 0,
+		purchaseRate: 0,
+		discountPercent: 0,
+		gstPercent: 12,
+		hsnCode: "",
+		rackLocation: ""
+	};
+}
+function createSampleInvoiceImageBase64() {
+	const canvas = document.createElement("canvas");
+	canvas.width = 920;
+	canvas.height = 540;
+	const ctx = canvas.getContext("2d");
+	if (!ctx) return "";
+	ctx.fillStyle = "#FFFFFF";
+	ctx.fillRect(0, 0, canvas.width, canvas.height);
+	ctx.fillStyle = "#001539";
+	ctx.fillRect(0, 0, canvas.width, 64);
+	ctx.fillStyle = "#FFFFFF";
+	ctx.font = "bold 22px sans-serif";
+	ctx.fillText("CIPLA HEALTHCARE DEPOT — TAX INVOICE", 24, 40);
+	ctx.fillStyle = "#1B1B1F";
+	ctx.font = "14px monospace";
+	ctx.fillText("Supplier Inv No: CPL/MH/88412    Date: 05/12/2026    GSTIN: 27AAACC1450K1Z8", 24, 96);
+	ctx.strokeStyle = "#C4C6D0";
+	ctx.beginPath();
+	ctx.moveTo(24, 114);
+	ctx.lineTo(896, 114);
+	ctx.stroke();
+	ctx.font = "bold 13px sans-serif";
+	ctx.fillText("Item Name               Pack   Batch      Exp      Qty+Free  MRP     Rate    Disc%  GST   HSN", 24, 142);
+	ctx.font = "14px monospace";
+	ctx.fillText("Azithral 500mg Tab      1x5    AZ7712K    09/2028  200+20    131.00  89.40   5%     12%   30042019", 24, 180);
+	ctx.fillText("Telma 40mg Tab          1x15   TL3091B    06/2028  150+15    224.00  152.00  2%     12%   30049099", 24, 216);
+	ctx.fillStyle = "#006A69";
+	ctx.font = "bold 16px sans-serif";
+	ctx.fillText("Net Total: Rs. 43,922.00", 650, 296);
+	return canvas.toDataURL("image/png").split(",")[1] || "";
+}
+async function compressImageDataUrl(dataUrl, maxDim = 1600, quality = .85) {
+	return new Promise((resolve, reject) => {
+		const img = new Image();
+		img.onload = () => {
+			let { width, height } = img;
+			if (width > maxDim || height > maxDim) {
+				if (width >= height) {
+					height = Math.round(height * maxDim / width);
+					width = maxDim;
+				} else {
+					width = Math.round(width * maxDim / height);
+					height = maxDim;
+				}
+			}
+			const canvas = document.createElement("canvas");
+			canvas.width = width;
+			canvas.height = height;
+			const ctx = canvas.getContext("2d");
+			if (!ctx) {
+				reject(/* @__PURE__ */ new Error("Unable to prepare image for scanning."));
+				return;
+			}
+			ctx.fillStyle = "#FFFFFF";
+			ctx.fillRect(0, 0, width, height);
+			ctx.drawImage(img, 0, 0, width, height);
+			const compressed = canvas.toDataURL("image/jpeg", quality);
+			resolve({
+				dataUrl: compressed,
+				base64: compressed.split(",")[1] || "",
+				mimeType: "image/jpeg"
+			});
+		};
+		img.onerror = () => reject(/* @__PURE__ */ new Error("Could not decode the selected image file."));
+		img.src = dataUrl;
+	});
+}
+var AIScannerView = () => {
+	const { navigate, setScannedDraft, showToast, isPharmacy, itemNameLabel } = useApp();
+	const fileInputRef = (0, import_react.useRef)(null);
+	const nativeCameraInputRef = (0, import_react.useRef)(null);
+	const videoRef = (0, import_react.useRef)(null);
+	const streamRef = (0, import_react.useRef)(null);
+	const lastPayloadRef = (0, import_react.useRef)(null);
+	const [scanMode, setScanMode] = (0, import_react.useState)("Purchase Invoice");
+	const [scanEnginePref, setScanEnginePref] = (0, import_react.useState)("auto");
+	const [activeEngineLabel, setActiveEngineLabel] = (0, import_react.useState)("");
+	const [ocrProgress, setOcrProgress] = (0, import_react.useState)(null);
+	const [rawOcrText, setRawOcrText] = (0, import_react.useState)("");
+	const [showRawOcr, setShowRawOcr] = (0, import_react.useState)(false);
+	const [draft, setDraft] = (0, import_react.useState)(structuredClone(EMPTY_DRAFT));
+	const [previewDataUrl, setPreviewDataUrl] = (0, import_react.useState)(null);
+	const [isPdfPreview, setIsPdfPreview] = (0, import_react.useState)(false);
+	const [scanning, setScanning] = (0, import_react.useState)(false);
+	const [scanError, setScanError] = (0, import_react.useState)(null);
+	const [hasScanned, setHasScanned] = (0, import_react.useState)(false);
+	const [cameraActive, setCameraActive] = (0, import_react.useState)(false);
+	const [cameraStarting, setCameraStarting] = (0, import_react.useState)(false);
+	const [cameraFacing, setCameraFacing] = (0, import_react.useState)("environment");
+	const stopLiveCamera = () => {
+		if (streamRef.current) {
+			streamRef.current.getTracks().forEach((track) => track.stop());
+			streamRef.current = null;
+		}
+		if (videoRef.current) videoRef.current.srcObject = null;
+		setCameraActive(false);
+		setCameraStarting(false);
+	};
+	(0, import_react.useEffect)(() => {
+		return () => {
+			if (streamRef.current) {
+				streamRef.current.getTracks().forEach((track) => track.stop());
+				streamRef.current = null;
+			}
+		};
+	}, []);
+	const startLiveCamera = async (facing = cameraFacing) => {
+		setScanError(null);
+		if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+			nativeCameraInputRef.current?.click();
+			return;
+		}
+		stopLiveCamera();
+		setCameraStarting(true);
+		try {
+			let stream;
+			try {
+				stream = await navigator.mediaDevices.getUserMedia({
+					video: {
+						facingMode: { ideal: facing },
+						width: { ideal: 1280 },
+						height: { ideal: 960 }
+					},
+					audio: false
+				});
+			} catch {
+				stream = await navigator.mediaDevices.getUserMedia({
+					video: true,
+					audio: false
+				});
+			}
+			streamRef.current = stream;
+			setCameraActive(true);
+			setPreviewDataUrl(null);
+			setIsPdfPreview(false);
+			requestAnimationFrame(() => {
+				if (videoRef.current && streamRef.current) {
+					videoRef.current.srcObject = streamRef.current;
+					videoRef.current.play().catch(() => {});
+				}
+			});
+		} catch (err) {
+			const errMsg = err instanceof Error ? err.message : "Camera permission denied";
+			setScanError(`Live camera unavailable (${errMsg}). You can still capture with Device Camera or upload a photo/PDF below.`);
+			setCameraActive(false);
+		} finally {
+			setCameraStarting(false);
+		}
+	};
+	const handleFlipCamera = () => {
+		const nextFacing = cameraFacing === "environment" ? "user" : "environment";
+		setCameraFacing(nextFacing);
+		if (cameraActive) startLiveCamera(nextFacing);
+	};
+	const runLocalOfflineScan = async (base64, mimeType, mode, fallbackNote) => {
+		if (mimeType === "application/pdf") {
+			setScanError(fallbackNote || "PDF scanning requires online Gemini AI server connectivity. Take a photo or screenshot of the PDF page to scan offline right inside the APK!");
+			setHasScanned(false);
+			return;
+		}
+		const dataUrl = `data:${mimeType};base64,${base64}`;
+		setOcrProgress({
+			pct: 5,
+			stage: "Starting built-in on-device OCR..."
+		});
+		const { draft: ocrDraft, rawText } = await runOfflineBillOcr(dataUrl, mode, (pct, stage) => {
+			setOcrProgress({
+				pct,
+				stage
+			});
+		});
+		setRawOcrText(rawText);
+		if (ocrDraft.lineItems.length === 0 && !ocrDraft.supplierName && !ocrDraft.supplierInvoiceNo) {
+			setDraft({
+				...structuredClone(EMPTY_DRAFT),
+				lineItems: [createBlankLineItem()]
+			});
+			setHasScanned(false);
+			setActiveEngineLabel("Offline On-Device OCR");
+			setScanError("Could not detect clear text in this image. Ensure good lighting and straight angle, or edit the blank row below.");
+			return;
+		}
+		setDraft({
+			...ocrDraft,
+			lineItems: ocrDraft.lineItems.length > 0 ? ocrDraft.lineItems : [createBlankLineItem()]
+		});
+		setHasScanned(true);
+		setActiveEngineLabel("Offline On-Device OCR (Works in APK)");
+		setScanError(null);
+		triggerHaptic("success");
+		showToast(`Extracted ${ocrDraft.lineItems.length} item(s) via On-Device OCR — verify before loading`);
+	};
+	const runGeminiScan = async (base64, mimeType, mode) => {
+		lastPayloadRef.current = {
+			base64,
+			mimeType,
+			mode
+		};
+		setScanning(true);
+		setScanError(null);
+		setOcrProgress(null);
+		setRawOcrText("");
+		const configuredApiBase = "";
+		const isStandaloneNativeApk = Capacitor.isNativePlatform() && true;
+		const useOfflineDirectly = scanEnginePref === "offline" || isStandaloneNativeApk;
+		try {
+			if (useOfflineDirectly) {
+				await runLocalOfflineScan(base64, mimeType, mode);
+				return;
+			}
+			setOcrProgress({
+				pct: 25,
+				stage: "Analyzing bill with Gemini AI Vision..."
+			});
+			const controller = new AbortController();
+			const timeoutId = window.setTimeout(() => controller.abort(), 18e3);
+			let resp;
+			try {
+				resp = await fetch(`${configuredApiBase}/api/scan-document`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					signal: controller.signal,
+					body: JSON.stringify({
+						imageBase64: base64,
+						mimeType,
+						scanMode: mode
+					})
+				});
+			} finally {
+				window.clearTimeout(timeoutId);
+			}
+			const data = (resp.headers.get("content-type") || "").includes("application/json") ? await resp.json().catch(() => ({ error: "Invalid JSON returned by AI scanner service." })) : { error: `AI Scanner server returned HTTP ${resp.status}.` };
+			if (!resp.ok) {
+				if (mimeType !== "application/pdf") {
+					await runLocalOfflineScan(base64, mimeType, mode);
+					return;
+				}
+				throw new Error(data.error || `Document analysis failed (HTTP ${resp.status}).`);
+			}
+			const extractedItems = Array.isArray(data.lineItems) ? data.lineItems.map((li) => ({
+				medicineName: String(li.medicineName || "").trim(),
+				manufacturer: String(li.manufacturer || "").trim(),
+				pack: String(li.pack || "").trim(),
+				batchNo: String(li.batchNo || "").trim(),
+				expiry: String(li.expiry || "").trim(),
+				qty: Number(li.qty) > 0 ? Number(li.qty) : 1,
+				freeQty: Number(li.freeQty) >= 0 ? Number(li.freeQty) : 0,
+				mrp: Number(li.mrp) >= 0 ? Number(li.mrp) : 0,
+				purchaseRate: Number(li.purchaseRate) >= 0 ? Number(li.purchaseRate) : 0,
+				discountPercent: Number(li.discountPercent) >= 0 ? Number(li.discountPercent) : 0,
+				gstPercent: Number(li.gstPercent) >= 0 ? Number(li.gstPercent) : 0,
+				hsnCode: String(li.hsnCode || "").trim(),
+				rackLocation: String(li.rackLocation || "").trim()
+			})) : [];
+			const supplierName = String(data.supplierName || "").trim();
+			const supplierInvoiceNo = String(data.supplierInvoiceNo || "").trim();
+			const invoiceDate = String(data.invoiceDate || "05/12/2026").trim();
+			if (extractedItems.length === 0 && !supplierName && !supplierInvoiceNo) {
+				if (mimeType !== "application/pdf") {
+					await runLocalOfflineScan(base64, mimeType, mode);
+					return;
+				}
+				setDraft(structuredClone(EMPTY_DRAFT));
+				setHasScanned(false);
+				setScanError("No readable line items were detected in this PDF. Please try a clearer photo or tap + Add Row manually.");
+				return;
+			}
+			setDraft({
+				supplierName,
+				supplierInvoiceNo,
+				invoiceDate,
+				confidence: typeof data.confidence === "number" ? data.confidence : 92,
+				lineItems: extractedItems.length > 0 ? extractedItems : [createBlankLineItem()]
+			});
+			setHasScanned(true);
+			setActiveEngineLabel("Gemini AI Vision");
+			triggerHaptic("success");
+			showToast(extractedItems.length > 0 ? `Extracted ${extractedItems.length} line item(s) — review before loading` : "Extracted bill header — add line items below before loading");
+		} catch (err) {
+			if (mimeType !== "application/pdf") try {
+				await runLocalOfflineScan(base64, mimeType, mode);
+				return;
+			} catch (ocrErr) {
+				const ocrMsg = ocrErr instanceof Error ? ocrErr.message : "Offline OCR failed.";
+				setScanError(`On-device OCR could not read this photo (${ocrMsg}). Tap + Add Row or Retry Scan.`);
+				setHasScanned(false);
+				return;
+			}
+			const rawMsg = err instanceof Error ? err.message : "";
+			const msg = rawMsg.toLowerCase().includes("failed to fetch") || rawMsg.toLowerCase().includes("abort") ? "Online AI server unreachable for PDF. Take a screenshot/photo of the bill to scan offline on-device." : rawMsg || "Unable to analyze this bill. Please check lighting and tap Retry Scan.";
+			setScanError(msg);
+			setHasScanned(false);
+		} finally {
+			setScanning(false);
+			setOcrProgress(null);
+		}
+	};
+	const handleRetryScan = () => {
+		const last = lastPayloadRef.current;
+		if (!last || scanning) return;
+		triggerHaptic("tap");
+		runGeminiScan(last.base64, last.mimeType, last.mode);
+	};
+	const handleCaptureFrame = async () => {
+		const video = videoRef.current;
+		if (!video || !cameraActive) return;
+		const width = video.videoWidth || 1280;
+		const height = video.videoHeight || 720;
+		const canvas = document.createElement("canvas");
+		canvas.width = width;
+		canvas.height = height;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) return;
+		ctx.drawImage(video, 0, 0, width, height);
+		const rawDataUrl = canvas.toDataURL("image/jpeg", .92);
+		stopLiveCamera();
+		setIsPdfPreview(false);
+		try {
+			const { dataUrl, base64, mimeType } = await compressImageDataUrl(rawDataUrl, 1600, .85);
+			setPreviewDataUrl(dataUrl);
+			if (base64) await runGeminiScan(base64, mimeType, scanMode);
+		} catch (err) {
+			setScanError(err instanceof Error ? err.message : "Failed to process captured photo.");
+		}
+	};
+	const handleFileChange = (e) => {
+		const file = e.target.files?.[0];
+		if (!file) return;
+		e.target.value = "";
+		stopLiveCamera();
+		setScanError(null);
+		if (file.size > 0xf00000) {
+			setScanError("Selected file is larger than 15 MB. Please upload a smaller image or PDF.");
+			return;
+		}
+		const reader = new FileReader();
+		reader.onload = async () => {
+			const result = String(reader.result || "");
+			if (!result) {
+				setScanError("Unable to read the selected file.");
+				return;
+			}
+			if (file.type === "application/pdf") {
+				setIsPdfPreview(true);
+				setPreviewDataUrl(result);
+				const base64 = result.split(",")[1];
+				if (base64) await runGeminiScan(base64, "application/pdf", scanMode);
+				return;
+			}
+			try {
+				setIsPdfPreview(false);
+				const { dataUrl, base64, mimeType } = await compressImageDataUrl(result, 1600, .85);
+				setPreviewDataUrl(dataUrl);
+				if (base64) await runGeminiScan(base64, mimeType, scanMode);
+			} catch (err) {
+				setScanError(err instanceof Error ? err.message : "Unsupported image format.");
+			}
+		};
+		reader.onerror = () => {
+			setScanError("Could not read the selected file from device.");
+		};
+		reader.readAsDataURL(file);
+	};
+	const handleTestSampleBill = () => {
+		stopLiveCamera();
+		setIsPdfPreview(false);
+		const base64 = createSampleInvoiceImageBase64();
+		if (!base64) return;
+		setPreviewDataUrl(`data:image/png;base64,${base64}`);
+		runGeminiScan(base64, "image/png", scanMode);
+	};
+	const handleRetake = () => {
+		setPreviewDataUrl(null);
+		setIsPdfPreview(false);
+		setScanError(null);
+		startLiveCamera(cameraFacing);
+	};
+	const updateLineItem = (idx, patch) => {
+		setDraft((prev) => {
+			const next = [...prev.lineItems];
+			next[idx] = {
+				...next[idx],
+				...patch
+			};
+			return {
+				...prev,
+				lineItems: next
+			};
+		});
+	};
+	const removeLineItem = (idx) => {
+		setDraft((prev) => ({
+			...prev,
+			lineItems: prev.lineItems.filter((_, i) => i !== idx)
+		}));
+	};
+	const addEmptyRow = () => {
+		setDraft((prev) => ({
+			...prev,
+			lineItems: [...prev.lineItems, createBlankLineItem()]
+		}));
+	};
+	const handleVerifyAndLoad = () => {
+		const validItems = draft.lineItems.filter((li) => li.medicineName.trim().length > 0);
+		if (validItems.length === 0) {
+			setScanError("Scan a supplier bill or add at least one item name before loading into Purchase Entry.");
+			return;
+		}
+		stopLiveCamera();
+		setScannedDraft({
+			...draft,
+			lineItems: validItems
+		});
+		navigate("purchase-entry");
+	};
+	const canLoad = !scanning && draft.lineItems.some((li) => li.medicineName.trim().length > 0);
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
+		title: "AI Bill Scanner",
+		subtitle: "Camera & Gallery OCR — Review & Load into Purchase",
+		backTo: "purchase-entry",
+		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center gap-1.5",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				disabled: scanning,
+				onClick: () => cameraActive ? stopLiveCamera() : startLiveCamera(cameraFacing),
+				className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm disabled:opacity-50",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined text-title-md",
+					"aria-hidden": "true",
+					children: cameraActive ? "videocam_off" : "photo_camera"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: cameraActive ? "Close Cam" : "Live Cam" })]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				disabled: scanning,
+				onClick: () => fileInputRef.current?.click(),
+				className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm disabled:opacity-50",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined text-title-md",
+					"aria-hidden": "true",
+					children: "photo_library"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Gallery" })]
+			})]
+		}),
+		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex gap-2.5",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+				type: "button",
+				disabled: scanning,
+				onClick: handleRetake,
+				className: "px-5 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-label-md disabled:opacity-50",
+				children: "Retake"
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+				type: "button",
+				disabled: !canLoad,
+				onClick: handleVerifyAndLoad,
+				className: "flex-1 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg disabled:opacity-45",
+				children: scanning ? "Scanning Bill..." : `Verify & Load Purchase (${draft.lineItems.length})`
+			})]
+		}),
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+				ref: fileInputRef,
+				type: "file",
+				accept: "image/*,application/pdf",
+				onChange: handleFileChange,
+				className: "hidden"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+				ref: nativeCameraInputRef,
+				type: "file",
+				accept: "image/*",
+				capture: "environment",
+				onChange: handleFileChange,
+				className: "hidden"
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex gap-1.5 overflow-x-auto pb-0.5",
+					children: [
+						{
+							id: "Purchase Invoice",
+							label: "Supplier Bill / Partial Table"
+						},
+						{
+							id: "Medicine Pack",
+							label: isPharmacy ? "Medicine Pack / Strip" : "Product Box / Label"
+						},
+						{
+							id: "Barcode",
+							label: "Barcode / Tag"
+						}
+					].map((mode) => {
+						const active = scanMode === mode.id;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							disabled: scanning,
+							onClick: () => {
+								triggerHaptic("tap");
+								setScanMode(mode.id);
+							},
+							className: `px-3 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${active ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-semibold" : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+							children: mode.label
+						}, mode.id);
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-1.5 text-[11.5px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[16px] text-light-secondary",
+							"aria-hidden": "true",
+							children: "memory"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "OCR Engine:" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "inline-flex p-0.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container-high border border-light-outline-variant/60",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							disabled: scanning,
+							onClick: () => {
+								triggerHaptic("tap");
+								setScanEnginePref("auto");
+							},
+							className: `px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${scanEnginePref === "auto" ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+							children: "Auto (AI + APK Offline)"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							disabled: scanning,
+							onClick: () => {
+								triggerHaptic("tap");
+								setScanEnginePref("offline");
+							},
+							className: `px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${scanEnginePref === "offline" ? "bg-light-secondary text-light-on-secondary" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+							children: "Offline On-Device OCR"
+						})]
+					})]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "relative p-4 rounded-xl bg-light-inverse-surface text-light-inverse-on-surface flex flex-col items-center justify-center gap-3 min-h-[220px] border-2 border-light-secondary overflow-hidden",
+				children: [scanning && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "absolute inset-0 z-10 bg-black/80 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 p-4 text-center",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-9 h-9 rounded-full border-3 border-light-secondary border-t-transparent animate-spin" }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-body text-title-sm text-white font-semibold",
+							children: ocrProgress?.stage || "Reading Bill Document..."
+						}),
+						ocrProgress && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-56 h-2 rounded-full bg-white/20 overflow-hidden",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "h-full bg-light-secondary transition-all duration-200",
+								style: { width: `${Math.max(8, Math.min(100, ocrProgress.pct))}%` }
+							})
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-body-sm text-white/75",
+							children: "Supports full GST bills & cropped partial tables (online AI + offline APK OCR)"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							"aria-hidden": "true",
+							className: "pointer-events-none absolute inset-x-4 h-1 rounded-full bg-gradient-to-r from-transparent via-emerald-300 to-transparent shadow-[0_0_18px_4px_rgba(52,211,153,0.85)] animate-scanner-laser"
+						})
+					]
+				}), cameraActive ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "w-full flex flex-col items-center gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "relative w-full max-w-md aspect-[4/3] rounded-lg overflow-hidden bg-black border border-light-secondary/60",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+								ref: videoRef,
+								autoPlay: true,
+								playsInline: true,
+								muted: true,
+								className: "w-full h-full object-cover"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "pointer-events-none absolute inset-4 border-2 border-dashed border-light-secondary/80 rounded-md overflow-hidden",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_12px_2px_rgba(52,211,153,0.8)] animate-scanner-laser" })
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "absolute top-2 left-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] font-mono",
+								children: ["LIVE · ", scanMode]
+							})
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap items-center justify-center gap-2",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: scanning,
+								onClick: handleCaptureFrame,
+								className: "inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold shadow-sm",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-title-md",
+									"aria-hidden": "true",
+									children: "camera"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Capture & Scan Bill" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleFlipCamera,
+								className: "inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-title-md",
+									"aria-hidden": "true",
+									children: "flip_camera_android"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Flip" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: stopLiveCamera,
+								className: "px-3 py-2 rounded-md bg-white/10 text-white text-label-sm hover:bg-white/20",
+								children: "Stop"
+							})
+						]
+					})]
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+					previewDataUrl ? isPdfPreview ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-4 py-3 rounded-lg bg-white/10 border border-white/20 flex items-center gap-2.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-headline-sm text-light-secondary",
+							"aria-hidden": "true",
+							children: "picture_as_pdf"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-body-sm text-white",
+							children: "PDF Bill Uploaded for OCR"
+						})]
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+						src: previewDataUrl,
+						alt: "Captured bill preview",
+						className: "max-h-48 rounded border border-white/20 object-contain"
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-display-lg text-light-secondary",
+						"aria-hidden": "true",
+						children: "document_scanner"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "font-body text-title-md text-center",
+						children: cameraStarting ? "Opening camera viewfinder..." : hasScanned ? `Scan Complete · ${draft.confidence}% Confidence (${draft.lineItems.length} item${draft.lineItems.length === 1 ? "" : "s"})` : previewDataUrl ? "Image Ready — Re-scan or Capture Another Bill" : `Scan a ${scanMode} with Camera or Gallery`
+					}),
+					hasScanned && (draft.supplierName || draft.supplierInvoiceNo || activeEngineLabel) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-col items-center gap-1",
+						children: [(draft.supplierName || draft.supplierInvoiceNo) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-body-sm text-light-outline-variant text-center",
+							children: [draft.supplierName, draft.supplierInvoiceNo ? `Inv ${draft.supplierInvoiceNo}` : ""].filter(Boolean).join(" · ")
+						}), activeEngineLabel && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "px-2.5 py-0.5 rounded-full bg-white/15 text-emerald-300 text-[11px] font-semibold",
+							children: ["Engine: ", activeEngineLabel]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap items-center justify-center gap-2 pt-1",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: scanning || cameraStarting,
+								onClick: () => startLiveCamera(cameraFacing),
+								className: "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-semibold disabled:opacity-50",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-title-md",
+									"aria-hidden": "true",
+									children: "photo_camera"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Open Live Camera" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: scanning,
+								onClick: () => nativeCameraInputRef.current?.click(),
+								className: "inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25 disabled:opacity-50",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-title-md",
+									"aria-hidden": "true",
+									children: "add_a_photo"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Device Camera" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: scanning,
+								onClick: () => fileInputRef.current?.click(),
+								className: "inline-flex items-center gap-1 px-3 py-2 rounded-md bg-white/15 text-white text-label-sm hover:bg-white/25 disabled:opacity-50",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-title-md",
+									"aria-hidden": "true",
+									children: "upload_file"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Upload Photo / PDF" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								disabled: scanning,
+								onClick: handleTestSampleBill,
+								className: "px-3 py-2 rounded-md border border-white/25 text-white text-label-sm hover:bg-white/15 disabled:opacity-50",
+								children: "Scan Sample Bill"
+							})
+						]
+					})
+				] })]
+			}),
+			scanError && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "p-3.5 rounded-xl bg-light-error-container text-light-on-error-container flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-body-sm",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-start gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-title-md shrink-0 mt-0.5",
+						"aria-hidden": "true",
+						children: "error"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: scanError })]
+				}), lastPayloadRef.current && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					disabled: scanning,
+					onClick: handleRetryScan,
+					className: "inline-flex items-center justify-center gap-1 min-h-[40px] px-3.5 rounded-lg bg-light-error text-white text-label-sm font-semibold shrink-0 hover:opacity-90 disabled:opacity-50",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-body-lg",
+						"aria-hidden": "true",
+						children: "refresh"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Retry Scan" })]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "p-3 rounded-xl bg-warning-container text-on-warning-container flex flex-col gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-title-md shrink-0",
+							"aria-hidden": "true",
+							children: "verified_user"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-body-sm",
+							children: "Review & edit extracted bill details below before loading into Purchase Entry."
+						})]
+					}), rawOcrText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setShowRawOcr((v) => !v),
+						className: "px-2.5 py-1 rounded-lg bg-black/10 text-[11px] font-bold shrink-0",
+						children: showRawOcr ? "Hide Raw OCR" : "View Raw OCR"
+					})]
+				}), showRawOcr && rawOcrText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", {
+					className: "p-2.5 rounded-lg bg-black/10 text-[11px] font-mono whitespace-pre-wrap max-h-40 overflow-y-auto",
+					children: rawOcrText
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+						className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
+						children: "Extracted Bill Header"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-col gap-3.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
+								children: "Supplier Name"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								placeholder: "Extracted supplier...",
+								value: draft.supplierName,
+								onChange: (e) => setDraft({
+									...draft,
+									supplierName: e.target.value
+								}),
+								className: "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
+									children: "Supplier Inv No"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									placeholder: "e.g. INV/26/104",
+									value: draft.supplierInvoiceNo,
+									onChange: (e) => setDraft({
+										...draft,
+										supplierInvoiceNo: e.target.value
+									}),
+									className: "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
+									children: "Invoice Date"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									placeholder: "DD/MM/YYYY",
+									value: draft.invoiceDate,
+									onChange: (e) => setDraft({
+										...draft,
+										invoiceDate: e.target.value
+									}),
+									className: "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px]"
+								})]
+							})]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+							className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
+							children: [
+								"Extracted Line Items (",
+								draft.lineItems.length,
+								")"
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: addEmptyRow,
+							className: "inline-flex items-center gap-1 min-h-[40px] px-3.5 rounded-xl border border-light-primary/40 text-light-primary dark:text-dark-primary text-label-md font-semibold hover:bg-light-primary/5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-title-md",
+								"aria-hidden": "true",
+								children: "add"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add Row" })]
+						})]
+					}),
+					draft.lineItems.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-6 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant text-center flex flex-col items-center gap-1.5 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-headline-sm opacity-60",
+								"aria-hidden": "true",
+								children: "receipt_long"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-medium text-light-on-surface dark:text-dark-on-surface",
+								children: "No bill items scanned yet"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-label-sm",
+								children: "Capture a supplier bill using Live Camera, Device Camera, Upload Photo/PDF, or test with Scan Sample Bill."
+							})
+						]
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex flex-col gap-3.5",
+						children: draft.lineItems.map((li, idx) => {
+							const discPct = li.discountPercent || 0;
+							const lineTotal = li.qty * li.purchaseRate * (1 - discPct / 100) * (1 + (li.gstPercent || 0) / 100);
+							const cellInputCls = "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant/80 dark:border-dark-outline-variant bg-white dark:bg-dark-surface text-[15px] text-light-on-surface dark:text-dark-on-surface";
+							const cellLabelCls = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5 tabular-nums",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center justify-between gap-2 pb-2 border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "inline-flex items-center gap-1.5 text-label-md font-bold text-light-primary dark:text-dark-primary",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "w-6 h-6 rounded-md bg-light-primary/10 dark:bg-dark-primary/20 inline-flex items-center justify-center font-mono text-label-sm",
+												children: idx + 1
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Item #", idx + 1] })]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-2",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "font-headline text-title-md text-light-primary dark:text-dark-primary",
+												children: ["₹", lineTotal.toLocaleString("en-IN", {
+													minimumFractionDigits: 2,
+													maximumFractionDigits: 2
+												})]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => removeLineItem(idx),
+												title: "Remove line item",
+												className: "w-9 h-9 inline-flex items-center justify-center rounded-lg text-light-error hover:bg-light-error-container/50",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "material-symbols-outlined text-title-md",
+													"aria-hidden": "true",
+													children: "delete"
+												})
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+										className: "flex flex-col gap-1.5",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: cellLabelCls,
+											children: itemNameLabel
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											type: "text",
+											placeholder: itemNameLabel,
+											value: li.medicineName,
+											onChange: (e) => updateLineItem(idx, { medicineName: e.target.value }),
+											className: `${cellInputCls} font-semibold`
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "grid grid-cols-2 gap-3",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "Pack"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "text",
+												placeholder: "1x10",
+												value: li.pack,
+												onChange: (e) => updateLineItem(idx, { pack: e.target.value }),
+												className: cellInputCls
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "HSN Code"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "text",
+												placeholder: "30049099",
+												value: li.hsnCode,
+												onChange: (e) => updateLineItem(idx, { hsnCode: e.target.value }),
+												className: `${cellInputCls} font-mono`
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "grid grid-cols-2 gap-3",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "Batch No (Opt)"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "text",
+												placeholder: "Batch No",
+												value: li.batchNo,
+												onChange: (e) => updateLineItem(idx, { batchNo: e.target.value }),
+												className: `${cellInputCls} font-mono`
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "Expiry (Opt)"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "text",
+												placeholder: "MM/YYYY",
+												value: li.expiry,
+												onChange: (e) => updateLineItem(idx, { expiry: e.target.value }),
+												className: `${cellInputCls} font-mono`
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "grid grid-cols-2 gap-3",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "Qty"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "number",
+												min: 0,
+												value: li.qty,
+												onChange: (e) => updateLineItem(idx, { qty: Math.max(0, Number(e.target.value)) }),
+												className: `${cellInputCls} font-semibold`
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "Free Qty"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "number",
+												min: 0,
+												value: li.freeQty,
+												onChange: (e) => updateLineItem(idx, { freeQty: Math.max(0, Number(e.target.value)) }),
+												className: cellInputCls
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "grid grid-cols-2 gap-3",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "MRP (₹)"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "number",
+												min: 0,
+												step: "0.01",
+												value: li.mrp,
+												onChange: (e) => updateLineItem(idx, { mrp: Math.max(0, Number(e.target.value)) }),
+												className: cellInputCls
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "Purchase Rate (₹)"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "number",
+												min: 0,
+												step: "0.01",
+												value: li.purchaseRate,
+												onChange: (e) => updateLineItem(idx, { purchaseRate: Math.max(0, Number(e.target.value)) }),
+												className: `${cellInputCls} font-semibold`
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "grid grid-cols-2 gap-3",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "Disc %"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "number",
+												min: 0,
+												max: 100,
+												step: "0.5",
+												value: li.discountPercent || 0,
+												onChange: (e) => updateLineItem(idx, { discountPercent: Math.max(0, Math.min(100, Number(e.target.value))) }),
+												className: cellInputCls
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "flex flex-col gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: cellLabelCls,
+												children: "GST %"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "number",
+												min: 0,
+												max: 28,
+												value: li.gstPercent,
+												onChange: (e) => updateLineItem(idx, { gstPercent: Math.max(0, Number(e.target.value)) }),
+												className: cellInputCls
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+										className: "flex flex-col gap-1.5",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: cellLabelCls,
+											children: "Rack / Shelf Location (Opt)"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											type: "text",
+											placeholder: "e.g. R1-A, Shelf 3",
+											value: li.rackLocation || "",
+											onChange: (e) => updateLineItem(idx, { rackLocation: e.target.value.toUpperCase() }),
+											className: `${cellInputCls} font-mono uppercase`
+										})]
+									})
+								]
+							}, idx);
+						})
+					})
+				]
+			})
+		]
+	});
+};
+// src/views/BatchStockView.tsx
+var ADD_REASON_PRESETS = [
+	"Purchase Extra",
+	"Customer Return",
+	"Physical Audit Surplus",
+	"Opening Stock"
+];
+var REDUCE_REASON_PRESETS = [
+	"Damage",
+	"Expired",
+	"Leakage",
+	"Manual Correction"
+];
+var INPUT_CLS$4 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
+var LABEL_CLS$4 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+var BatchStockView = () => {
+	const { activeFirm, workspace, isPharmacy, itemLabel, itemNameLabel, activeFy, stockFilter, setStockFilter, adjustBatchStock, updateBatchRack, showToast } = useApp();
+	const [search, setSearch] = (0, import_react.useState)("");
+	const [viewMode, setViewMode] = (0, import_react.useState)("cards");
+	const [detailBatchId, setDetailBatchId] = (0, import_react.useState)(null);
+	const [stockPreviewOpen, setStockPreviewOpen] = (0, import_react.useState)(false);
+	const [adjustingBatch, setAdjustingBatch] = (0, import_react.useState)(null);
+	const [adjustMode, setAdjustMode] = (0, import_react.useState)("add");
+	const [adjQty, setAdjQty] = (0, import_react.useState)(1);
+	const [adjReason, setAdjReason] = (0, import_react.useState)("Purchase Extra");
+	const [rackBatch, setRackBatch] = (0, import_react.useState)(null);
+	const [rackInput, setRackInput] = (0, import_react.useState)("");
+	const stockCols = workspace.columnProfiles.stock || [];
+	const showBatchExpiry = isPharmacy || Boolean(stockCols.find((c) => c.id === "batchExpiry")?.visible);
+	const resolveBatchDetails = (b) => {
+		const med = workspace.medicines.find((m) => m.id === b.medicineId) || workspace.medicines.find((m) => normText(m.name) === normText(b.medicineName));
+		let matchedSupplier = b.supplierName || "";
+		let matchedOldMrp = b.oldMrp ?? 0;
+		let matchedHsn = b.hsn || "";
+		let matchedGst = b.gstPercent;
+		let matchedPack = b.pack || "";
+		let matchedSchedule = b.schedule;
+		if (!matchedSupplier || !matchedHsn || matchedGst === void 0 || !matchedPack) for (const pur of workspace.purchaseEntries) {
+			const line = pur.items.find((li) => normText(li.medicineName) === normText(b.medicineName) && (!b.batchNo || !li.batchNo || normText(li.batchNo) === normText(b.batchNo)));
+			if (line) {
+				if (!matchedSupplier) matchedSupplier = pur.supplierName || "";
+				if (!matchedOldMrp && line.oldMrp) matchedOldMrp = line.oldMrp;
+				if (!matchedHsn && line.hsn) matchedHsn = line.hsn;
+				if (matchedGst === void 0 && line.gstPercent !== void 0) matchedGst = line.gstPercent;
+				if (!matchedPack && line.pack) matchedPack = line.pack;
+				if (!matchedSchedule && line.schedule) matchedSchedule = line.schedule;
+				break;
+			}
+		}
+		const effectiveOldMrp = matchedOldMrp || med?.oldMrp || 0;
+		const effectiveSellingRate = b.saleRate ?? med?.saleRate ?? b.mrp;
+		const effectiveHsn = matchedHsn || med?.hsn || "—";
+		const effectiveGst = matchedGst ?? med?.gstPercent ?? 0;
+		const effectivePack = matchedPack || med?.pack || "—";
+		const effectiveCompany = b.manufacturer || med?.manufacturer || "—";
+		const effectiveSchedule = matchedSchedule || med?.schedule || "None";
+		const effectiveRack = b.rackLocation || med?.rackLocation || "";
+		return {
+			batch: b,
+			itemName: b.medicineName,
+			batchNo: b.batchNo || "—",
+			expiry: b.expiry || "—",
+			avail: b.avail,
+			purRate: b.ptr,
+			sellingRate: effectiveSellingRate,
+			mrp: b.mrp,
+			oldMrp: effectiveOldMrp,
+			hsn: effectiveHsn,
+			gstPercent: effectiveGst,
+			pack: effectivePack,
+			company: effectiveCompany,
+			schedule: effectiveSchedule,
+			stockValue: Math.round(b.avail * b.ptr * 100) / 100,
+			supplier: matchedSupplier || "—",
+			rack: effectiveRack,
+			reorderLevel: med?.reorderLevel ?? 60
+		};
+	};
+	const existingRacks = (0, import_react.useMemo)(() => {
+		const set = /* @__PURE__ */ new Set();
+		workspace.medicines.forEach((m) => {
+			if (m.rackLocation?.trim()) set.add(m.rackLocation.trim());
+		});
+		workspace.batches.forEach((b) => {
+			if (b.rackLocation?.trim()) set.add(b.rackLocation.trim());
+		});
+		return Array.from(set).sort();
+	}, [workspace.medicines, workspace.batches]);
+	const totalValuePtr = (0, import_react.useMemo)(() => workspace.batches.reduce((acc, b) => acc + b.avail * b.ptr, 0), [workspace.batches]);
+	const counts = (0, import_react.useMemo)(() => {
+		const nearExpiry = workspace.batches.filter((b) => isNearExpiry(b.expiry)).length;
+		const expired = workspace.batches.filter((b) => isExpired(b.expiry)).length;
+		const lowStock = workspace.batches.filter((b) => {
+			const med = workspace.medicines.find((m) => m.id === b.medicineId);
+			return b.avail < (med?.reorderLevel ?? 60);
+		}).length;
+		return {
+			all: workspace.batches.length,
+			nearExpiry,
+			lowStock,
+			expired
+		};
+	}, [workspace.batches, workspace.medicines]);
+	const filteredBatches = (0, import_react.useMemo)(() => {
+		const q = search.trim().toLowerCase();
+		return workspace.batches.filter((b) => {
+			if (showBatchExpiry && stockFilter === "near-expiry" && !isNearExpiry(b.expiry)) return false;
+			if (showBatchExpiry && stockFilter === "expired" && !isExpired(b.expiry)) return false;
+			if (stockFilter === "low-stock") {
+				const med = workspace.medicines.find((m) => m.id === b.medicineId);
+				if (b.avail >= (med?.reorderLevel ?? 60)) return false;
+			}
+			if (!q) return true;
+			const med = workspace.medicines.find((m) => m.id === b.medicineId);
+			const rack = (b.rackLocation || med?.rackLocation || "").toLowerCase();
+			return b.medicineName.toLowerCase().includes(q) || b.batchNo.toLowerCase().includes(q) || b.manufacturer.toLowerCase().includes(q) || (b.supplierName || "").toLowerCase().includes(q) || rack.includes(q);
+		});
+	}, [
+		workspace.batches,
+		workspace.medicines,
+		stockFilter,
+		search,
+		showBatchExpiry
+	]);
+	const resolvedFilteredRows = (0, import_react.useMemo)(() => filteredBatches.map(resolveBatchDetails), [
+		filteredBatches,
+		workspace.medicines,
+		workspace.purchaseEntries
+	]);
+	const filteredTotalQty = (0, import_react.useMemo)(() => resolvedFilteredRows.reduce((sum, r) => sum + r.avail, 0), [resolvedFilteredRows]);
+	const filteredTotalValue = (0, import_react.useMemo)(() => resolvedFilteredRows.reduce((sum, r) => sum + r.stockValue, 0), [resolvedFilteredRows]);
+	const activeDetail = (0, import_react.useMemo)(() => {
+		if (!detailBatchId) return null;
+		const found = workspace.batches.find((b) => b.id === detailBatchId);
+		return found ? resolveBatchDetails(found) : null;
+	}, [
+		detailBatchId,
+		workspace.batches,
+		workspace.medicines,
+		workspace.purchaseEntries
+	]);
+	const buildStockExportData = () => {
+		return {
+			headers: [
+				"#",
+				itemNameLabel,
+				"Batch No",
+				"Expiry Date",
+				"Stock Qty",
+				"Pur Rate",
+				"Sale Rate",
+				"MRP",
+				"Old MRP",
+				"HSN",
+				"GST %",
+				"Pack",
+				"Company",
+				...isPharmacy ? ["Schedule"] : [],
+				"Supplier",
+				"Rack",
+				"Stock Value"
+			],
+			rows: resolvedFilteredRows.map((r, idx) => [
+				idx + 1,
+				r.itemName,
+				r.batchNo,
+				r.expiry,
+				r.avail,
+				Number(r.purRate.toFixed(2)),
+				Number(r.sellingRate.toFixed(2)),
+				Number(r.mrp.toFixed(2)),
+				r.oldMrp > 0 ? Number(r.oldMrp.toFixed(2)) : "-",
+				r.hsn,
+				`${r.gstPercent}%`,
+				r.pack,
+				r.company,
+				...isPharmacy ? [r.schedule === "None" ? "-" : r.schedule] : [],
+				r.supplier,
+				r.rack || "-",
+				Number(r.stockValue.toFixed(2))
+			])
+		};
+	};
+	const buildStockPDFBlob = () => {
+		const pdfHeaders = [
+			"#",
+			itemNameLabel,
+			"Batch",
+			"Expiry",
+			"Qty",
+			"Pur Rate",
+			"MRP",
+			"Old MRP",
+			"Stock Value"
+		];
+		const pdfRows = resolvedFilteredRows.map((r, idx) => [
+			idx + 1,
+			r.itemName,
+			r.batchNo,
+			r.expiry,
+			r.avail,
+			r.purRate.toFixed(2),
+			r.mrp.toFixed(2),
+			r.oldMrp > 0 ? r.oldMrp.toFixed(2) : "-",
+			r.stockValue.toFixed(2)
+		]);
+		return generateReportPDFBlob({
+			title: isPharmacy ? "Batch-Wise Stock Statement" : "Product Stock Statement",
+			firm: activeFirm,
+			periodLabel: activeFy === "ALL" ? "All Financial Years" : activeFy,
+			headers: pdfHeaders,
+			rows: pdfRows,
+			summaryPairs: [
+				{
+					label: "Total Batches / SKUs",
+					value: String(resolvedFilteredRows.length)
+				},
+				{
+					label: "Total Stock Units",
+					value: String(filteredTotalQty)
+				},
+				{
+					label: "Total Stock Value (PTR)",
+					value: `Rs. ${filteredTotalValue.toLocaleString("en-IN", {
+						minimumFractionDigits: 2,
+						maximumFractionDigits: 2
+					})}`
+				}
+			]
+		});
+	};
+	const handleDownloadStockPDF = async () => {
+		try {
+			const blob = buildStockPDFBlob();
+			const filename = `${activeFirm.initials}_Batch_Stock_Report.pdf`;
+			await downloadPDFBlob(filename, blob);
+			showToast(`Downloaded ${filename}`);
+		} catch {
+			showToast("Unable to generate Stock PDF");
+		}
+	};
+	const handleDownloadStockExcel = () => {
+		try {
+			const { headers, rows } = buildStockExportData();
+			const filename = `${activeFirm.initials}_Batch_Stock_Report.xlsx`;
+			downloadExcelXLSX(filename, [{
+				name: "Batch Stock",
+				headers,
+				rows
+			}]);
+			showToast(`Downloaded ${filename}`);
+		} catch {
+			showToast("Unable to generate Stock Excel");
+		}
+	};
+	const handleShareStockPDF = async () => {
+		try {
+			const blob = buildStockPDFBlob();
+			const filename = `${activeFirm.initials}_Batch_Stock_Report.pdf`;
+			const result = await shareFileNatively(filename, blob, `${activeFirm.name} · Batch Stock Report`, `Total Stock Value: ${formatINR(filteredTotalValue)} (${resolvedFilteredRows.length} batches)`);
+			showToast(result === "shared" ? "Shared Stock PDF" : `Downloaded ${filename} to share`);
+		} catch {
+			showToast("Unable to share Stock PDF");
+		}
+	};
+	const handleShareStockExcel = async () => {
+		try {
+			const { headers, rows } = buildStockExportData();
+			const blob = buildExcelWorkbookBlob([{
+				name: "Batch Stock",
+				headers,
+				rows
+			}]);
+			const filename = `${activeFirm.initials}_Batch_Stock_Report.xlsx`;
+			const result = await shareFileNatively(filename, blob, `${activeFirm.name} · Batch Stock Excel`, `Total Stock Value: ${formatINR(filteredTotalValue)} (${resolvedFilteredRows.length} batches)`);
+			showToast(result === "shared" ? "Shared Stock Excel" : `Downloaded ${filename} to share`);
+		} catch {
+			showToast("Unable to share Stock Excel");
+		}
+	};
+	const openStockModal = (batch, mode) => {
+		setAdjustingBatch(batch);
+		setAdjustMode(mode);
+		setAdjQty(1);
+		setAdjReason(mode === "add" ? ADD_REASON_PRESETS[0] : REDUCE_REASON_PRESETS[0]);
+	};
+	const openRackModal = (batch, currentRack) => {
+		setRackBatch(batch);
+		setRackInput(currentRack);
+	};
+	const computedNewAvail = adjustingBatch ? adjustMode === "add" ? adjustingBatch.avail + Math.max(0, Math.round(adjQty)) : Math.max(0, adjustingBatch.avail - Math.max(0, Math.round(adjQty))) : 0;
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
+		title: isPharmacy ? "Batch-Wise Stock" : "Product Stock / Inventory",
+		subtitle: isPharmacy ? `FEFO Active · ${workspace.batches.length} Batches` : `${workspace.batches.length} Active Stock SKUs`,
+		backTo: "dashboard",
+		showBottomNav: true,
+		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+			className: "px-2.5 py-1 rounded-full bg-light-secondary text-light-on-secondary text-label-sm tabular-nums",
+			children: [formatLakhs(totalValuePtr), " Value"]
+		}),
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "relative",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-title-md",
+					"aria-hidden": "true",
+					children: "search"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+					type: "search",
+					value: search,
+					onChange: (e) => setSearch(e.target.value),
+					placeholder: isPharmacy ? "Search medicine, batch, rack/shelf, supplier, manufacturer..." : "Search product name, brand, supplier, rack/shelf...",
+					className: "w-full min-h-[48px] pl-11 pr-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "flex gap-1.5 overflow-x-auto pb-1",
+				children: (showBatchExpiry ? [
+					{
+						id: "all",
+						label: `All (${counts.all})`,
+						activeCls: "bg-light-primary text-light-on-primary",
+						idleCls: "bg-light-surface-container text-light-on-surface-variant"
+					},
+					{
+						id: "near-expiry",
+						label: `Near Expiry (${counts.nearExpiry})`,
+						activeCls: "bg-warning text-on-warning",
+						idleCls: "bg-warning-container text-on-warning-container"
+					},
+					{
+						id: "low-stock",
+						label: `Low Stock (${counts.lowStock})`,
+						activeCls: "bg-light-error text-light-on-error",
+						idleCls: "bg-light-error-container text-light-on-error-container"
+					},
+					{
+						id: "expired",
+						label: `Expired (${counts.expired})`,
+						activeCls: "bg-light-inverse-surface text-light-inverse-on-surface",
+						idleCls: "bg-light-surface-container text-light-on-surface-variant"
+					}
+				] : [{
+					id: "all",
+					label: `All Products (${counts.all})`,
+					activeCls: "bg-light-primary text-light-on-primary",
+					idleCls: "bg-light-surface-container text-light-on-surface-variant"
+				}, {
+					id: "low-stock",
+					label: `Low Stock (${counts.lowStock})`,
+					activeCls: "bg-light-error text-light-on-error",
+					idleCls: "bg-light-error-container text-light-on-error-container"
+				}]).map((f) => {
+					const active = stockFilter === f.id;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setStockFilter(f.id),
+						className: `px-3.5 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${active ? f.activeCls : f.idleCls}`,
+						children: f.label
+					}, f.id);
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "flex flex-col gap-2.5 p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "inline-flex p-0.5 rounded-xl bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => setViewMode("cards"),
+							className: `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-semibold transition-colors ${viewMode === "cards" ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary shadow-sm" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[17px]",
+								"aria-hidden": "true",
+								children: "grid_view"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Card / Item View" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => setViewMode("table"),
+							className: `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-semibold transition-colors ${viewMode === "table" ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary shadow-sm" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[17px]",
+								"aria-hidden": "true",
+								children: "table_rows"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "All Stock Full Table" })]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums",
+						children: [
+							"Showing ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: resolvedFilteredRows.length }),
+							" · ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: filteredTotalQty }),
+							" units ·",
+							" ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: formatINR(filteredTotalValue) })
+						]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center gap-1.5",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								setStockPreviewOpen(true);
+							},
+							className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[12px] font-semibold",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[16px]",
+								"aria-hidden": "true",
+								children: "visibility"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleDownloadStockPDF();
+							},
+							className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-light-primary text-light-on-primary text-[12px] font-semibold",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[16px]",
+								"aria-hidden": "true",
+								children: "picture_as_pdf"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "PDF" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleDownloadStockExcel();
+							},
+							className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[12px] font-semibold",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[16px]",
+								"aria-hidden": "true",
+								children: "table_view"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Excel" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleShareStockPDF();
+							},
+							className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-[12px] font-semibold",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[16px]",
+								"aria-hidden": "true",
+								children: "share"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share PDF" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleShareStockExcel();
+							},
+							className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-[12px] font-semibold",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[16px]",
+								"aria-hidden": "true",
+								children: "ios_share"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share Excel" })]
+						})
+					]
+				})]
+			}),
+			viewMode === "cards" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "grid grid-cols-1 md:grid-cols-2 gap-3",
+				children: [resolvedFilteredRows.map((detail) => {
+					const b = detail.batch;
+					const expired = isExpired(b.expiry);
+					const nearExp = isNearExpiry(b.expiry);
+					const isLow = b.avail < detail.reorderLevel;
+					const effectiveRack = detail.rack;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+						onClick: () => setDetailBatchId(b.id),
+						className: "cursor-pointer p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary/60 transition-colors flex flex-col gap-3",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-start justify-between gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "min-w-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+										className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate",
+										children: b.medicineName
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+										className: "text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+										children: [detail.company, showBatchExpiry && b.batchNo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [" · Batch ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-mono text-light-primary dark:text-dark-primary",
+											children: b.batchNo
+										})] })]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex flex-col items-end gap-1 shrink-0",
+									children: [showBatchExpiry && b.expiry ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: `px-2 py-0.5 rounded text-label-sm ${expired ? "bg-light-error-container text-light-on-error-container animate-alert-pulse" : nearExp ? "bg-warning-container text-on-warning-container animate-alert-amber-pulse" : "bg-success-container text-on-success-container"}`,
+										children: ["Exp ", b.expiry]
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `px-2 py-0.5 rounded text-label-sm ${isLow ? "bg-warning-container text-on-warning-container animate-alert-amber-pulse" : "bg-success-container text-on-success-container"}`,
+										children: isLow ? "Low Stock" : "In Stock"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: (e) => {
+											e.stopPropagation();
+											openRackModal(b, effectiveRack);
+										},
+										className: `inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${effectiveRack ? "bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container" : "border-dashed border-light-outline-variant text-light-on-surface-variant hover:border-light-primary hover:text-light-primary"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-[13px]",
+											"aria-hidden": "true",
+											children: "shelves"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: effectiveRack ? `Rack: ${effectiveRack}` : "+ Rack" })]
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-4 gap-1 p-2.5 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container text-center tabular-nums",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+										children: "Open+Pur"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-semibold text-body-sm",
+										children: b.openPur
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+										children: "Sold+Free"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-semibold text-body-sm",
+										children: b.soldFree
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "block text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+										children: b.returnsAdj >= 0 ? "Return/Add" : "Reduced"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-semibold text-body-sm",
+										children: b.returnsAdj > 0 ? `+${b.returnsAdj}` : b.returnsAdj
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "block text-[11px] text-light-secondary dark:text-dark-secondary",
+										children: "Avail"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-bold text-body-md text-light-primary dark:text-dark-primary",
+										children: b.avail
+									})] })
+								]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-wrap items-center justify-between gap-2 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex flex-wrap items-center gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+										"MRP ₹",
+										b.mrp.toFixed(2),
+										" · PTR ₹",
+										b.ptr.toFixed(2)
+									] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: `font-medium ${expired ? "text-light-error" : nearExp ? "text-light-secondary dark:text-dark-secondary" : isLow ? "text-warning" : "text-success dark:text-dark-secondary"}`,
+										children: [
+											"·",
+											" ",
+											expired ? "Expired" : nearExp ? `FEFO #${b.fefoRank ?? 1}` : isLow ? "Low Stock" : "Healthy"
+										]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-0.5 text-[11.5px] font-semibold text-light-primary dark:text-dark-primary",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Details" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[15px]",
+										"aria-hidden": "true",
+										children: "chevron_right"
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: (e) => {
+										e.stopPropagation();
+										openStockModal(b, "add");
+									},
+									className: "min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-success-container text-on-success-container border border-success/30 text-label-md font-semibold hover:opacity-90 transition-opacity",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-title-md",
+										"aria-hidden": "true",
+										children: "add_circle"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "+ Add Stock" })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: (e) => {
+										e.stopPropagation();
+										openStockModal(b, "reduce");
+									},
+									className: "min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold hover:opacity-90 transition-opacity",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-title-md",
+										"aria-hidden": "true",
+										children: "remove_circle"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "− Reduce Stock" })]
+								})]
+							})
+						]
+					}, b.id);
+				}), resolvedFilteredRows.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "col-span-full p-6 rounded-xl border border-dashed border-light-outline-variant text-center text-body-md text-light-on-surface-variant",
+					children: "No batches match this filter."
+				})]
+			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "overflow-x-auto",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
+						className: "w-full text-left border-collapse text-[12px] tabular-nums",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", {
+								className: "bg-light-primary text-light-on-primary",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5",
+										children: "#"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5 min-w-[150px]",
+										children: itemNameLabel
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5",
+										children: "Batch No"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5",
+										children: "Expiry Date"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5 text-right",
+										children: "Stock Qty"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5 text-right",
+										children: "Pur Rate"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5 text-right",
+										children: "MRP"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5 text-right",
+										children: "Old MRP"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2.5 px-2.5 text-right",
+										children: "Stock Value"
+									})
+								] })
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tbody", {
+								className: "divide-y divide-light-outline-variant/60 dark:divide-dark-outline-variant/60",
+								children: [resolvedFilteredRows.map((r, idx) => {
+									const expired = isExpired(r.batch.expiry);
+									const nearExp = isNearExpiry(r.batch.expiry);
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+										onClick: () => setDetailBatchId(r.batch.id),
+										className: "cursor-pointer hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2.5 px-2.5 text-light-on-surface-variant",
+												children: idx + 1
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
+												className: "py-2.5 px-2.5",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "font-semibold text-light-on-surface dark:text-dark-on-surface block",
+													children: r.itemName
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "text-[10.5px] text-light-on-surface-variant",
+													children: [r.company, r.rack ? ` · Rack ${r.rack}` : ""]
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2.5 px-2.5 font-mono text-light-primary dark:text-dark-primary",
+												children: r.batchNo
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2.5 px-2.5",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: `px-1.5 py-0.5 rounded text-[11px] font-semibold ${expired ? "bg-light-error-container text-light-on-error-container" : nearExp ? "bg-warning-container text-on-warning-container" : "text-light-on-surface dark:text-dark-on-surface"}`,
+													children: r.expiry
+												})
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2.5 px-2.5 text-right font-bold text-light-primary dark:text-dark-primary",
+												children: r.avail
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2.5 px-2.5 text-right",
+												children: formatINR(r.purRate)
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2.5 px-2.5 text-right",
+												children: formatINR(r.mrp)
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2.5 px-2.5 text-right text-light-on-surface-variant",
+												children: r.oldMrp > 0 ? formatINR(r.oldMrp) : "—"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2.5 px-2.5 text-right font-bold",
+												children: formatINR(r.stockValue)
+											})
+										]
+									}, r.batch.id);
+								}), resolvedFilteredRows.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("tr", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+									colSpan: 9,
+									className: "py-8 text-center text-light-on-surface-variant",
+									children: "No stock items match this filter."
+								}) })]
+							}),
+							resolvedFilteredRows.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("tfoot", {
+								className: "bg-light-surface-container dark:bg-dark-surface-container font-bold border-t-2 border-light-outline-variant dark:border-dark-outline-variant",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
+										colSpan: 4,
+										className: "py-2.5 px-2.5 text-right",
+										children: [
+											"Total (",
+											resolvedFilteredRows.length,
+											" ",
+											itemLabel,
+											"s)"
+										]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+										className: "py-2.5 px-2.5 text-right text-light-primary dark:text-dark-primary",
+										children: filteredTotalQty
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", { colSpan: 3 }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+										className: "py-2.5 px-2.5 text-right text-light-primary dark:text-dark-primary",
+										children: formatINR(filteredTotalValue)
+									})
+								] })
+							})
+						]
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "px-3 py-2 text-[11px] text-light-on-surface-variant border-t border-light-outline-variant/60",
+					children: "Tap any row to view complete item details (HSN, GST %, Pack, Selling Rate, Supplier, Schedule, and Quick Stock Adjust)."
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+					className: "font-body text-title-md text-light-primary dark:text-dark-primary",
+					children: "Recent Stock Movement"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex flex-col gap-2.5 divide-y divide-light-outline-variant/60 dark:divide-dark-outline-variant/60",
+					children: workspace.stockMovements.slice(0, 8).map((mov) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "pt-2 first:pt-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-body-sm font-medium",
+							children: [
+								mov.title,
+								" ·",
+								" ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: mov.isPositive ? "text-success dark:text-dark-secondary" : "text-light-error dark:text-dark-error",
+									children: mov.deltaText
+								})
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+							children: mov.detail
+						})]
+					}, mov.id))
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: Boolean(activeDetail),
+				title: activeDetail ? activeDetail.itemName : "Stock Item Details",
+				subtitle: activeDetail ? `Batch: ${activeDetail.batchNo} · Exp: ${activeDetail.expiry}` : void 0,
+				onClose: () => setDetailBatchId(null),
+				fullScreenMobile: true,
+				maxWidthClass: "max-w-xl",
+				stickyFooter: activeDetail && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "grid grid-cols-3 gap-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => {
+								const b = activeDetail.batch;
+								setDetailBatchId(null);
+								openStockModal(b, "add");
+							},
+							className: "min-h-[46px] rounded-xl bg-success text-white text-[13px] font-bold inline-flex items-center justify-center gap-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "add_circle"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "+ Add" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => {
+								const b = activeDetail.batch;
+								setDetailBatchId(null);
+								openStockModal(b, "reduce");
+							},
+							className: "min-h-[46px] rounded-xl bg-light-error text-white text-[13px] font-bold inline-flex items-center justify-center gap-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "remove_circle"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "− Reduce" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => {
+								const b = activeDetail.batch;
+								const rk = activeDetail.rack;
+								setDetailBatchId(null);
+								openRackModal(b, rk);
+							},
+							className: "min-h-[46px] rounded-xl bg-light-secondary-container text-light-on-secondary-container text-[13px] font-bold inline-flex items-center justify-center gap-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "shelves"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Rack" })]
+						})
+					]
+				}),
+				children: activeDetail && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-3.5 pb-2 tabular-nums",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "p-3.5 rounded-xl bg-light-primary/8 dark:bg-dark-primary/15 border border-light-primary/20",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[11.5px] font-semibold text-light-on-surface-variant",
+									children: "Available Stock Qty"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "block font-headline text-[24px] font-bold text-light-primary dark:text-dark-primary mt-0.5",
+									children: [activeDetail.avail, " Units"]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-300",
+									children: "Total Stock Value (PTR)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block font-headline text-[22px] font-bold text-emerald-800 dark:text-emerald-200 mt-0.5",
+									children: formatINR(activeDetail.stockValue)
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "grid grid-cols-2 gap-2.5 text-[13px]",
+							children: [
+								{
+									label: itemNameLabel,
+									value: activeDetail.itemName,
+									full: true
+								},
+								{
+									label: "Batch Number",
+									value: activeDetail.batchNo,
+									mono: true
+								},
+								{
+									label: "Expiry Date",
+									value: activeDetail.expiry
+								},
+								{
+									label: "Purchase Rate (PTR)",
+									value: formatINR(activeDetail.purRate)
+								},
+								{
+									label: "Selling Rate",
+									value: formatINR(activeDetail.sellingRate)
+								},
+								{
+									label: "MRP",
+									value: formatINR(activeDetail.mrp)
+								},
+								{
+									label: "Old MRP",
+									value: activeDetail.oldMrp > 0 ? formatINR(activeDetail.oldMrp) : "—"
+								},
+								{
+									label: "HSN Code",
+									value: activeDetail.hsn,
+									mono: true
+								},
+								{
+									label: "GST %",
+									value: `${activeDetail.gstPercent}%`
+								},
+								{
+									label: "Pack",
+									value: activeDetail.pack
+								},
+								{
+									label: "Company / Mfg",
+									value: activeDetail.company
+								},
+								...isPharmacy ? [{
+									label: "Drug Schedule",
+									value: activeDetail.schedule === "None" ? "None" : activeDetail.schedule === "OTC" ? "General / OTC" : `Schedule ${activeDetail.schedule}`
+								}] : [],
+								{
+									label: "Rack / Shelf",
+									value: activeDetail.rack || "Not Assigned",
+									mono: true
+								},
+								{
+									label: "Supplier",
+									value: activeDetail.supplier,
+									full: !isPharmacy
+								}
+							].map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: `p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant/60 ${row.full ? "col-span-2" : ""}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[11px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
+									children: row.label
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: `block mt-0.5 font-semibold text-light-on-surface dark:text-dark-on-surface ${row.mono ? "font-mono" : ""}`,
+									children: row.value
+								})]
+							}, row.label))
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-3 gap-2 p-3 rounded-xl bg-light-surface-container dark:bg-dark-surface-container text-center text-[12px]",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[10.5px] text-light-on-surface-variant",
+									children: "Open + Purchase"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-bold",
+									children: activeDetail.batch.openPur
+								})] }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[10.5px] text-light-on-surface-variant",
+									children: "Sold + Free"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-bold",
+									children: activeDetail.batch.soldFree
+								})] }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[10.5px] text-light-on-surface-variant",
+									children: "Adjustments"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-bold",
+									children: activeDetail.batch.returnsAdj > 0 ? `+${activeDetail.batch.returnsAdj}` : activeDetail.batch.returnsAdj
+								})] })
+							]
+						})
+					]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: stockPreviewOpen,
+				title: isPharmacy ? "Batch-Wise Stock Preview" : "Product Stock Preview",
+				subtitle: `${activeFirm.name} · Read-Only Stock Statement`,
+				onClose: () => setStockPreviewOpen(false),
+				fullScreenMobile: true,
+				maxWidthClass: "max-w-4xl",
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "grid grid-cols-2 sm:grid-cols-4 gap-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleDownloadStockPDF();
+							},
+							className: "min-h-[46px] px-3 rounded-xl bg-light-primary text-light-on-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "picture_as_pdf"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "PDF" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleDownloadStockExcel();
+							},
+							className: "min-h-[46px] px-3 rounded-xl bg-emerald-600 text-white text-[13px] font-bold inline-flex items-center justify-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "table_view"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Excel" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								window.print();
+							},
+							className: "min-h-[46px] px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-[13px] font-bold inline-flex items-center justify-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "print"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Print" })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleShareStockPDF();
+							},
+							className: "min-h-[46px] px-3 rounded-xl bg-[#16A34A] text-white text-[13px] font-bold inline-flex items-center justify-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "share"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share PDF" })]
+						})
+					]
+				}),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+					className: "print-only-sheet bg-white text-slate-900 border-2 border-slate-300 rounded-xl p-4 sm:p-5 flex flex-col gap-4 shadow-sm",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "font-headline text-[16px] font-bold uppercase text-[#1E3A8A]",
+								children: activeFirm.name
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[11.5px] text-slate-600",
+								children: activeFirm.address
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "font-mono text-[10.5px] text-slate-700 mt-0.5",
+								children: [
+									"GSTIN: ",
+									activeFirm.gstin || "URP",
+									isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ""
+								]
+							})
+						] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "text-right shrink-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "inline-block px-2.5 py-1 rounded bg-[#1E3A8A] text-white text-[10.5px] font-bold uppercase",
+								children: "STOCK STATEMENT"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-[11px] text-slate-600 mt-1",
+								children: ["FY: ", activeFy === "ALL" ? "All Years" : activeFy]
+							})]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "overflow-x-auto",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
+							className: "w-full text-left border-collapse text-[11.5px] tabular-nums",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+									className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2",
+											children: "#"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2",
+											children: itemNameLabel
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2",
+											children: "Batch No"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2",
+											children: "Expiry"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2 text-right",
+											children: "Qty"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2 text-right",
+											children: "Pur Rate"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2 text-right",
+											children: "MRP"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2 text-right",
+											children: "Old MRP"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+											className: "py-2 px-2 text-right",
+											children: "Stock Value"
+										})
+									]
+								}) }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
+									className: "divide-y divide-slate-200",
+									children: resolvedFilteredRows.map((r, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2",
+											children: idx + 1
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2 font-semibold",
+											children: r.itemName
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2 font-mono",
+											children: r.batchNo
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2",
+											children: r.expiry
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2 text-right font-bold",
+											children: r.avail
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2 text-right",
+											children: formatINR(r.purRate)
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2 text-right",
+											children: formatINR(r.mrp)
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2 text-right",
+											children: r.oldMrp > 0 ? formatINR(r.oldMrp) : "—"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-1.5 px-2 text-right font-bold",
+											children: formatINR(r.stockValue)
+										})
+									] }, r.batch.id))
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tfoot", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+									className: "bg-slate-100 font-bold border-t-2 border-slate-300",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
+											colSpan: 4,
+											className: "py-2 px-2 text-right",
+											children: [
+												"Total (",
+												resolvedFilteredRows.length,
+												" Items)"
+											]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-2 px-2 text-right text-[#1E3A8A]",
+											children: filteredTotalQty
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", { colSpan: 3 }),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+											className: "py-2 px-2 text-right text-[#1E3A8A]",
+											children: formatINR(filteredTotalValue)
+										})
+									]
+								}) })
+							]
+						})
+					})]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: Boolean(adjustingBatch),
+				title: adjustMode === "add" ? "+ Add Stock" : "− Reduce Stock",
+				subtitle: adjustingBatch ? `${adjustingBatch.medicineName}${adjustingBatch.batchNo ? ` · Batch ${adjustingBatch.batchNo}` : ""}` : void 0,
+				onClose: () => setAdjustingBatch(null),
+				fullScreenMobile: true,
+				maxWidthClass: "max-w-lg",
+				stickyFooter: adjustingBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between gap-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "min-w-0 tabular-nums",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block text-[12px] font-medium text-light-on-surface-variant",
+								children: "New Available Stock"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: `block font-headline text-headline-sm font-bold ${adjustMode === "add" ? "text-success" : "text-light-error"}`,
+								children: [computedNewAvail, " Units"]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "block text-[11px] text-light-on-surface-variant",
+								children: [
+									"Current: ",
+									adjustingBatch.avail,
+									" (",
+									adjustMode === "add" ? "+" : "−",
+									Math.max(0, Math.round(adjQty)),
+									")"
+								]
+							})
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "submit",
+						form: "stock-adjust-form",
+						className: `min-h-[50px] px-6 rounded-xl text-title-sm font-bold shadow-sm shrink-0 ${adjustMode === "add" ? "bg-success text-white" : "bg-light-error text-light-on-error"}`,
+						children: adjustMode === "add" ? "Add Stock" : "Reduce Stock"
+					})]
+				}),
+				children: adjustingBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					id: "stock-adjust-form",
+					onSubmit: (e) => {
+						e.preventDefault();
+						const qty = Math.max(0, Math.round(adjQty));
+						if (qty > 0) {
+							const delta = adjustMode === "add" ? qty : -qty;
+							adjustBatchStock(adjustingBatch.id, delta, adjReason.trim() || (adjustMode === "add" ? "Stock Added" : "Stock Reduced"));
+						}
+						setAdjustingBatch(null);
+					},
+					className: "flex flex-col gap-4 pb-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 text-body-sm flex items-center justify-between gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-semibold text-light-on-surface dark:text-dark-on-surface",
+								children: adjustingBatch.medicineName
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-[12px] text-light-on-surface-variant mt-0.5 tabular-nums",
+								children: [
+									"Current Avail: ",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: adjustingBatch.avail }),
+									" → New Avail:",
+									" ",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+										className: adjustMode === "add" ? "text-success" : "text-light-error",
+										children: computedNewAvail
+									})
+								]
+							})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `px-2.5 py-1 rounded-lg text-label-sm font-semibold shrink-0 ${adjustMode === "add" ? "bg-success-container text-on-success-container" : "bg-light-error-container text-light-on-error-container"}`,
+								children: adjustMode === "add" ? "+ ADD" : "− REDUCE"
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$4,
+								children: adjustMode === "add" ? "Quantity to Add *" : "Quantity to Reduce *"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "number",
+								min: 1,
+								max: adjustMode === "reduce" ? Math.max(1, adjustingBatch.avail) : void 0,
+								required: true,
+								value: adjQty,
+								onChange: (e) => setAdjQty(Math.max(1, Number(e.target.value))),
+								className: `${INPUT_CLS$4} font-bold tabular-nums`
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-col gap-2",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$4,
+									children: "Reason"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "flex flex-wrap gap-2",
+									children: (adjustMode === "add" ? ADD_REASON_PRESETS : REDUCE_REASON_PRESETS).map((preset) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setAdjReason(preset),
+										className: `min-h-[36px] px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors ${adjReason === preset ? adjustMode === "add" ? "bg-success text-white border-success" : "bg-light-error text-white border-light-error" : "bg-light-surface-container dark:bg-dark-surface-container border-light-outline-variant text-light-on-surface-variant"}`,
+										children: preset
+									}, preset))
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: adjReason,
+									onChange: (e) => setAdjReason(e.target.value),
+									placeholder: "Enter custom reason...",
+									className: INPUT_CLS$4
+								})
+							]
+						})
+					]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: Boolean(rackBatch),
+				title: "Assign Rack / Shelf Location",
+				subtitle: rackBatch ? `${rackBatch.medicineName}${rackBatch.batchNo ? ` · Batch ${rackBatch.batchNo}` : ""}` : void 0,
+				onClose: () => setRackBatch(null),
+				fullScreenMobile: true,
+				maxWidthClass: "max-w-lg",
+				stickyFooter: rackBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => {
+							updateBatchRack(rackBatch.id, "");
+							setRackBatch(null);
+						},
+						className: "min-h-[50px] px-5 rounded-xl border border-light-outline-variant text-title-sm font-semibold",
+						children: "Clear"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "submit",
+						form: "rack-assign-form",
+						className: "flex-1 min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-title-sm font-bold shadow-sm",
+						children: "Save Rack Location"
+					})]
+				}),
+				children: rackBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					id: "rack-assign-form",
+					onSubmit: (e) => {
+						e.preventDefault();
+						updateBatchRack(rackBatch.id, rackInput.trim().toUpperCase());
+						setRackBatch(null);
+					},
+					className: "flex flex-col gap-4 pb-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-body-sm text-light-on-surface-variant",
+							children: [
+								"Assign or update optional rack / shelf location for ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: rackBatch.medicineName }),
+								". Syncs automatically with Item Master."
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$4,
+								children: "Rack / Shelf No."
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								value: rackInput,
+								onChange: (e) => setRackInput(e.target.value.toUpperCase()),
+								placeholder: "e.g. R1-A, Shelf 2, Cold-2",
+								className: `${INPUT_CLS$4} font-mono uppercase`,
+								autoFocus: true
+							})]
+						}),
+						existingRacks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-col gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$4,
+								children: "Existing Racks"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex flex-wrap gap-2",
+								children: existingRacks.slice(0, 12).map((rack) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => setRackInput(rack),
+									className: `min-h-[36px] px-3 py-1 rounded-lg text-[13px] font-mono border transition-colors ${rackInput === rack ? "bg-light-primary text-light-on-primary border-light-primary" : "bg-light-surface-container dark:bg-dark-surface-container border-light-outline-variant hover:border-light-primary"}`,
+									children: rack
+								}, rack))
+							})]
+						})
+					]
+				})
+			})
+		]
+	});
+};
+// src/views/MedicineMasterView.tsx
+var MedicineMasterView = () => {
+	const { activeFirm, isPharmacy, itemLabel, workspace, navigate, saveMedicine, language, showToast } = useApp();
+	const [search, setSearch] = (0, import_react.useState)("");
+	const [schFilter, setSchFilter] = (0, import_react.useState)("ALL");
+	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
+	const [rackItem, setRackItem] = (0, import_react.useState)(null);
+	const [rackInput, setRackInput] = (0, import_react.useState)("");
+	const existingRacks = (0, import_react.useMemo)(() => {
+		const set = /* @__PURE__ */ new Set();
+		workspace.medicines.forEach((m) => {
+			if (m.rackLocation?.trim()) set.add(m.rackLocation.trim());
+		});
+		return Array.from(set).sort();
+	}, [workspace.medicines]);
+	const filtered = (0, import_react.useMemo)(() => {
+		const q = search.trim().toLowerCase();
+		return workspace.medicines.filter((m) => {
+			if (isPharmacy && schFilter !== "ALL" && m.schedule !== schFilter) return false;
+			if (!q) return true;
+			return m.name.toLowerCase().includes(q) || m.genericSalt.toLowerCase().includes(q) || m.hsn.toLowerCase().includes(q) || m.barcode.includes(q) || m.code.toLowerCase().includes(q) || (m.rackLocation || "").toLowerCase().includes(q);
+		});
+	}, [
+		workspace.medicines,
+		search,
+		schFilter,
+		isPharmacy
+	]);
+	const getLiveStockMeta = (m) => {
+		const matched = workspace.batches.filter((b) => b.medicineId === m.id || normText(b.medicineName) === normText(m.name));
+		const totalStock = matched.length > 0 ? matched.reduce((sum, b) => sum + Math.max(0, b.avail), 0) : m.totalStock ?? 0;
+		const latest = matched[0];
+		return {
+			totalStock,
+			batchCount: matched.length,
+			latestBatch: latest?.batchNo || m.latestBatch || "",
+			latestExpiry: latest?.expiry || m.latestExpiry || ""
+		};
+	};
+	const handleExportCsv = () => {
+		if (isPharmacy) downloadCSV(`${activeFirm.initials}_Medicine_Master.csv`, [
+			"Code",
+			"Medicine Name",
+			"Generic Salt",
+			"Manufacturer",
+			"Pack",
+			"Rack/Shelf",
+			"HSN",
+			"GST%",
+			"MRP",
+			"Pur Rate",
+			"Sale Rate",
+			"Total Stock",
+			"Schedule"
+		], filtered.map((m) => [
+			m.code,
+			m.name,
+			m.genericSalt,
+			m.manufacturer,
+			m.pack,
+			m.rackLocation || "",
+			m.hsn,
+			m.gstPercent,
+			m.mrp,
+			m.purRate,
+			m.saleRate,
+			getLiveStockMeta(m).totalStock,
+			m.schedule
+		]));
+		else downloadCSV(`${activeFirm.initials}_Product_Master.csv`, [
+			"Code",
+			"Product Name",
+			"Description",
+			"Brand / Mfg",
+			"Pack / Unit",
+			"Rack/Shelf",
+			"HSN",
+			"GST%",
+			"MRP",
+			"Pur Rate",
+			"Sale Rate",
+			"Total Stock"
+		], filtered.map((m) => [
+			m.code,
+			m.name,
+			m.genericSalt,
+			m.manufacturer,
+			m.pack,
+			m.rackLocation || "",
+			m.hsn,
+			m.gstPercent,
+			m.mrp,
+			m.purRate,
+			m.saleRate,
+			getLiveStockMeta(m).totalStock
+		]));
+		showToast(`Exported ${itemLabel} Master CSV`);
+	};
+	const handleVoiceCreateItem = (transcript) => {
+		const parsed = parseItemMasterVoiceCommand(transcript);
+		if (!parsed.name) {
+			showToast(`Could not detect ${itemLabel.toLowerCase()} name — try again`);
+			return;
+		}
+		const mrp = parsed.mrp ?? 0;
+		const purRate = parsed.purRate ?? (mrp > 0 ? Math.round(mrp * .72 * 100) / 100 : 0);
+		const saleRate = parsed.saleRate ?? (mrp > 0 ? Math.round(mrp * .85 * 100) / 100 : 0);
+		const saved = saveMedicine({
+			name: parsed.name,
+			genericSalt: "",
+			code: `${isPharmacy ? "MED" : "PRD"}${149 + workspace.medicines.length}`,
+			pack: parsed.pack || (isPharmacy ? "1x10 Tab" : "1 Pc"),
+			manufacturer: parsed.manufacturer || "",
+			category: isPharmacy ? "Tablet / Cardiac" : "General Supply",
+			hsn: parsed.hsn || (isPharmacy ? "30049099" : ""),
+			gstPercent: parsed.gstPercent ?? (isPharmacy ? 12 : 18),
+			oldMrp: mrp,
+			mrp,
+			purRate,
+			saleRate,
+			schedule: "None",
+			barcode: "",
+			rackLocation: parsed.rackLocation || "",
+			minStock: 20,
+			reorderLevel: 50,
+			rxRequired: false,
+			active: true,
+			formType: isPharmacy ? "pharma" : "general"
+		});
+		setVoiceModalOpen(false);
+		showToast(`Voice added ${saved.name}${saved.rackLocation ? ` (Rack ${saved.rackLocation})` : ""}`);
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
+		title: `${itemLabel} Master`,
+		subtitle: `${workspace.medicines.length} Active SKUs · ${activeFirm.name}`,
+		backTo: "dashboard",
+		showBottomNav: true,
+		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center gap-1.5",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: () => setVoiceModalOpen(true),
+					className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-title-md",
+						"aria-hidden": "true",
+						children: "mic"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "hidden sm:inline",
+						children: "Voice"
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: handleExportCsv,
+					className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-title-md",
+						"aria-hidden": "true",
+						children: "upload_file"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "hidden sm:inline",
+						children: "Excel"
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: () => navigate("add-medicine", { medicineId: void 0 }),
+					className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-title-md",
+						"aria-hidden": "true",
+						children: "add"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add" })]
+				})
+			]
+		}),
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "relative",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-[20px]",
+					"aria-hidden": "true",
+					children: "search"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+					type: "search",
+					value: search,
+					onChange: (e) => setSearch(e.target.value),
+					placeholder: isPharmacy ? "Search brand, generic, rack/shelf, HSN, barcode..." : "Search product name, SKU code, rack/shelf, HSN...",
+					className: "w-full min-h-[48px] pl-10 pr-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
+				})]
+			}),
+			isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "flex gap-2 overflow-x-auto pb-1",
+				children: [
+					{
+						id: "ALL",
+						label: `All (${workspace.medicines.length})`,
+						cls: "bg-light-primary text-light-on-primary"
+					},
+					{
+						id: "None",
+						label: "None",
+						cls: "bg-light-surface-container text-light-on-surface-variant"
+					},
+					{
+						id: "H1",
+						label: "Schedule H1",
+						cls: "bg-light-secondary-container text-light-on-secondary-container"
+					},
+					{
+						id: "H",
+						label: "Schedule H",
+						cls: "bg-warning-container text-on-warning-container"
+					},
+					{
+						id: "X",
+						label: "Schedule X",
+						cls: "bg-light-error-container text-light-on-error-container"
+					},
+					{
+						id: "OTC",
+						label: "OTC",
+						cls: "bg-light-surface-container text-light-on-surface-variant"
+					}
+				].map((chip) => {
+					const active = schFilter === chip.id;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setSchFilter(chip.id),
+						className: `px-3 py-1 rounded-full text-label-sm whitespace-nowrap transition-opacity ${active ? `${chip.cls} ring-2 ring-light-primary/40` : `${chip.cls} opacity-80`}`,
+						children: chip.label
+					}, chip.id);
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", {
+				className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3",
+				children: filtered.map((m) => {
+					const stockMeta = getLiveStockMeta(m);
+					const isZero = stockMeta.totalStock <= 0;
+					const isLow = stockMeta.totalStock > 0 && stockMeta.totalStock < (m.reorderLevel || 50);
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+						onClick: () => navigate("add-medicine", { medicineId: m.id }),
+						className: "cursor-pointer p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary transition-colors flex flex-col gap-2",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-start justify-between gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "min-w-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+										className: "font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate",
+										children: m.name
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
+										children: m.genericSalt || m.category
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex flex-col items-end gap-1 shrink-0",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: `px-2 py-0.5 rounded text-[11px] font-bold tabular-nums ${isZero ? "bg-light-error-container text-light-on-error-container" : isLow ? "bg-warning-container text-on-warning-container" : "bg-success-container text-on-success-container"}`,
+											children: ["Stock: ", stockMeta.totalStock]
+										}),
+										isPharmacy ? m.schedule && m.schedule !== "None" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: `px-2 py-0.5 rounded text-label-sm ${m.schedule === "H1" ? "bg-light-secondary-container text-light-on-secondary-container" : m.schedule === "H" ? "bg-warning-container text-on-warning-container" : m.schedule === "X" ? "bg-light-error-container text-light-on-error-container" : "bg-light-surface-container text-light-on-surface-variant"}`,
+											children: m.schedule === "OTC" ? "OTC" : `Sch ${m.schedule}`
+										}) : null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "px-2 py-0.5 rounded text-label-sm bg-light-surface-container text-light-on-surface-variant font-mono",
+											children: m.code
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: (e) => {
+												e.stopPropagation();
+												setRackItem(m);
+												setRackInput(m.rackLocation || "");
+											},
+											className: `inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${m.rackLocation ? "bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container" : "border-dashed border-light-outline-variant text-light-on-surface-variant hover:border-light-primary hover:text-light-primary"}`,
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[13px]",
+												"aria-hidden": "true",
+												children: "shelves"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: m.rackLocation ? `Rack: ${m.rackLocation}` : "+ Rack" })]
+										})
+									]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-wrap items-center gap-x-3 gap-y-1 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+										m.manufacturer,
+										" · ",
+										m.pack
+									] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "font-mono text-mono-sm",
+										children: [
+											"HSN ",
+											m.hsn,
+											" · ",
+											m.gstPercent,
+											"%"
+										]
+									}),
+									stockMeta.latestBatch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "font-mono text-[11px] text-light-primary dark:text-dark-primary",
+										children: [
+											"Batch ",
+											stockMeta.latestBatch,
+											stockMeta.latestExpiry ? ` · Exp ${stockMeta.latestExpiry}` : ""
+										]
+									})
+								]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-4 gap-1 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant text-center tabular-nums",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "block text-[11px] text-light-on-surface-variant",
+										children: "MRP"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "font-semibold text-body-sm",
+										children: ["₹", m.mrp.toFixed(2)]
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "block text-[11px] text-light-on-surface-variant",
+										children: "Pur Rate"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "font-semibold text-body-sm",
+										children: ["₹", m.purRate.toFixed(2)]
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "block text-[11px] text-light-on-surface-variant",
+										children: "Sale Rate"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "font-semibold text-body-sm text-light-primary dark:text-dark-primary",
+										children: ["₹", m.saleRate.toFixed(2)]
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "block text-[11px] text-light-on-surface-variant",
+										children: "Live Stock"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-bold text-body-sm text-light-secondary dark:text-dark-secondary",
+										children: stockMeta.totalStock
+									})] })
+								]
+							})
+						]
+					}, m.id);
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: Boolean(rackItem),
+				title: "Assign Rack / Shelf Location",
+				subtitle: rackItem?.name,
+				onClose: () => setRackItem(null),
+				children: rackItem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					onSubmit: (e) => {
+						e.preventDefault();
+						const { id, ...rest } = rackItem;
+						saveMedicine({
+							...rest,
+							rackLocation: rackInput.trim().toUpperCase()
+						}, id);
+						setRackItem(null);
+					},
+					className: "flex flex-col gap-4",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+							children: [
+								"Set optional rack/shelf location for ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: rackItem.name }),
+								". Syncs with ",
+								itemLabel,
+								" Master, Stock & Sales screen lookup (never printed on invoice)."
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
+								children: "Rack / Shelf Code"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								value: rackInput,
+								onChange: (e) => setRackInput(e.target.value.toUpperCase()),
+								placeholder: "e.g. R1-A, Shelf 2",
+								className: "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container font-mono text-[15px] uppercase"
+							})]
+						}),
+						existingRacks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "flex flex-wrap gap-2",
+							children: existingRacks.slice(0, 12).map((rack) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setRackInput(rack),
+								className: "px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[12px] font-mono font-semibold border border-light-outline-variant dark:border-dark-outline-variant",
+								children: rack
+							}, rack))
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex gap-2.5 pt-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									const { id, ...rest } = rackItem;
+									saveMedicine({
+										...rest,
+										rackLocation: ""
+									}, id);
+									setRackItem(null);
+								},
+								className: "min-h-[48px] px-4 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold",
+								children: "Clear"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "submit",
+								className: "flex-1 min-h-[48px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
+								children: "Save Rack Location"
+							})]
+						})
+					]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VoiceCommandModal, {
+				open: voiceModalOpen,
+				title: `Voice Add ${itemLabel}`,
+				subtitle: "Speak item name, pack, HSN, GST %, MRP, and rack location.",
+				placeholder: isPharmacy ? "e.g. \"Dolo 650 pack 1x15 HSN 30049099 GST 12 MRP 34 rack R1-A\"" : "e.g. \"Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1\"",
+				submitLabel: `Create ${itemLabel}`,
+				defaultLang: language === "hi" ? "hi-IN" : "en-IN",
+				examplePhrases: isPharmacy ? ["Dolo 650 pack 1x15 HSN 30049099 GST 12 MRP 34 rack R1-A", "Augmentin 625 company GSK pack 1x10 GST 12 MRP 223 rack A2"] : ["Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1", "Castrol 5W30 Oil pack 4L HSN 27101980 GST 18 MRP 3320 rack B2"],
+				onClose: () => setVoiceModalOpen(false),
+				onApply: handleVoiceCreateItem
+			})
+		]
+	});
+};
+// src/views/AddMedicineView.tsx
+var INPUT_CLS$3 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
+var LABEL_CLS$3 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+var AddMedicineView = () => {
+	const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, navigate, language, showToast } = useApp();
+	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
+	const existing = (0, import_react.useMemo)(() => workspace.medicines.find((m) => m.id === editingMedicineId) || null, [workspace.medicines, editingMedicineId]);
+	const [name, setName] = (0, import_react.useState)(existing?.name ?? (isPharmacy ? "Telma 40mg Tablet" : ""));
+	const [genericSalt, setGenericSalt] = (0, import_react.useState)(existing?.genericSalt ?? (isPharmacy ? "Telmisartan IP 40mg" : ""));
+	const [code, setCode] = (0, import_react.useState)(existing?.code ?? `${isPharmacy ? "MED" : "PRD"}${149 + workspace.medicines.length}`);
+	const [pack, setPack] = (0, import_react.useState)(existing?.pack ?? (isPharmacy ? "1x15 Tab" : "1 Pc"));
+	const [manufacturer, setManufacturer] = (0, import_react.useState)(existing?.manufacturer ?? "");
+	const [category, setCategory] = (0, import_react.useState)(existing?.category ?? (isPharmacy ? "Tablet / Cardiac" : "General Supply"));
+	const [hsn, setHsn] = (0, import_react.useState)(existing?.hsn ?? (isPharmacy ? "30049099" : ""));
+	const [gstPercent, setGstPercent] = (0, import_react.useState)(existing?.gstPercent ?? (isPharmacy ? 12 : 18));
+	const [mrp, setMrp] = (0, import_react.useState)(existing?.mrp ?? (isPharmacy ? 224 : 0));
+	const [purRate, setPurRate] = (0, import_react.useState)(existing?.purRate ?? (isPharmacy ? 152 : 0));
+	const [saleRate, setSaleRate] = (0, import_react.useState)(existing?.saleRate ?? (isPharmacy ? 168 : 0));
+	const [schedule, setSchedule] = (0, import_react.useState)(existing?.schedule ?? "None");
+	const [barcode, setBarcode] = (0, import_react.useState)(existing?.barcode ?? "");
+	const [rackLocation, setRackLocation] = (0, import_react.useState)(existing?.rackLocation ?? "");
+	const [minStock, setMinStock] = (0, import_react.useState)(existing?.minStock ?? 20);
+	const [reorderLevel, setReorderLevel] = (0, import_react.useState)(existing?.reorderLevel ?? 50);
+	const [rxRequired, setRxRequired] = (0, import_react.useState)(existing?.rxRequired ?? false);
+	const [active, setActive] = (0, import_react.useState)(existing?.active ?? true);
+	const handleVoiceFill = (transcript) => {
+		const parsed = parseItemMasterVoiceCommand(transcript);
+		if (parsed.name) setName(parsed.name);
+		if (parsed.pack) setPack(parsed.pack);
+		if (parsed.hsn) setHsn(parsed.hsn);
+		if (parsed.gstPercent !== void 0) setGstPercent(parsed.gstPercent);
+		if (parsed.mrp !== void 0) {
+			setMrp(parsed.mrp);
+			if (parsed.purRate === void 0 && purRate === 0) setPurRate(Math.round(parsed.mrp * .72 * 100) / 100);
+			if (parsed.saleRate === void 0 && saleRate === 0) setSaleRate(Math.round(parsed.mrp * .85 * 100) / 100);
+		}
+		if (parsed.purRate !== void 0) setPurRate(parsed.purRate);
+		if (parsed.saleRate !== void 0) setSaleRate(parsed.saleRate);
+		if (parsed.rackLocation) setRackLocation(parsed.rackLocation);
+		if (parsed.manufacturer) setManufacturer(parsed.manufacturer);
+		setVoiceModalOpen(false);
+		showToast(`Voice filled ${parsed.name || itemLabel} details — review & save`);
+	};
+	const handleSubmit = (e) => {
+		e.preventDefault();
+		if (!name.trim()) return;
+		saveMedicine({
+			name: name.trim(),
+			genericSalt: genericSalt.trim(),
+			code: code.trim(),
+			pack: pack.trim() || (isPharmacy ? "1x10" : "1 Pc"),
+			manufacturer: manufacturer.trim(),
+			category,
+			hsn: hsn.trim(),
+			gstPercent,
+			oldMrp: existing?.oldMrp ?? mrp,
+			mrp,
+			purRate,
+			saleRate,
+			schedule: isPharmacy ? schedule : "None",
+			barcode: barcode.trim(),
+			rackLocation: rackLocation.trim().toUpperCase(),
+			minStock,
+			reorderLevel,
+			rxRequired: isPharmacy ? rxRequired : false,
+			active,
+			formType: isPharmacy ? "pharma" : "general"
+		}, existing?.id);
+		navigate("medicine-master");
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
+		title: existing ? `Edit ${itemLabel} SKU` : `Add New ${itemLabel}`,
+		subtitle: `${itemLabel} Master · SKU Setup`,
+		backTo: "medicine-master",
+		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center gap-1.5",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: () => setVoiceModalOpen(true),
+				className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-semibold",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined text-title-md",
+					"aria-hidden": "true",
+					children: "mic"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Voice Fill" })]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: () => {
+					const generated = `890${Math.floor(1e9 + Math.random() * 8999999999)}`;
+					setBarcode(generated);
+					showToast(`Scanned/generated barcode ${generated}`);
+				},
+				className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined text-title-md",
+					"aria-hidden": "true",
+					children: "qr_code_scanner"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Scan" })]
+			})]
+		}),
+		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+			type: "submit",
+			form: "add-medicine-form",
+			className: "w-full min-h-[52px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-title-sm font-bold shadow-sm",
+			children: existing ? `Update ${itemLabel}` : `Save ${itemLabel}`
+		}),
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+			id: "add-medicine-form",
+			onSubmit: handleSubmit,
+			className: "grid grid-cols-1 md:grid-cols-2 gap-4",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+						className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
+						children: isPharmacy ? "Identification & Composition" : "Product Identification"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+						className: "flex flex-col gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: LABEL_CLS$3,
+							children: isPharmacy ? "Medicine / Brand Name *" : "Product Name *"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							required: true,
+							type: "text",
+							value: name,
+							onChange: (e) => setName(e.target.value),
+							placeholder: isPharmacy ? "e.g. Azithral 500mg" : "e.g. Bosch Brake Pad Set",
+							className: `${INPUT_CLS$3} font-semibold`
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+						className: "flex flex-col gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: LABEL_CLS$3,
+							children: isPharmacy ? "Generic / Salt Name" : "Specs / Part No / Description"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							type: "text",
+							value: genericSalt,
+							onChange: (e) => setGenericSalt(e.target.value),
+							className: INPUT_CLS$3
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-2 gap-3.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$3,
+								children: "Item Code"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								value: code,
+								onChange: (e) => setCode(e.target.value),
+								className: `${INPUT_CLS$3} font-mono`
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$3,
+								children: "Pack / Unit"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								value: pack,
+								onChange: (e) => setPack(e.target.value),
+								className: INPUT_CLS$3
+							})]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$3,
+								children: isPharmacy ? "Manufacturer" : "Brand / Manufacturer"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								value: manufacturer,
+								onChange: (e) => setManufacturer(e.target.value),
+								className: INPUT_CLS$3
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$3,
+								children: "Category"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
+								value: category,
+								onChange: (e) => setCategory(e.target.value),
+								className: INPUT_CLS$3,
+								children: isPharmacy ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Tablet / Cardiac",
+										children: "Tablet / Cardiac"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Antibiotic",
+										children: "Antibiotic"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Syrup",
+										children: "Syrup"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Injection",
+										children: "Injection"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Analgesic / Antipyretic",
+										children: "Analgesic / Antipyretic"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Gastro / PPI",
+										children: "Gastro / PPI"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Surgical Consumable",
+										children: "Surgical Consumable"
+									})
+								] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "General Supply",
+										children: "General Supply"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Auto Spare Part",
+										children: "Auto Spare Part"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Brakes & Engine",
+										children: "Brakes & Engine"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Lubricants & Filters",
+										children: "Lubricants & Filters"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Hardware & Electrical",
+										children: "Hardware & Electrical"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "Packaging & Consumables",
+										children: "Packaging & Consumables"
+									})
+								] })
+							})]
+						})]
+					})
+				]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col gap-4",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+					className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
+							children: "GST & Pricing"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "HSN Code"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: hsn,
+									onChange: (e) => setHsn(e.target.value),
+									className: `${INPUT_CLS$3} font-mono`
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "GST %"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+									value: gstPercent,
+									onChange: (e) => setGstPercent(Number(e.target.value)),
+									className: `${INPUT_CLS$3} font-semibold`,
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: 12,
+											children: "12%"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: 5,
+											children: "5%"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: 18,
+											children: "18%"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: 28,
+											children: "28%"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: 0,
+											children: "0% (Exempt)"
+										})
+									]
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: LABEL_CLS$3,
+								children: "MRP (₹)"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "number",
+								step: "0.01",
+								value: mrp,
+								onChange: (e) => setMrp(Number(e.target.value)),
+								className: `${INPUT_CLS$3} font-semibold tabular-nums`
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Purchase Rate (₹)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									step: "0.01",
+									value: purRate,
+									onChange: (e) => setPurRate(Number(e.target.value)),
+									className: `${INPUT_CLS$3} tabular-nums`
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Sale Rate (₹)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									step: "0.01",
+									value: saleRate,
+									onChange: (e) => setSaleRate(Number(e.target.value)),
+									className: `${INPUT_CLS$3} font-semibold tabular-nums`
+								})]
+							})]
+						})
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+					className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-4",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "font-body text-title-sm font-semibold text-light-primary dark:text-dark-primary",
+							children: isPharmacy ? "Drug Schedule & Stock Control" : "Stock Control & Barcode"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `grid gap-3.5 ${isPharmacy ? "grid-cols-2" : "grid-cols-1"}`,
+							children: [isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Drug Schedule"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+									value: schedule,
+									onChange: (e) => setSchedule(e.target.value),
+									className: INPUT_CLS$3,
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: "None",
+											children: "None (Do Not Print)"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: "OTC",
+											children: "OTC / General"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: "H",
+											children: "Schedule H"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: "H1",
+											children: "Schedule H1"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: "X",
+											children: "Schedule X"
+										})
+									]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Barcode"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: barcode,
+									onChange: (e) => setBarcode(e.target.value),
+									className: `${INPUT_CLS$3} font-mono`
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex flex-col gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: LABEL_CLS$3,
+								children: [
+									"Rack / Shelf Location",
+									" ",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "opacity-70 font-normal",
+										children: "(Optional · Syncs with Stock)"
+									})
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								value: rackLocation,
+								onChange: (e) => setRackLocation(e.target.value.toUpperCase()),
+								placeholder: "e.g. R1-A, Shelf 3, Cold-2",
+								className: `${INPUT_CLS$3} font-mono uppercase`
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Min Stock Level"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									value: minStock,
+									onChange: (e) => setMinStock(Number(e.target.value)),
+									className: `${INPUT_CLS$3} tabular-nums`
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Reorder Level"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									value: reorderLevel,
+									onChange: (e) => setReorderLevel(Number(e.target.value)),
+									className: `${INPUT_CLS$3} tabular-nums`
+								})]
+							})]
+						}),
+						isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex items-center justify-between pt-2.5 border-t border-light-outline-variant dark:border-dark-outline-variant cursor-pointer min-h-[44px]",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[15px] font-medium",
+								children: "Prescription Required"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "checkbox",
+								checked: rxRequired,
+								onChange: (e) => setRxRequired(e.target.checked),
+								className: "w-5 h-5 rounded text-light-secondary"
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex items-center justify-between cursor-pointer min-h-[44px]",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[15px] font-medium",
+								children: "Active SKU"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "checkbox",
+								checked: active,
+								onChange: (e) => setActive(e.target.checked),
+								className: "w-5 h-5 rounded text-light-secondary"
+							})]
+						})
+					]
+				})]
+			})]
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VoiceCommandModal, {
+			open: voiceModalOpen,
+			title: `Voice Fill ${itemLabel} Form`,
+			subtitle: "Speak item name, pack, HSN, GST %, MRP, and rack location while watching fields update.",
+			placeholder: isPharmacy ? "e.g. \"Telma 40 pack 1x15 HSN 30049099 GST 12 MRP 224 rack R2-B\"" : "e.g. \"Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1\"",
+			submitLabel: "Auto-Fill Form",
+			defaultLang: language === "hi" ? "hi-IN" : "en-IN",
+			examplePhrases: isPharmacy ? ["Telma 40 company Glenmark pack 1x15 HSN 30049099 GST 12 MRP 224 rack R2-B", "Dolo 650 pack 1x15 GST 12 MRP 34 rack R1-A"] : ["Bosch Brake Pad pack 1 Set HSN 87083000 GST 28 MRP 1790 rack B1", "LED Flood Light 50W company Philips pack 1 Pc GST 18 MRP 1250 rack A3"],
+			guidedSteps: [
+				{
+					id: "name",
+					label: `${itemLabel} Name`,
+					hint: `Speak ${itemLabel.toLowerCase()} name`,
+					currentValue: name || "Empty",
+					onValue: (spoken) => setName(spoken.trim())
+				},
+				{
+					id: "pack",
+					label: "Pack / Unit",
+					hint: isPharmacy ? "e.g. \"1x10\" or \"100 ml\"" : "e.g. \"1 Pc\" or \"1 Box\"",
+					currentValue: pack,
+					onValue: (spoken) => setPack(spoken.trim())
+				},
+				{
+					id: "hsn",
+					label: "HSN / SAC Code",
+					hint: "Speak HSN digits",
+					currentValue: hsn || "Empty",
+					onValue: (spoken) => {
+						const digits = spoken.replace(/\D/g, "");
+						if (digits) setHsn(digits);
+					}
+				},
+				{
+					id: "mrp",
+					label: "MRP (₹)",
+					hint: "Speak MRP number",
+					currentValue: mrp ? `₹${mrp}` : "0",
+					onValue: (spoken) => {
+						const num = parseFloat(spoken.replace(/[^0-9.]/g, ""));
+						if (Number.isFinite(num) && num >= 0) setMrp(num);
+					}
+				},
+				{
+					id: "saleRate",
+					label: "Selling Rate (₹)",
+					hint: "Speak selling rate",
+					currentValue: saleRate ? `₹${saleRate}` : "0",
+					onValue: (spoken) => {
+						const num = parseFloat(spoken.replace(/[^0-9.]/g, ""));
+						if (Number.isFinite(num) && num >= 0) setSaleRate(num);
+					}
+				},
+				{
+					id: "rack",
+					label: "Rack / Shelf Location",
+					hint: "e.g. \"R1-A\" or \"Shelf 3\"",
+					currentValue: rackLocation || "Optional",
+					onValue: (spoken) => setRackLocation(spoken.trim().toUpperCase())
+				}
+			],
+			onClose: () => setVoiceModalOpen(false),
+			onApply: handleVoiceFill
+		})]
+	});
+};
+// src/views/ColumnManagerView.tsx
+var ColumnManagerView = () => {
+	const { activeFirm, isPharmacy, workspace, saveColumnProfile, addCustomColumn, removeCustomColumn, navigate } = useApp();
+	const targets = isPharmacy ? [
+		{
+			id: "pharma",
+			label: "Form 1: Pharmacy Invoice"
+		},
+		{
+			id: "surgical",
+			label: "Form 2: Surgical / Supply"
+		},
+		{
+			id: "general",
+			label: "Form 3: General Invoice"
+		},
+		{
+			id: "purchase",
+			label: "Purchase Entry"
+		},
+		{
+			id: "stock",
+			label: "Stock Register"
+		}
+	] : [
+		{
+			id: "general",
+			label: "Sales Invoice"
+		},
+		{
+			id: "purchase",
+			label: "Purchase Entry"
+		},
+		{
+			id: "stock",
+			label: "Stock Register"
+		},
+		{
+			id: "pharma",
+			label: "Alternate Invoice Layout"
+		},
+		{
+			id: "surgical",
+			label: "Supply / Quote Layout"
+		}
+	];
+	const defaultTarget = isPharmacy ? "pharma" : "general";
+	const [target, setTarget] = (0, import_react.useState)(defaultTarget);
+	const [localCols, setLocalCols] = (0, import_react.useState)(() => structuredClone(workspace.columnProfiles[defaultTarget] || []));
+	const [customModalOpen, setCustomModalOpen] = (0, import_react.useState)(false);
+	const [customLabel, setCustomLabel] = (0, import_react.useState)("");
+	const [inlineCustomName, setInlineCustomName] = (0, import_react.useState)("");
+	(0, import_react.useEffect)(() => {
+		const nextDefault = isPharmacy ? "pharma" : "general";
+		setTarget(nextDefault);
+		setLocalCols(structuredClone(workspace.columnProfiles[nextDefault] || []));
+	}, [activeFirm.id, isPharmacy]);
+	const handleSelectTarget = (nextTarget) => {
+		setTarget(nextTarget);
+		setLocalCols(structuredClone(workspace.columnProfiles[nextTarget] || []));
+	};
+	const toggleCol = (id) => {
+		setLocalCols((prev) => {
+			const next = prev.map((c) => c.id === id && !c.mandatory ? {
+				...c,
+				visible: !c.visible
+			} : c);
+			saveColumnProfile(target, next);
+			return next;
+		});
+	};
+	const handleDeleteCustomCol = (id) => {
+		removeCustomColumn(target, id);
+		setLocalCols((prev) => prev.filter((c) => c.id !== id || !c.isCustom));
+	};
+	const handleCreateCustomColumn = (rawName) => {
+		const trimmed = rawName.trim();
+		if (!trimmed) return;
+		const created = addCustomColumn(target, trimmed);
+		setLocalCols((prev) => [...prev, created]);
+	};
+	const moveCol = (index, dir) => {
+		const nextIdx = index + dir;
+		if (nextIdx < 0 || nextIdx >= localCols.length) return;
+		const copy = [...localCols];
+		const [removed] = copy.splice(index, 1);
+		copy.splice(nextIdx, 0, removed);
+		setLocalCols(copy);
+		saveColumnProfile(target, copy);
+	};
+	const handleSave = () => {
+		saveColumnProfile(target, localCols);
+		navigate(target === "purchase" ? "purchase-entry" : target === "stock" ? "batch-stock" : "sales-invoice");
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LayoutShell, {
+		title: "Column Manager",
+		subtitle: `${activeFirm.name} · ${isPharmacy ? "Pharmacy Profile" : `${activeFirm.businessType} Profile`}`,
+		backTo: "sales-invoice",
+		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+			type: "button",
+			onClick: () => setCustomModalOpen(true),
+			className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				className: "material-symbols-outlined text-title-md",
+				"aria-hidden": "true",
+				children: "add"
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Custom" })]
+		}),
+		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+			type: "button",
+			onClick: handleSave,
+			className: "w-full py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-label-lg",
+			children: "Done & Return to Form"
+		}),
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "flex gap-1.5 overflow-x-auto pb-1",
+				children: targets.map((tItem) => {
+					const active = target === tItem.id;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => handleSelectTarget(tItem.id),
+						className: `px-3 py-1.5 rounded-full text-label-sm whitespace-nowrap transition-colors ${active ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+						children: tItem.label
+					}, tItem.id);
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", {
+						className: "font-headline text-title-md text-light-primary dark:text-dark-primary flex items-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-title-md",
+							"aria-hidden": "true",
+							children: "add_box"
+						}), "Create Custom Column Manually"]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-[11px] text-light-on-surface-variant",
+						children: "Appears immediately on Invoice"
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					onSubmit: (e) => {
+						e.preventDefault();
+						if (!inlineCustomName.trim()) return;
+						handleCreateCustomColumn(inlineCustomName);
+						setInlineCustomName("");
+					},
+					className: "flex flex-col sm:flex-row gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+						type: "text",
+						value: inlineCustomName,
+						onChange: (e) => setInlineCustomName(e.target.value),
+						placeholder: isPharmacy ? "Enter custom column name (e.g. Rack No, Cold Chain, Doctor Ref)" : "Enter custom column name (e.g. Part No, Vehicle Model, Warranty, Color)",
+						className: "flex-1 min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "submit",
+						className: "min-h-[50px] px-5 py-2.5 rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[20px]",
+							"aria-hidden": "true",
+							children: "add_circle"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add & Enable Column" })]
+					})]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "p-3 rounded-md bg-light-secondary-container/60 dark:bg-dark-secondary-container/40 text-light-on-secondary-container dark:text-dark-on-secondary-container flex items-start gap-2.5",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined text-title-lg shrink-0",
+					"aria-hidden": "true",
+					children: "print_lock"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+					className: "font-body text-body-sm",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: "Live Sync & Smart Print Rule:" }), " Ticking any standard or custom column activates it immediately in your Invoice sheet and PDF output. Disabled columns stay cleanly hidden."]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden",
+				children: localCols.map((col, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: `p-3.5 flex items-center justify-between gap-2 ${!col.visible ? "bg-light-surface-container-low/50 dark:bg-dark-surface-container/60" : ""}`,
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2.5 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-col gap-0.5 shrink-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								disabled: idx === 0,
+								onClick: () => moveCol(idx, -1),
+								"aria-label": "Move up",
+								className: "text-light-on-surface-variant disabled:opacity-25 hover:text-light-primary",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-body-md",
+									"aria-hidden": "true",
+									children: "keyboard_arrow_up"
+								})
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								disabled: idx === localCols.length - 1,
+								onClick: () => moveCol(idx, 1),
+								"aria-label": "Move down",
+								className: "text-light-on-surface-variant disabled:opacity-25 hover:text-light-primary",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-body-md",
+									"aria-hidden": "true",
+									children: "keyboard_arrow_down"
+								})
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: `font-body text-title-md truncate ${col.visible ? "text-light-on-surface dark:text-dark-on-surface" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+									children: col.label
+								}), col.isCustom && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "px-1.5 py-0.5 rounded bg-light-secondary-container text-light-on-secondary-container text-[10px] font-semibold",
+									children: "Custom"
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `text-label-sm ${col.mandatory ? "text-light-primary dark:text-dark-primary font-semibold" : "text-light-on-surface-variant dark:text-dark-on-surface-variant"}`,
+								children: col.subtitle
+							})]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2.5 shrink-0",
+						children: [col.isCustom && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => handleDeleteCustomCol(col.id),
+							"aria-label": `Delete custom column ${col.label}`,
+							className: "text-light-error hover:opacity-80 p-1",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-title-md",
+								"aria-hidden": "true",
+								children: "delete"
+							})
+						}), col.mandatory ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-light-primary dark:text-dark-primary shrink-0",
+							"aria-hidden": "true",
+							children: "lock"
+						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							type: "checkbox",
+							checked: col.visible,
+							onChange: () => toggleCol(col.id),
+							"aria-label": `Enable column ${col.label}`,
+							className: "w-5 h-5 rounded text-light-secondary focus:ring-light-secondary shrink-0 cursor-pointer"
+						})]
+					})]
+				}, col.id))
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: customModalOpen,
+				title: "Add Custom Column",
+				onClose: () => setCustomModalOpen(false),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					onSubmit: (e) => {
+						e.preventDefault();
+						if (!customLabel.trim()) return;
+						handleCreateCustomColumn(customLabel);
+						setCustomLabel("");
+						setCustomModalOpen(false);
+					},
+					className: "flex flex-col gap-4",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+						className: "flex flex-col gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
+							children: "Column Title *"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							required: true,
+							type: "text",
+							value: customLabel,
+							onChange: (e) => setCustomLabel(e.target.value),
+							placeholder: "e.g. Part No, Rack No, Vehicle Model, Warranty",
+							className: "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px]"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "submit",
+						className: "min-h-[50px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
+						children: ["Add & Enable Column in ", targets.find((tItem) => tItem.id === target)?.label]
+					})]
+				})
+			})
+		]
+	});
+};
 // src/views/BillingDocsView.tsx
 var INPUT_CLS$2 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS$2 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var BillingDocsView = () => {
-	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, workspace, docHubTab, setDocHubTab, pendingDocPreview, clearPendingDocPreview, saveLetterPad, saveQuotation, saveChallan, createChallanFromInvoice, convertQuotationToInvoice, addReturnNote, saveStateNow, triggerSaveSuccess, navigate, showToast, t } = useApp();
+	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, workspace, docHubTab, setDocHubTab, pendingDocPreview, clearPendingDocPreview, previewChallanDraft, setPreviewChallanDraft, openChallanPreviewFromInvoice, saveLetterPad, saveQuotation, saveChallan, createChallanFromInvoice, convertQuotationToInvoice, addReturnNote, saveStateNow, triggerSaveSuccess, navigate, showToast, t } = useApp();
 	const fyInvoices = (0, import_react.useMemo)(() => workspace.salesInvoices.filter((inv) => matchesFyFilter(inv.fy, inv.date, activeFy)), [workspace.salesInvoices, activeFy]);
 	const [selectedInvId, setSelectedInvId] = (0, import_react.useState)(fyInvoices[0]?.id ?? "");
 	const activeInvoice = (0, import_react.useMemo)(() => fyInvoices.find((i) => i.id === selectedInvId) || fyInvoices[0], [fyInvoices, selectedInvId]);
@@ -78213,7 +80028,8 @@ var BillingDocsView = () => {
 	}, [workspace.letterPad, activeFirm.id]);
 	(0, import_react.useEffect)(() => {
 		if (pendingDocPreview) {
-			if (docHubTab === "challan" && workspace.challans[0]) {
+			if (docHubTab === "challan" && previewChallanDraft) setChallanDraft(structuredClone(previewChallanDraft));
+			else if (docHubTab === "challan" && workspace.challans[0]) {
 				setSelectedChallanId(workspace.challans[0].id);
 				setChallanDraft(structuredClone(workspace.challans[0]));
 			}
@@ -78223,6 +80039,7 @@ var BillingDocsView = () => {
 	}, [
 		pendingDocPreview,
 		docHubTab,
+		previewChallanDraft,
 		workspace.challans,
 		clearPendingDocPreview
 	]);
@@ -78506,13 +80323,16 @@ var BillingDocsView = () => {
 		setEditingChallanItemId(null);
 		setChallanItemDraft(null);
 	};
+	const isUnsavedChallanPreview = Boolean(challanDraft?.id?.startsWith("__preview_"));
 	const handleSaveChallanDraft = () => {
 		if (!challanDraft) return;
 		const saved = saveChallan({
 			...challanDraft,
+			id: challanDraft.id.startsWith("__preview_") ? "" : challanDraft.id,
 			vehicleNo: challanDraft.vehicleNo.trim() || "Transport",
 			receiverName: challanDraft.receiverName.trim() || "Receiver"
 		});
+		setPreviewChallanDraft(null);
 		setSelectedChallanId(saved.id);
 		setChallanDraft(structuredClone(saved));
 	};
@@ -78541,7 +80361,6 @@ var BillingDocsView = () => {
 				toSubject: letterTo,
 				body: letterBody
 			};
-			saveLetterPad(updated);
 			return {
 				filename: `${activeFirm.initials}_Letterhead.pdf`,
 				blob: generateLetterPadPDFBlob(activeFirm, updated),
@@ -78619,10 +80438,16 @@ var BillingDocsView = () => {
 		});
 		setGenChallanOpen(true);
 	};
+	const handlePreviewGenChallan = () => {
+		if (!activeInvoice) return;
+		openChallanPreviewFromInvoice(activeInvoice, genChallanForm);
+		setGenChallanOpen(false);
+	};
 	const handleConfirmGenChallan = (e) => {
 		e.preventDefault();
 		if (!activeInvoice) return;
 		const created = createChallanFromInvoice(activeInvoice, genChallanForm);
+		setPreviewChallanDraft(null);
 		setSelectedChallanId(created.id);
 		setChallanDraft(structuredClone(created));
 		setGenChallanOpen(false);
@@ -80163,11 +81988,30 @@ var BillingDocsView = () => {
 				onClose: () => setGenChallanOpen(false),
 				fullScreenMobile: true,
 				maxWidthClass: "max-w-xl",
-				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "submit",
-					form: "hub-gen-challan-form",
-					className: "w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-title-sm font-bold shadow-sm",
-					children: "Create Delivery Challan"
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "grid grid-cols-2 gap-2.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: (e) => {
+							triggerActionFeedback(e);
+							handlePreviewGenChallan();
+						},
+						className: "w-full min-h-[50px] rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[14px] font-bold inline-flex items-center justify-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[19px]",
+							"aria-hidden": "true",
+							children: "visibility"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview Only" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "submit",
+						form: "hub-gen-challan-form",
+						className: "w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold shadow-sm inline-flex items-center justify-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[19px]",
+							"aria-hidden": "true",
+							children: "save"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save Challan" })]
+					})]
 				}),
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 					id: "hub-gen-challan-form",
@@ -80307,400 +82151,410 @@ var BillingDocsView = () => {
 						})
 					]
 				}),
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
-					className: "print-only-sheet animate-paper-zoom bg-white text-slate-900 border-2 border-slate-300 rounded-xl p-4 sm:p-6 flex flex-col gap-4 shadow-sm",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-start gap-2.5 min-w-0",
-								children: [activeFirm.logoDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-									src: activeFirm.logoDataUrl,
-									alt: `${activeFirm.name} logo`,
-									className: "w-11 h-11 rounded object-contain bg-white border border-slate-200 p-0.5 shrink-0"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "min-w-0",
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-											className: "font-headline text-[17px] font-bold uppercase text-[#1E3A8A] leading-tight",
-											children: activeFirm.name
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-											className: "text-[11.5px] text-slate-600",
-											children: activeFirm.address
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-											className: "font-mono text-[10.5px] text-slate-700 mt-0.5",
-											children: [
-												"GSTIN: ",
-												activeFirm.gstin || "URP",
-												isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ""
-											]
-										}),
-										(activeFirm.phone || activeFirm.email) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-											className: "text-[10.5px] text-slate-500",
-											children: [activeFirm.phone, activeFirm.email].filter(Boolean).join(" · ")
-										})
-									]
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "text-right shrink-0",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "inline-block px-2.5 py-1 rounded bg-[#1E3A8A] text-white text-[10.5px] font-bold uppercase tracking-wide",
-										children: docHubTab === "quotation" ? "QUOTATION / ESTIMATE" : docHubTab === "challan" ? "DELIVERY CHALLAN" : docHubTab === "credit" ? "CREDIT NOTE" : docHubTab === "debit" ? "DEBIT NOTE" : "OFFICIAL LETTERHEAD"
-									}),
-									docHubTab === "quotation" && quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "font-mono text-[11px] font-bold mt-1",
-										children: quoteDraft.quoteNo
-									}),
-									docHubTab === "challan" && challanDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "font-mono text-[11px] font-bold mt-1",
-										children: challanDraft.challanNo
-									})
-								]
-							})]
-						}),
-						docHubTab === "quotation" && quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
-								children: "Party / Customer"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "font-bold text-slate-900",
-								children: quoteDraft.customerName
-							})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "text-right",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
-									children: "Valid Till"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "font-semibold text-slate-900",
-									children: quoteDraft.validTill
-								})]
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "overflow-x-auto",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
-								className: "w-full text-left border-collapse text-[12px] tabular-nums",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
-										className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-3",
+					children: [docHubTab === "challan" && isUnsavedChallanPreview && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-[12px] font-semibold flex items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[18px]",
+							"aria-hidden": "true",
+							children: "visibility"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Read-Only Preview · Not Saved Yet (Tap Save to store this Delivery Challan)" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+						className: "print-only-sheet animate-paper-zoom bg-white text-slate-900 border-2 border-slate-300 rounded-xl p-4 sm:p-6 flex flex-col gap-4 shadow-sm",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-start gap-2.5 min-w-0",
+									children: [activeFirm.logoDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+										src: activeFirm.logoDataUrl,
+										alt: `${activeFirm.name} logo`,
+										className: "w-11 h-11 rounded object-contain bg-white border border-slate-200 p-0.5 shrink-0"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "min-w-0",
 										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-												className: "py-2 px-2",
-												children: "#"
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+												className: "font-headline text-[17px] font-bold uppercase text-[#1E3A8A] leading-tight",
+												children: activeFirm.name
 											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-												className: "py-2 px-2",
-												children: itemNameLabel
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[11.5px] text-slate-600",
+												children: activeFirm.address
 											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-												className: "py-2 px-2",
-												children: "Pack"
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+												className: "font-mono text-[10.5px] text-slate-700 mt-0.5",
+												children: [
+													"GSTIN: ",
+													activeFirm.gstin || "URP",
+													isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ""
+												]
 											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-												className: "py-2 px-2 text-right",
-												children: "Qty"
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-												className: "py-2 px-2 text-right",
-												children: "Rate"
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-												className: "py-2 px-2 text-right",
-												children: "Disc%"
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-												className: "py-2 px-2 text-right",
-												children: "Total"
+											(activeFirm.phone || activeFirm.email) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[10.5px] text-slate-500",
+												children: [activeFirm.phone, activeFirm.email].filter(Boolean).join(" · ")
 											})
 										]
-									}) }),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
-										className: "divide-y divide-slate-200",
-										children: quoteDraft.items.map((it, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2",
-												children: idx + 1
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2 font-medium",
-												children: it.name
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2",
-												children: it.pack
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2 text-right",
-												children: it.qty
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2 text-right",
-												children: formatINR(it.rate)
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
-												className: "py-2 px-2 text-right",
-												children: [it.discPercent, "%"]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2 text-right font-semibold",
-												children: formatINR(it.total)
-											})
-										] }, it.id))
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tfoot", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
-										className: "bg-slate-100 font-bold border-t-2 border-slate-300",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											colSpan: 6,
-											className: "py-2 px-2 text-right",
-											children: "Estimated Total"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2 text-right text-[#1E3A8A]",
-											children: formatINR(quoteDraft.totalAmount)
-										})]
-									}) })
-								]
-							})
-						})] }),
-						docHubTab === "challan" && challanDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 sm:grid-cols-3 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
-									children: "Consignee / Receiver"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "font-bold text-slate-900",
-									children: challanDraft.receiverName
-								})] }),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
-									children: "Transport / Vehicle"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "font-mono font-semibold text-slate-900",
-									children: challanDraft.vehicleNo
-								})] }),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "sm:text-right",
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-right shrink-0",
 									children: [
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
-											children: "Dispatch Date · Status"
+											className: "inline-block px-2.5 py-1 rounded bg-[#1E3A8A] text-white text-[10.5px] font-bold uppercase tracking-wide",
+											children: docHubTab === "quotation" ? "QUOTATION / ESTIMATE" : docHubTab === "challan" ? "DELIVERY CHALLAN" : docHubTab === "credit" ? "CREDIT NOTE" : docHubTab === "debit" ? "DEBIT NOTE" : "OFFICIAL LETTERHEAD"
 										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "font-semibold text-slate-900",
-											children: [
-												challanDraft.date,
-												" · ",
-												challanDraft.status
-											]
+										docHubTab === "quotation" && quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "font-mono text-[11px] font-bold mt-1",
+											children: quoteDraft.quoteNo
 										}),
-										challanDraft.sourceInvoiceNo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "block font-mono text-[10.5px] text-emerald-700 mt-0.5",
-											children: ["Ref Invoice: ", challanDraft.sourceInvoiceNo]
+										docHubTab === "challan" && challanDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "font-mono text-[11px] font-bold mt-1",
+											children: challanDraft.challanNo
 										})
 									]
+								})]
+							}),
+							docHubTab === "quotation" && quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-2 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
+									children: "Party / Customer"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-bold text-slate-900",
+									children: quoteDraft.customerName
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-right",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
+										children: "Valid Till"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-semibold text-slate-900",
+										children: quoteDraft.validTill
+									})]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "overflow-x-auto",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
+									className: "w-full text-left border-collapse text-[12px] tabular-nums",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+											className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2",
+													children: "#"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2",
+													children: itemNameLabel
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2",
+													children: "Pack"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2 text-right",
+													children: "Qty"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2 text-right",
+													children: "Rate"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2 text-right",
+													children: "Disc%"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2 text-right",
+													children: "Total"
+												})
+											]
+										}) }),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
+											className: "divide-y divide-slate-200",
+											children: quoteDraft.items.map((it, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2",
+													children: idx + 1
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 font-medium",
+													children: it.name
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2",
+													children: it.pack
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right",
+													children: it.qty
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right",
+													children: formatINR(it.rate)
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
+													className: "py-2 px-2 text-right",
+													children: [it.discPercent, "%"]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right font-semibold",
+													children: formatINR(it.total)
+												})
+											] }, it.id))
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tfoot", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+											className: "bg-slate-100 font-bold border-t-2 border-slate-300",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												colSpan: 6,
+												className: "py-2 px-2 text-right",
+												children: "Estimated Total"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2 px-2 text-right text-[#1E3A8A]",
+												children: formatINR(quoteDraft.totalAmount)
+											})]
+										}) })
+									]
 								})
-							]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "overflow-x-auto",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
-								className: "w-full text-left border-collapse text-[12px] tabular-nums",
+							})] }),
+							docHubTab === "challan" && challanDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-2 sm:grid-cols-3 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200",
 								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
+										children: "Consignee / Receiver"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-bold text-slate-900",
+										children: challanDraft.receiverName
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
+										children: "Transport / Vehicle"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-mono font-semibold text-slate-900",
+										children: challanDraft.vehicleNo
+									})] }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "sm:text-right",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
+												children: "Dispatch Date · Status"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "font-semibold text-slate-900",
+												children: [
+													challanDraft.date,
+													" · ",
+													challanDraft.status
+												]
+											}),
+											challanDraft.sourceInvoiceNo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "block font-mono text-[10.5px] text-emerald-700 mt-0.5",
+												children: ["Ref Invoice: ", challanDraft.sourceInvoiceNo]
+											})
+										]
+									})
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "overflow-x-auto",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
+									className: "w-full text-left border-collapse text-[12px] tabular-nums",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+											className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2",
+													children: "#"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2",
+													children: itemNameLabel
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2",
+													children: "Batch"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2",
+													children: "Pack"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2 text-right",
+													children: "Dispatch Qty"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+													className: "py-2 px-2 text-right",
+													children: "Status"
+												})
+											]
+										}) }),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
+											className: "divide-y divide-slate-200",
+											children: challanDraft.items.map((it, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2",
+													children: idx + 1
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 font-medium",
+													children: it.name
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 font-mono text-[11px]",
+													children: it.batchNo || "—"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2",
+													children: it.pack
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right font-bold",
+													children: it.qty
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right",
+													children: challanDraft.status === "Delivered" ? "Delivered" : it.status
+												})
+											] }, it.id))
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tfoot", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+											className: "bg-slate-100 font-bold border-t-2 border-slate-300",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													colSpan: 4,
+													className: "py-2 px-2 text-right",
+													children: "Total Dispatched Units"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right text-[#1E3A8A]",
+													children: challanDraft.items.reduce((s, it) => s + (Number(it.qty) || 0), 0)
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {})
+											]
+										}) })
+									]
+								})
+							})] }),
+							(docHubTab === "credit" || docHubTab === "debit") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "overflow-x-auto",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
+									className: "w-full text-left border-collapse text-[12px] tabular-nums",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
 										className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
 										children: [
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 												className: "py-2 px-2",
-												children: "#"
+												children: "Note No"
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 												className: "py-2 px-2",
-												children: itemNameLabel
+												children: "Date"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2",
+												children: "Party"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2",
+												children: itemLabel
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 												className: "py-2 px-2",
 												children: "Batch"
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+												className: "py-2 px-2 text-right",
+												children: "Qty"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 												className: "py-2 px-2",
-												children: "Pack"
+												children: "Reason"
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
 												className: "py-2 px-2 text-right",
-												children: "Dispatch Qty"
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-												className: "py-2 px-2 text-right",
-												children: "Status"
+												children: "Amount"
 											})
 										]
-									}) }),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
+									}) }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tbody", {
 										className: "divide-y divide-slate-200",
-										children: challanDraft.items.map((it, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+										children: [(docHubTab === "credit" ? creditNotes : debitNotes).map((n) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2 px-2 font-mono font-semibold",
+												children: n.noteNo
+											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
 												className: "py-2 px-2",
-												children: idx + 1
+												children: n.date
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2 px-2",
+												children: n.partyName
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
 												className: "py-2 px-2 font-medium",
-												children: it.name
+												children: n.medicineName
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
 												className: "py-2 px-2 font-mono text-[11px]",
-												children: it.batchNo || "—"
+												children: n.batchNo
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+												className: "py-2 px-2 text-right",
+												children: n.qty
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
 												className: "py-2 px-2",
-												children: it.pack
+												children: n.reason
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
 												className: "py-2 px-2 text-right font-bold",
-												children: it.qty
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2 text-right",
-												children: challanDraft.status === "Delivered" ? "Delivered" : it.status
+												children: formatINR(n.amount)
 											})
-										] }, it.id))
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tfoot", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
-										className: "bg-slate-100 font-bold border-t-2 border-slate-300",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												colSpan: 4,
-												className: "py-2 px-2 text-right",
-												children: "Total Dispatched Units"
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2 text-right text-[#1E3A8A]",
-												children: challanDraft.items.reduce((s, it) => s + (Number(it.qty) || 0), 0)
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {})
-										]
-									}) })
-								]
-							})
-						})] }),
-						(docHubTab === "credit" || docHubTab === "debit") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "overflow-x-auto",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
-								className: "w-full text-left border-collapse text-[12px] tabular-nums",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
-									className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-											className: "py-2 px-2",
-											children: "Note No"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-											className: "py-2 px-2",
-											children: "Date"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-											className: "py-2 px-2",
-											children: "Party"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-											className: "py-2 px-2",
-											children: itemLabel
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-											className: "py-2 px-2",
-											children: "Batch"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-											className: "py-2 px-2 text-right",
-											children: "Qty"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-											className: "py-2 px-2",
-											children: "Reason"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-											className: "py-2 px-2 text-right",
-											children: "Amount"
-										})
-									]
-								}) }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tbody", {
-									className: "divide-y divide-slate-200",
-									children: [(docHubTab === "credit" ? creditNotes : debitNotes).map((n) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2 font-mono font-semibold",
-											children: n.noteNo
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2",
-											children: n.date
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2",
-											children: n.partyName
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2 font-medium",
-											children: n.medicineName
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2 font-mono text-[11px]",
-											children: n.batchNo
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2 text-right",
-											children: n.qty
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2",
-											children: n.reason
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-											className: "py-2 px-2 text-right font-bold",
-											children: formatINR(n.amount)
-										})
-									] }, n.id)), (docHubTab === "credit" ? creditNotes : debitNotes).length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("tr", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
-										colSpan: 8,
-										className: "py-6 text-center text-slate-500",
-										children: [
-											"No ",
-											docHubTab === "credit" ? "Credit Notes" : "Debit Notes",
-											" recorded yet."
-										]
-									}) })]
+										] }, n.id)), (docHubTab === "credit" ? creditNotes : debitNotes).length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("tr", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
+											colSpan: 8,
+											className: "py-6 text-center text-slate-500",
+											children: [
+												"No ",
+												docHubTab === "credit" ? "Credit Notes" : "Debit Notes",
+												" recorded yet."
+											]
+										}) })]
+									})]
+								})
+							}),
+							docHubTab === "letterpad" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-col gap-3 py-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-[12.5px]",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-bold text-slate-600",
+										children: "To / Subject: "
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-semibold text-slate-900",
+										children: letterTo || "To Whom It May Concern"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "whitespace-pre-wrap text-[13px] leading-relaxed text-slate-800 min-h-[160px] p-3 rounded-lg bg-slate-50 border border-slate-200",
+									children: letterBody || "—"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-end justify-between pt-4 mt-2 border-t border-slate-200 text-[11px] text-slate-600",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { children: docHubTab === "challan" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Receiver's Signature & Stamp" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: ["Jurisdiction: ", activeFirm.jurisdiction || "Local"] }) }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-right",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+										className: "font-bold text-slate-900",
+										children: ["For ", activeFirm.name]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "mt-5 text-[10px]",
+										children: "Authorized Signatory"
+									})]
 								})]
 							})
-						}),
-						docHubTab === "letterpad" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-col gap-3 py-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "text-[12.5px]",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "font-bold text-slate-600",
-									children: "To / Subject: "
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "font-semibold text-slate-900",
-									children: letterTo || "To Whom It May Concern"
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "whitespace-pre-wrap text-[13px] leading-relaxed text-slate-800 min-h-[160px] p-3 rounded-lg bg-slate-50 border border-slate-200",
-								children: letterBody || "—"
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-end justify-between pt-4 mt-2 border-t border-slate-200 text-[11px] text-slate-600",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { children: docHubTab === "challan" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Receiver's Signature & Stamp" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: ["Jurisdiction: ", activeFirm.jurisdiction || "Local"] }) }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "text-right",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-									className: "font-bold text-slate-900",
-									children: ["For ", activeFirm.name]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "mt-5 text-[10px]",
-									children: "Authorized Signatory"
-								})]
-							})]
-						})
-					]
+						]
+					})]
 				})
 			})
 		]
@@ -81333,7 +83187,7 @@ var TemplateMiniThumb = ({ template, accent }) => {
 	});
 };
 var InvoicePrintPreviewView = () => {
-	const { activeFirm, isPharmacy, itemNameLabel, workspace, selectedInvoiceId, setSelectedInvoiceId, printThemeId, setPrintThemeId, printColorId, setPrintColorId, createChallanFromInvoice, saveStateNow, triggerSaveSuccess, navigate, showToast, t } = useApp();
+	const { activeFirm, isPharmacy, itemNameLabel, workspace, selectedInvoiceId, setSelectedInvoiceId, previewInvoiceDraft, setPreviewInvoiceDraft, editingInvoiceId, setEditingInvoiceId, saveSalesInvoice, openChallanPreviewFromInvoice, printThemeId, setPrintThemeId, printColorId, setPrintColorId, createChallanFromInvoice, saveStateNow, triggerSaveSuccess, navigate, showToast, t } = useApp();
 	const [paperSize, setPaperSize] = (0, import_react.useState)("A4");
 	const [orientation, setOrientation] = (0, import_react.useState)("portrait");
 	const [docType, setDocType] = (0, import_react.useState)("invoice");
@@ -81365,7 +83219,13 @@ var InvoicePrintPreviewView = () => {
 	const activeTemplate = (0, import_react.useMemo)(() => getInvoiceTemplateById(printThemeId), [printThemeId]);
 	const activeAccent = (0, import_react.useMemo)(() => getInvoiceAccentById(printColorId), [printColorId]);
 	const filteredTemplates = (0, import_react.useMemo)(() => selectedCategory === "All" ? INVOICE_TEMPLATES : INVOICE_TEMPLATES.filter((tpl) => tpl.category === selectedCategory), [selectedCategory]);
-	const invoice = (0, import_react.useMemo)(() => workspace.salesInvoices.find((i) => i.id === selectedInvoiceId) || workspace.salesInvoices[0], [workspace.salesInvoices, selectedInvoiceId]);
+	const isUnsavedPreview = Boolean(previewInvoiceDraft && docType === "invoice");
+	const invoice = (0, import_react.useMemo)(() => docType === "invoice" && previewInvoiceDraft || workspace.salesInvoices.find((i) => i.id === selectedInvoiceId) || workspace.salesInvoices[0], [
+		docType,
+		previewInvoiceDraft,
+		workspace.salesInvoices,
+		selectedInvoiceId
+	]);
 	const columnAnalysis = (0, import_react.useMemo)(() => {
 		if (!invoice) return {
 			profile: workspace.columnProfiles.pharma || [],
@@ -81489,6 +83349,23 @@ var InvoicePrintPreviewView = () => {
 		if (!invoice) return;
 		createChallanFromInvoice(invoice, challanForm);
 		setChallanModalOpen(false);
+	};
+	const handlePreviewChallanFromPreview = () => {
+		if (!invoice) return;
+		openChallanPreviewFromInvoice(invoice, challanForm);
+		setChallanModalOpen(false);
+	};
+	const handleSaveFromPreview = () => {
+		if (isUnsavedPreview && previewInvoiceDraft) {
+			const { id: _draftId, ...payload } = previewInvoiceDraft;
+			const saved = saveSalesInvoice(payload, editingInvoiceId);
+			if (!saved) return;
+			setPreviewInvoiceDraft(null);
+			setEditingInvoiceId(saved.id);
+			return;
+		}
+		saveStateNow();
+		triggerSaveSuccess("Document Saved!", docNoText);
 	};
 	const toggleItems = [
 		{
@@ -81941,15 +83818,14 @@ var InvoicePrintPreviewView = () => {
 					type: "button",
 					onClick: (e) => {
 						triggerActionFeedback(e);
-						saveStateNow();
-						triggerSaveSuccess("Document Saved!", docNoText);
+						handleSaveFromPreview();
 					},
 					className: "inline-flex items-center justify-center gap-1 min-h-[46px] px-2 rounded-xl bg-emerald-600 text-white text-[12.5px] font-bold shadow-sm hover:bg-emerald-700",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 						className: "material-symbols-outlined text-[18px]",
 						"aria-hidden": "true",
 						children: "save"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isUnsavedPreview ? "Save Bill" : "Save" })]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
@@ -81993,6 +83869,21 @@ var InvoicePrintPreviewView = () => {
 			]
 		}),
 		children: [
+			isUnsavedPreview && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "no-print flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-2 text-[12.5px] font-semibold",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[18px]",
+						"aria-hidden": "true",
+						children: "visibility"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+						"Read-Only Preview · ",
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: "Not Saved Yet" }),
+						" (Stock & Register unchanged until you tap Save Bill)"
+					] })]
+				})
+			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "no-print flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -82000,7 +83891,7 @@ var InvoicePrintPreviewView = () => {
 					children: "Tax, Quote, Challan, CN/DN & Letter Pad"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex items-center gap-2",
-					children: [workspace.salesInvoices.length > 1 && docType === "invoice" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
+					children: [!isUnsavedPreview && workspace.salesInvoices.length > 1 && docType === "invoice" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
 						value: invoice?.id ?? "",
 						onChange: (e) => setSelectedInvoiceId(e.target.value),
 						className: "px-2.5 py-1.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-[12px]",
@@ -82756,11 +84647,30 @@ var InvoicePrintPreviewView = () => {
 				subtitle: invoice ? `Linked to ${invoice.invoiceNo} · ${invoice.items.length} item(s)` : void 0,
 				onClose: () => setChallanModalOpen(false),
 				fullScreenMobile: true,
-				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "submit",
-					form: "preview-challan-form",
-					className: "w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-title-sm font-bold shadow-sm",
-					children: "Create Delivery Challan"
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "grid grid-cols-2 gap-2.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: (e) => {
+							triggerActionFeedback(e);
+							handlePreviewChallanFromPreview();
+						},
+						className: "w-full min-h-[50px] rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[14px] font-bold inline-flex items-center justify-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[19px]",
+							"aria-hidden": "true",
+							children: "visibility"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview Only" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "submit",
+						form: "preview-challan-form",
+						className: "w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold shadow-sm inline-flex items-center justify-center gap-1.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[19px]",
+							"aria-hidden": "true",
+							children: "save"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save Challan" })]
+					})]
 				}),
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 					id: "preview-challan-form",
@@ -96695,11 +98605,13 @@ function readLastBackupDisplay() {
 	}
 }
 var MoreReportsView = () => {
-	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, setActiveFy, addCustomFy, workspace, navigate, lastSavedAt, saveStateNow, exportBackupPayload, importBackupPayload, createChallanFromInvoice, setComplianceTab, showToast, t } = useApp();
+	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, setActiveFy, addCustomFy, workspace, navigate, lastSavedAt, saveStateNow, exportBackupPayload, importBackupPayload, createChallanFromInvoice, deleteSalesInvoice, deletePurchaseEntry, setComplianceTab, showToast, t } = useApp();
 	const [activeReport, setActiveReport] = (0, import_react.useState)("sales");
 	const [activeAuditReport, setActiveAuditReport] = (0, import_react.useState)(null);
 	const [showManualFy, setShowManualFy] = (0, import_react.useState)(false);
 	const [manualFyInput, setManualFyInput] = (0, import_react.useState)("");
+	const [confirmDeleteInvId, setConfirmDeleteInvId] = (0, import_react.useState)(null);
+	const [confirmDeletePurId, setConfirmDeletePurId] = (0, import_react.useState)(null);
 	const restoreInputRef = (0, import_react.useRef)(null);
 	const [globalSearch, setGlobalSearch] = (0, import_react.useState)("");
 	const [lastBackupAt, setLastBackupAt] = (0, import_react.useState)(() => readLastBackupDisplay());
@@ -99535,6 +101447,7 @@ var MoreReportsView = () => {
 									onClick: () => {
 										const id = selectedInvoiceForModal.id;
 										setSelectedInvoiceForModal(null);
+										setConfirmDeleteInvId(null);
 										navigate("invoice-print-preview", { invoiceId: id });
 									},
 									className: "inline-flex items-center justify-center gap-1.5 min-h-[44px] py-2.5 px-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-semibold",
@@ -99545,6 +101458,47 @@ var MoreReportsView = () => {
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Print Preview" })]
 								})
 							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									const id = selectedInvoiceForModal.id;
+									setSelectedInvoiceForModal(null);
+									setConfirmDeleteInvId(null);
+									navigate("sales-invoice", { editInvoiceId: id });
+								},
+								className: "inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md font-semibold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "edit"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Edit Invoice" })]
+							}), confirmDeleteInvId === selectedInvoiceForModal.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									const id = selectedInvoiceForModal.id;
+									deleteSalesInvoice(id);
+									setConfirmDeleteInvId(null);
+									setSelectedInvoiceForModal(null);
+								},
+								className: "inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-red-600 text-white text-label-md font-bold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "delete_forever"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Confirm Delete & Restore Stock" })]
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => setConfirmDeleteInvId(selectedInvoiceForModal.id),
+								className: "inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "delete"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Delete Invoice" })]
+							})]
 						})
 					]
 				})
@@ -99552,7 +101506,10 @@ var MoreReportsView = () => {
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
 				open: Boolean(selectedPurchaseForModal),
 				title: selectedPurchaseForModal ? `Purchase Bill · ${selectedPurchaseForModal.purchaseNo}` : "Purchase Detail",
-				onClose: () => setSelectedPurchaseForModal(null),
+				onClose: () => {
+					setSelectedPurchaseForModal(null);
+					setConfirmDeletePurId(null);
+				},
 				maxWidthClass: "max-w-3xl",
 				children: selectedPurchaseForModal && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex flex-col gap-3 tabular-nums",
@@ -99740,6 +101697,47 @@ var MoreReportsView = () => {
 									"aria-hidden": "true",
 									children: "share"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share Purchase PDF" })]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									const id = selectedPurchaseForModal.id;
+									setSelectedPurchaseForModal(null);
+									setConfirmDeletePurId(null);
+									navigate("purchase-entry", { editPurchaseId: id });
+								},
+								className: "inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md font-semibold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "edit"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Edit Purchase" })]
+							}), confirmDeletePurId === selectedPurchaseForModal.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									const id = selectedPurchaseForModal.id;
+									deletePurchaseEntry(id);
+									setConfirmDeletePurId(null);
+									setSelectedPurchaseForModal(null);
+								},
+								className: "inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-red-600 text-white text-label-md font-bold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "delete_forever"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Confirm Delete & Reverse Stock" })]
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => setConfirmDeletePurId(selectedPurchaseForModal.id),
+								className: "inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "delete"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Delete Purchase" })]
 							})]
 						})
 					]

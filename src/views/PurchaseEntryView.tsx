@@ -8,10 +8,11 @@ import {
   VoiceItemFieldKey,
   VoiceParsedUpdate,
 } from '../components/InlineModalVoiceBar';
-import { DrugSchedule, FormMode, PurchaseLineItem, TaxMode } from '../types';
+import { DrugSchedule, FormMode, PurchaseEntryRecord, PurchaseLineItem, TaxMode } from '../types';
 import { formatINR } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parsePurchaseVoiceItems } from '../utils/voiceCommandUtils';
+import { downloadPDFBlob, generatePurchasePDFBlob, shareFileNatively } from '../utils/pdfShareUtils';
 import { triggerActionFeedback, triggerHaptic } from '../utils/haptics';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
@@ -61,6 +62,8 @@ export const PurchaseEntryView: React.FC = () => {
     workspace,
     navigate,
     selectedSupplierId,
+    editingPurchaseId,
+    setEditingPurchaseId,
     scannedDraft,
     setScannedDraft,
     savePurchaseEntry,
@@ -71,16 +74,28 @@ export const PurchaseEntryView: React.FC = () => {
     showToast,
   } = useApp();
 
+  const getNextUniqueSupplierInvNo = (initials: string, entries: PurchaseEntryRecord[]): string => {
+    const used = new Set(entries.map((p) => p.supplierInvNo.trim().toLowerCase()));
+    let num = entries.length + 1;
+    let candidate = `SUP/${initials}/${String(num).padStart(3, '0')}`;
+    while (used.has(candidate.toLowerCase())) {
+      num += 1;
+      candidate = `SUP/${initials}/${String(num).padStart(3, '0')}`;
+    }
+    return candidate;
+  };
+
   const formMode: FormMode = isPharmacy ? 'pharma' : 'general';
   const [taxMode, setTaxMode] = useState<TaxMode>('excl');
   const [supplierId, setSupplierId] = useState<string>(
     selectedSupplierId || workspace.suppliers[0]?.id || ''
   );
   const [purchaseNo, setPurchaseNo] = useState<string>(`PUR-${2092 + workspace.purchaseEntries.length}`);
-  const [supplierInvNo, setSupplierInvNo] = useState<string>(
-    workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`
+  const [supplierInvNo, setSupplierInvNo] = useState<string>(() =>
+    getNextUniqueSupplierInvNo(activeFirm.initials, workspace.purchaseEntries)
   );
   const [purchaseDate, setPurchaseDate] = useState<string>('05/12/2026');
+  const [previewOpen, setPreviewOpen] = useState<boolean>(false);
   const [entryFy, setEntryFy] = useState<string>(
     activeFy === 'ALL' ? getFinancialYearFromDate('05/12/2026') : activeFy
   );
@@ -128,11 +143,12 @@ export const PurchaseEntryView: React.FC = () => {
     return Array.from(set).sort();
   }, [workspace.medicines, workspace.batches]);
 
-  // Sync firm-isolated state whenever user switches active firm
+  // Sync firm-isolated state whenever user switches active firm (unless hydrating an edit)
   useEffect(() => {
+    if (editingPurchaseId) return;
     setSupplierId(workspace.suppliers[0]?.id || '');
     setPurchaseNo(`PUR-${2092 + workspace.purchaseEntries.length}`);
-    setSupplierInvNo(workspace.purchaseEntries[0]?.supplierInvNo || `SUP/${activeFirm.initials}/001`);
+    setSupplierInvNo(getNextUniqueSupplierInvNo(activeFirm.initials, workspace.purchaseEntries));
     setOrderNo('');
     setOrderDate('');
     setRemarks('');
@@ -144,6 +160,26 @@ export const PurchaseEntryView: React.FC = () => {
     setEditingItemId(null);
     setDraftItem(null);
   }, [activeFirm.id]);
+
+  // Hydrate existing Purchase Entry when editing from Purchase Register / Reports
+  useEffect(() => {
+    if (!editingPurchaseId) return;
+    const existing = workspace.purchaseEntries.find((p) => p.id === editingPurchaseId);
+    if (!existing) return;
+    setPurchaseNo(existing.purchaseNo);
+    setSupplierInvNo(existing.supplierInvNo);
+    setPurchaseDate(existing.date);
+    setEntryFy(existing.fy || getFinancialYearFromDate(existing.date));
+    setTaxMode(existing.taxMode || 'excl');
+    setSupplierId(existing.supplierId);
+    setOrderNo(existing.orderNo || '');
+    setOrderDate(existing.orderDate || '');
+    setRemarks(existing.remarks || '');
+    setItems(structuredClone(existing.items));
+    setItemModalOpen(false);
+    setEditingItemId(null);
+    setDraftItem(null);
+  }, [editingPurchaseId, activeFirm.id]);
 
   // Load AI scanned draft if arriving from AI Document Scanner
   useEffect(() => {
@@ -489,11 +525,7 @@ export const PurchaseEntryView: React.FC = () => {
     );
   };
 
-  const handleSavePurchase = () => {
-    if (items.length === 0) {
-      showToast('Add at least one purchase item');
-      return;
-    }
+  const buildPurchasePayload = (): Omit<PurchaseEntryRecord, 'id'> => {
     const cleanedItems = items.map((it, idx) => ({
       ...it,
       medicineName: it.medicineName.trim() || `${itemLabel} ${idx + 1}`,
@@ -505,7 +537,7 @@ export const PurchaseEntryView: React.FC = () => {
       discountPercent: Math.min(100, Math.max(0, it.discountPercent || 0)),
       specialDiscPercent: Math.min(100, Math.max(0, it.specialDiscPercent || 0)),
     }));
-    savePurchaseEntry({
+    return {
       purchaseNo,
       supplierInvNo,
       date: purchaseDate,
@@ -525,40 +557,127 @@ export const PurchaseEntryView: React.FC = () => {
       orderNo: orderNo.trim() || undefined,
       orderDate: orderDate.trim() || undefined,
       remarks: remarks.trim() || undefined,
-    });
+    };
+  };
+
+  const handleOpenPreviewOnly = () => {
+    if (items.length === 0) {
+      showToast('Add at least one purchase item to preview');
+      return;
+    }
+    setPreviewOpen(true);
+  };
+
+  const handleDownloadPreviewPDF = async () => {
+    try {
+      const draftRecord: PurchaseEntryRecord = {
+        id: editingPurchaseId || '__preview_purchase__',
+        ...buildPurchasePayload(),
+      };
+      const blob = generatePurchasePDFBlob(activeFirm, draftRecord);
+      const filename = `${(supplierInvNo || purchaseNo).replace(/[^\w-]/g, '_')}_Purchase.pdf`;
+      await downloadPDFBlob(filename, blob);
+      showToast(`Downloaded ${filename}`);
+    } catch {
+      showToast('Unable to generate Purchase PDF');
+    }
+  };
+
+  const handleSharePreviewPDF = async () => {
+    try {
+      const draftRecord: PurchaseEntryRecord = {
+        id: editingPurchaseId || '__preview_purchase__',
+        ...buildPurchasePayload(),
+      };
+      const blob = generatePurchasePDFBlob(activeFirm, draftRecord);
+      const filename = `${(supplierInvNo || purchaseNo).replace(/[^\w-]/g, '_')}_Purchase.pdf`;
+      const result = await shareFileNatively(
+        filename,
+        blob,
+        `Purchase Bill ${supplierInvNo || purchaseNo}`,
+        `${activeFirm.name} · Purchase ${supplierInvNo || purchaseNo}`
+      );
+      showToast(result === 'shared' ? 'Shared Purchase PDF' : `Downloaded ${filename} to share`);
+    } catch {
+      showToast('Unable to share Purchase PDF');
+    }
+  };
+
+  const handleSavePurchase = () => {
+    if (items.length === 0) {
+      showToast('Add at least one purchase item');
+      return;
+    }
+    const saved = savePurchaseEntry(buildPurchasePayload(), editingPurchaseId);
+    if (!saved) return;
+    setPreviewOpen(false);
+    setEditingPurchaseId(null);
     navigate('batch-stock');
   };
 
   return (
     <LayoutShell
-      title="Purchase Entry"
-      subtitle="Updates Batch Stock & GST Input"
+      title={editingPurchaseId ? 'Edit Purchase Entry' : 'Purchase Entry'}
+      subtitle="Updates Batch Stock & GST Input on Save"
       backTo="dashboard"
       headerRight={
-        <span className="px-2.5 py-1 rounded-full bg-light-secondary text-light-on-secondary text-label-sm font-mono">
-          {purchaseNo}
-        </span>
-      }
-      stickyFooter={
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Net Purchase Total
-            </span>
-            <span className="font-headline text-headline-md text-light-primary dark:text-dark-primary tabular-nums">
-              {formatINR(summary.netTotal)}
-            </span>
-          </div>
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={(e) => {
               triggerActionFeedback(e);
-              handleSavePurchase();
+              handleOpenPreviewOnly();
             }}
-            className="min-h-[48px] px-6 py-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-label-lg font-semibold shadow-sm"
+            className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95"
           >
-            Save &amp; Post Stock
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              visibility
+            </span>
+            <span>Preview</span>
           </button>
+          <span className="px-2.5 py-1 rounded-full bg-light-secondary text-light-on-secondary text-label-sm font-mono">
+            {purchaseNo}
+          </span>
+        </div>
+      }
+      stickyFooter={
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <span className="block text-[11px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Net Purchase Total
+            </span>
+            <span className="font-headline text-[18px] sm:text-headline-md font-bold text-light-primary dark:text-dark-primary tabular-nums truncate block">
+              {formatINR(summary.netTotal)}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleOpenPreviewOnly();
+              }}
+              className="min-h-[46px] px-3.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13px] font-bold inline-flex items-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                visibility
+              </span>
+              <span>Preview</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleSavePurchase();
+              }}
+              className="min-h-[46px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm inline-flex items-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                save
+              </span>
+              <span>{editingPurchaseId ? 'Update Stock' : 'Save & Post'}</span>
+            </button>
+          </div>
         </div>
       }
     >
@@ -1650,6 +1769,181 @@ export const PurchaseEntryView: React.FC = () => {
         onClose={() => setVoiceModalOpen(false)}
         onApply={handleVoiceApply}
       />
+
+      {/* Strictly Read-Only Purchase Bill Preview Modal (NEVER auto-saves or modifies stock) */}
+      <Modal
+        open={previewOpen}
+        title={`Purchase Bill Preview · ${supplierInvNo || purchaseNo}`}
+        subtitle="Read-Only Preview · Stock & Purchase Register are NOT updated until you tap Save"
+        onClose={() => setPreviewOpen(false)}
+        fullScreenMobile
+        maxWidthClass="max-w-3xl"
+        stickyFooter={
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleSavePurchase();
+              }}
+              className="min-h-[46px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                save
+              </span>
+              <span>Save &amp; Post</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleDownloadPreviewPDF();
+              }}
+              className="min-h-[46px] px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[13px] font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                picture_as_pdf
+              </span>
+              <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                window.print();
+              }}
+              className="min-h-[46px] px-3 rounded-xl bg-light-primary text-light-on-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                print
+              </span>
+              <span>Print</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleSharePreviewPDF();
+              }}
+              className="min-h-[46px] px-3 rounded-xl bg-[#16A34A] hover:opacity-95 text-white text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                share
+              </span>
+              <span>Share</span>
+            </button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <div className="px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-[12px] font-semibold flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              visibility
+            </span>
+            <span>Read-Only Preview · Not Saved Yet (Tap &ldquo;Save &amp; Post&rdquo; to update stock)</span>
+          </div>
+
+          <article className="print-only-sheet bg-white text-slate-900 border-2 border-slate-300 rounded-xl p-4 sm:p-5 flex flex-col gap-4 shadow-sm">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]">
+              <div className="min-w-0">
+                <h3 className="font-headline text-[16px] font-bold uppercase text-[#1E3A8A] leading-tight">
+                  {activeFirm.name}
+                </h3>
+                <p className="text-[11.5px] text-slate-600">{activeFirm.address}</p>
+                <p className="font-mono text-[10.5px] text-slate-700 mt-0.5">
+                  GSTIN: {activeFirm.gstin || 'URP'}
+                  {isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
+                </p>
+              </div>
+              <div className="text-right shrink-0">
+                <span className="inline-block px-2.5 py-1 rounded bg-[#1E3A8A] text-white text-[10.5px] font-bold uppercase">
+                  PURCHASE ENTRY
+                </span>
+                <p className="font-mono text-[11px] font-bold mt-1">{purchaseNo}</p>
+                <p className="text-[11px] text-slate-600">{purchaseDate}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200">
+              <div>
+                <span className="text-[10.5px] font-semibold text-slate-500 uppercase block">Supplier / Stockist</span>
+                <span className="font-bold text-slate-900">{supplier?.name || 'General Supplier'}</span>
+                {supplier?.gstin && <span className="block font-mono text-[10.5px] text-slate-600">GSTIN: {supplier.gstin}</span>}
+              </div>
+              <div className="text-right">
+                <span className="text-[10.5px] font-semibold text-slate-500 uppercase block">Supplier Bill No</span>
+                <span className="font-mono font-bold text-slate-900">{supplierInvNo || '—'}</span>
+                <span className="block text-[10.5px] text-slate-600">FY: {entryFy} · {taxMode === 'incl' ? 'Tax Incl.' : 'Tax Excl.'}</span>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[11.5px] tabular-nums">
+                <thead>
+                  <tr className="bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30">
+                    <th className="py-2 px-2">#</th>
+                    <th className="py-2 px-2">{itemNameLabel}</th>
+                    <th className="py-2 px-2">Batch / Exp</th>
+                    <th className="py-2 px-2 text-right">Qty+Free</th>
+                    <th className="py-2 px-2 text-right">Pur Rate</th>
+                    <th className="py-2 px-2 text-right">MRP</th>
+                    <th className="py-2 px-2 text-right">GST%</th>
+                    <th className="py-2 px-2 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {items.map((it, idx) => {
+                    const calc = computePurchaseLineTotals(it, taxMode);
+                    return (
+                      <tr key={it.id}>
+                        <td className="py-2 px-2">{idx + 1}</td>
+                        <td className="py-2 px-2 font-semibold">{it.medicineName}</td>
+                        <td className="py-2 px-2 font-mono text-[10.5px]">
+                          {it.batchNo || '—'} {it.expiry ? `· ${it.expiry}` : ''}
+                        </td>
+                        <td className="py-2 px-2 text-right font-semibold">
+                          {it.freeQty > 0 ? `${it.qty}+${it.freeQty}` : it.qty}
+                        </td>
+                        <td className="py-2 px-2 text-right">{formatINR(it.purRate)}</td>
+                        <td className="py-2 px-2 text-right">{formatINR(it.mrp)}</td>
+                        <td className="py-2 px-2 text-right">{it.gstPercent}%</td>
+                        <td className="py-2 px-2 text-right font-bold">{formatINR(calc.totalVal)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="ml-auto w-full max-w-xs text-[12px] flex flex-col gap-1 pt-2 border-t border-slate-200 tabular-nums">
+              {summary.genDiscountAmt > 0 && (
+                <div className="flex justify-between text-emerald-700">
+                  <span>General Discount</span>
+                  <span>-{formatINR(summary.genDiscountAmt)}</span>
+                </div>
+              )}
+              {summary.splDiscountAmt > 0 && (
+                <div className="flex justify-between text-emerald-700">
+                  <span>Special Discount</span>
+                  <span>-{formatINR(summary.splDiscountAmt)}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-slate-600">Taxable Value</span>
+                <span className="font-semibold">{formatINR(summary.taxableValue)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Input GST Total</span>
+                <span className="font-semibold">{formatINR(summary.totalGst)}</span>
+              </div>
+              <div className="flex justify-between font-bold text-[14px] text-[#1E3A8A] pt-1.5 border-t border-slate-300">
+                <span>Net Purchase Total</span>
+                <span>{formatINR(summary.netTotal)}</span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </Modal>
     </LayoutShell>
   );
 };

@@ -8,7 +8,7 @@ import {
   VoiceItemFieldKey,
   VoiceParsedUpdate,
 } from '../components/InlineModalVoiceBar';
-import { DrugSchedule, FormMode, InvoiceLineItem, PaymentMode, SupplyType, TaxMode } from '../types';
+import { DrugSchedule, FormMode, InvoiceLineItem, PaymentMode, SalesInvoiceRecord, SupplyType, TaxMode } from '../types';
 import { formatINR, numberToIndianWords } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parseSalesVoiceCommand } from '../utils/voiceCommandUtils';
@@ -55,8 +55,12 @@ export const SalesInvoiceView: React.FC = () => {
     workspace,
     navigate,
     selectedCustomerId,
+    editingInvoiceId,
+    setEditingInvoiceId,
+    setPreviewInvoiceDraft,
+    openChallanPreviewFromInvoice,
     saveSalesInvoice,
-    createChallanFromInvoice,
+    saveChallan,
     toggleQuickColumn,
     addCustomColumn,
     addCustomer,
@@ -66,9 +70,20 @@ export const SalesInvoiceView: React.FC = () => {
 
   const initialSeedInv = workspace.salesInvoices[0];
 
+  const getNextUniqueInvoiceNo = (prefix: string, existingInvoices: SalesInvoiceRecord[]): string => {
+    const used = new Set(existingInvoices.map((inv) => inv.invoiceNo.trim().toLowerCase()));
+    let num = 419 + existingInvoices.length;
+    let candidate = `${prefix}0${num}`;
+    while (used.has(candidate.toLowerCase())) {
+      num += 1;
+      candidate = `${prefix}0${num}`;
+    }
+    return candidate;
+  };
+
   const formMode: FormMode = isPharmacy ? 'pharma' : 'general';
-  const [invoiceNo, setInvoiceNo] = useState<string>(
-    `${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`
+  const [invoiceNo, setInvoiceNo] = useState<string>(() =>
+    getNextUniqueInvoiceNo(activeFirm.invoicePrefix, workspace.salesInvoices)
   );
   const [invoiceDate, setInvoiceDate] = useState<string>('05/12/2026');
   const [invoiceFy, setInvoiceFy] = useState<string>(
@@ -124,10 +139,11 @@ export const SalesInvoiceView: React.FC = () => {
         : ''
     }`;
 
-  // Sync firm-isolated state whenever user switches active firm
+  // Sync firm-isolated state whenever user switches active firm (unless hydrating an edit)
   useEffect(() => {
+    if (editingInvoiceId) return;
     const firstCust = workspace.customers[0];
-    setInvoiceNo(`${activeFirm.invoicePrefix}0${419 + workspace.salesInvoices.length}`);
+    setInvoiceNo(getNextUniqueInvoiceNo(activeFirm.invoicePrefix, workspace.salesInvoices));
     setCustomerId(firstCust?.id || '');
     setCustomerPhone(firstCust?.phone || '');
     setCustomerEmail(firstCust?.email || '');
@@ -144,6 +160,35 @@ export const SalesInvoiceView: React.FC = () => {
     );
     setItemModalDraft(null);
   }, [activeFirm.id]);
+
+  // Hydrate existing Sales Invoice when editing from Sales Register / Reports
+  useEffect(() => {
+    if (!editingInvoiceId) return;
+    const existing = workspace.salesInvoices.find((inv) => inv.id === editingInvoiceId);
+    if (!existing) return;
+    setInvoiceNo(existing.invoiceNo);
+    setInvoiceDate(existing.date);
+    setInvoiceFy(existing.fy || getFinancialYearFromDate(existing.date));
+    setSupplyType(existing.supplyType);
+    setTaxMode(existing.taxMode);
+    setCustomerId(existing.customerId);
+    setCustomerPhone(existing.customerPhone || '');
+    setCustomerEmail(existing.customerEmail || '');
+    setPrescriber(existing.prescriber || '');
+    setOrderNo(existing.orderNo || '');
+    setOrderDate(existing.orderDate || '');
+    setRemarks(existing.remarks || '');
+    setPaymentMode(existing.paymentMode);
+    setFreightInput(existing.freightCharges ? String(existing.freightCharges) : '');
+    setFreightGstEnabled(Boolean(existing.freightGstEnabled));
+    setFreightGstOverride(
+      existing.freightGstEnabled && existing.freightGstPercent !== undefined
+        ? existing.freightGstPercent
+        : null
+    );
+    setItems(structuredClone(existing.items));
+    setItemModalDraft(null);
+  }, [editingInvoiceId, activeFirm.id]);
 
   // New Party quick form state
   const [newCustName, setNewCustName] = useState('');
@@ -561,15 +606,27 @@ export const SalesInvoiceView: React.FC = () => {
     }
   };
 
-  const handleSave = (openPreview: boolean) => {
+  const handlePreviewOnly = () => {
+    if (items.length === 0) {
+      showToast('Add at least one item to preview');
+      return;
+    }
+    const draftInvoice: SalesInvoiceRecord = {
+      id: editingInvoiceId || '__preview_draft__',
+      ...buildInvoicePayload(),
+    };
+    setPreviewInvoiceDraft(draftInvoice);
+    navigate('invoice-print-preview');
+  };
+
+  const handleSaveOnly = () => {
     if (items.length === 0) {
       showToast('Add at least one item before saving');
       return;
     }
-    const saved = saveSalesInvoice(buildInvoicePayload());
-    if (openPreview) {
-      navigate('invoice-print-preview', { invoiceId: saved.id });
-    }
+    const saved = saveSalesInvoice(buildInvoicePayload(), editingInvoiceId);
+    if (!saved) return;
+    setEditingInvoiceId(saved.id);
   };
 
   const openChallanGenerator = () => {
@@ -583,10 +640,13 @@ export const SalesInvoiceView: React.FC = () => {
     setChallanModalOpen(true);
   };
 
-  const handleConfirmGenerateChallan = (e: React.FormEvent) => {
-    e.preventDefault();
-    const savedInv = saveSalesInvoice(buildInvoicePayload());
-    createChallanFromInvoice(savedInv, {
+  const buildDraftInvoiceForChallan = (): SalesInvoiceRecord => ({
+    id: editingInvoiceId || '__preview_draft__',
+    ...buildInvoicePayload(),
+  });
+
+  const handlePreviewChallanOnly = () => {
+    openChallanPreviewFromInvoice(buildDraftInvoiceForChallan(), {
       challanNo: challanNoInput,
       date: challanDate,
       vehicleNo: challanVehicle,
@@ -595,9 +655,35 @@ export const SalesInvoiceView: React.FC = () => {
     setChallanModalOpen(false);
   };
 
+  const handleConfirmGenerateChallan = (e: React.FormEvent) => {
+    e.preventDefault();
+    const draftInv = buildDraftInvoiceForChallan();
+    saveChallan({
+      id: '',
+      challanNo:
+        challanNoInput.trim() ||
+        `DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, '0')}`,
+      date: challanDate.trim() || draftInv.date,
+      vehicleNo: challanVehicle.trim() || 'Transport',
+      receiverName: challanReceiver.trim() || draftInv.customerName,
+      status: 'In Transit',
+      sourceInvoiceNo: draftInv.invoiceNo,
+      items: draftInv.items.map((it, idx) => ({
+        id: `dci-${Date.now()}-${idx}`,
+        name: it.medicineName,
+        batchNo: it.batchNo || '',
+        pack: it.pack || '1x10',
+        qty: Math.max(1, it.qty + (it.freeQty || 0)),
+        status: 'In Transit',
+      })),
+    });
+    setChallanModalOpen(false);
+    navigate('billing-docs', { docHubTab: 'challan' });
+  };
+
   return (
     <LayoutShell
-      title="Sales Invoice"
+      title={editingInvoiceId ? 'Edit Sales Invoice' : 'Sales Invoice'}
       subtitle={`${activeFirm.name} · ${invoiceFy}${isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}`}
       backTo="dashboard"
       prominentBack
@@ -607,7 +693,7 @@ export const SalesInvoiceView: React.FC = () => {
             type="button"
             onClick={(e) => {
               triggerActionFeedback(e);
-              handleSave(true);
+              handlePreviewOnly();
             }}
             className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95"
           >
@@ -648,7 +734,7 @@ export const SalesInvoiceView: React.FC = () => {
             type="button"
             onClick={(e) => {
               triggerActionFeedback(e);
-              handleSave(true);
+              handlePreviewOnly();
             }}
             className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13px] font-bold"
           >
@@ -661,14 +747,14 @@ export const SalesInvoiceView: React.FC = () => {
             type="button"
             onClick={(e) => {
               triggerActionFeedback(e);
-              handleSave(false);
+              handleSaveOnly();
             }}
             className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm"
           >
             <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
               save
             </span>
-            <span>Save</span>
+            <span>{editingInvoiceId ? 'Update' : 'Save'}</span>
           </button>
         </div>
       }
@@ -1964,21 +2050,39 @@ export const SalesInvoiceView: React.FC = () => {
       {/* Generate Delivery Challan Directly from Tax Invoice Modal */}
       <Modal
         open={challanModalOpen}
-        title="Generate Delivery Challan from Invoice"
+        title="Delivery Challan from Invoice"
         onClose={() => setChallanModalOpen(false)}
         stickyFooter={
-          <button
-            type="submit"
-            form="gen-challan-from-inv-form"
-            className="w-full min-h-[52px] rounded-xl bg-light-secondary text-light-on-secondary text-[15px] font-bold"
-          >
-            Save Invoice &amp; Create Delivery Challan
-          </button>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handlePreviewChallanOnly();
+              }}
+              className="w-full min-h-[50px] rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[14px] font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                visibility
+              </span>
+              <span>Preview Only</span>
+            </button>
+            <button
+              type="submit"
+              form="gen-challan-from-inv-form"
+              className="w-full min-h-[50px] rounded-xl bg-light-secondary text-light-on-secondary text-[14px] font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                save
+              </span>
+              <span>Save Challan</span>
+            </button>
+          </div>
         }
       >
         <form id="gen-challan-from-inv-form" onSubmit={handleConfirmGenerateChallan} className="flex flex-col gap-4">
           <p className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            Saves invoice <strong className="font-mono">{invoiceNo}</strong> and copies all <strong>{items.length}</strong> line item(s) directly into a Delivery Challan without duplicate entry.
+            Copies all <strong>{items.length}</strong> line item(s) from <strong className="font-mono">{invoiceNo}</strong> into a Delivery Challan. Preview is strictly read-only and does not auto-save your Sales Invoice.
           </p>
           <div className="grid grid-cols-2 gap-3.5">
             <label className="flex flex-col gap-1.5">

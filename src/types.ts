@@ -130,6 +130,10 @@ export interface MedicineItem {
   rxRequired: boolean;
   active: boolean;
   formType?: FormMode;
+  totalStock?: number;
+  latestBatch?: string;
+  latestExpiry?: string;
+  supplierName?: string;
 }
 
 export interface BatchStockItem {
@@ -145,7 +149,14 @@ export interface BatchStockItem {
   returnsAdj: number;
   avail: number;
   mrp: number;
+  oldMrp?: number;
   ptr: number;
+  saleRate?: number;
+  hsn?: string;
+  gstPercent?: number;
+  pack?: string;
+  schedule?: DrugSchedule;
+  supplierName?: string;
   fefoRank?: number;
 }
 
