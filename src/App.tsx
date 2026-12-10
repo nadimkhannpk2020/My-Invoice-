@@ -25,6 +25,8 @@ import { GSTReportView } from './views/GSTReportView';
 import { MoreReportsView } from './views/MoreReportsView';
 import { SplashScreen } from './components/SplashScreen';
 import { SaveSuccessOverlay } from './components/SaveSuccessOverlay';
+import { DigitalInvoicePublicView } from './components/DigitalInvoicePublicView';
+import { decodeDigitalInvoiceFromUrl } from './utils/qrCodeUtils';
 
 const ActiveScreenRouter: React.FC = () => {
   const { screen, activeFirmId } = useApp();
@@ -76,6 +78,25 @@ const ActiveScreenRouter: React.FC = () => {
 };
 
 export default function App() {
+  const [sharedInvoice, setSharedInvoice] = React.useState(() => decodeDigitalInvoiceFromUrl());
+
+  if (sharedInvoice) {
+    return (
+      <DigitalInvoicePublicView
+        payload={sharedInvoice}
+        onOpenApp={() => {
+          try {
+            const cleanUrl = `${window.location.origin}${window.location.pathname}`;
+            window.history.replaceState({}, '', cleanUrl);
+          } catch {
+            // ignore history restriction
+          }
+          setSharedInvoice(null);
+        }}
+      />
+    );
+  }
+
   return (
     <AppProvider>
       <SplashScreen />

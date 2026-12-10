@@ -51,7 +51,9 @@ export const BusinessSelectionView: React.FC = () => {
 
   const [editingFirm, setEditingFirm] = useState<FirmProfile | null>(null);
   const [logoError, setLogoError] = useState<string | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const paymentQrInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -67,6 +69,23 @@ export const BusinessSelectionView: React.FC = () => {
       setEditingFirm({ ...editingFirm, logoDataUrl: dataUrl });
     } catch {
       setLogoError('Could not process that logo image. Please try another file.');
+    }
+  };
+
+  const handlePaymentQrFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editingFirm) return;
+    if (!file.type.startsWith('image/')) {
+      setQrError('Please choose a PNG, JPG, or WebP QR code image.');
+      return;
+    }
+    try {
+      setQrError(null);
+      const dataUrl = await resizeLogoToDataUrl(file, 420);
+      setEditingFirm({ ...editingFirm, paymentQrDataUrl: dataUrl });
+    } catch {
+      setQrError('Could not process that Payment QR image. Please try another file.');
     }
   };
 
@@ -100,6 +119,11 @@ export const BusinessSelectionView: React.FC = () => {
       bankIfsc: '',
       bankBranch: '',
       printBankDetails: true,
+      defaultShowPaymentQr: false,
+      defaultShowDigitalInvoiceQr: false,
+      termsAndConditions: '',
+      defaultShowTermsOnInvoice: false,
+      defaultShowTermsOnQuotation: false,
       address: '',
       jurisdiction: '',
       phone: '',
@@ -675,6 +699,134 @@ export const BusinessSelectionView: React.FC = () => {
               <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 If unchecked or all 4 fields are left blank, the Bank Account section is completely hidden from printed &amp; PDF invoices.
               </p>
+            </div>
+
+            {/* Optional Payment QR Code Upload (Independent of Bank Details) */}
+            <div className="p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[14px] font-bold text-light-primary dark:text-dark-primary">
+                  Upload Payment QR Code <span className="font-normal opacity-75">(Optional)</span>
+                </span>
+                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px] text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingFirm.defaultShowPaymentQr)}
+                    onChange={(e) =>
+                      setEditingFirm({ ...editingFirm, defaultShowPaymentQr: e.target.checked })
+                    }
+                    className="w-5 h-5 rounded accent-light-primary"
+                  />
+                  <span>Show Payment QR Code on Invoice</span>
+                </label>
+              </div>
+              <div className="flex items-center gap-3.5">
+                {editingFirm.paymentQrDataUrl ? (
+                  <div className="w-20 h-20 rounded-xl bg-white border border-light-outline-variant dark:border-dark-outline-variant p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
+                    <img
+                      src={editingFirm.paymentQrDataUrl}
+                      alt="Payment QR preview"
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-20 h-20 rounded-xl border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      qr_code_2
+                    </span>
+                    <span className="text-[10px]">No QR</span>
+                  </div>
+                )}
+                <div className="flex-1 min-w-0 flex flex-col gap-2">
+                  <input
+                    ref={paymentQrInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handlePaymentQrFileChange}
+                    className="hidden"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => paymentQrInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary text-[14px] font-semibold hover:opacity-95"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        qr_code_scanner
+                      </span>
+                      <span>{editingFirm.paymentQrDataUrl ? 'Change Payment QR' : 'Upload Payment QR'}</span>
+                    </button>
+                    {editingFirm.paymentQrDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingFirm({ ...editingFirm, paymentQrDataUrl: undefined })}
+                        className="inline-flex items-center gap-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-light-error/40 text-light-error dark:text-dark-error text-[14px] font-semibold hover:bg-light-error-container/30"
+                      >
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                          delete
+                        </span>
+                        <span>Remove QR</span>
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-snug">
+                    Independent of Bank Details. Prints cleanly in the invoice footer only when enabled on the invoice.
+                  </p>
+                </div>
+              </div>
+              {qrError && (
+                <p className="text-[12px] font-medium text-light-error dark:text-dark-error">{qrError}</p>
+              )}
+            </div>
+
+            {/* Optional Terms & Conditions + Independent Invoice & Quotation Checkboxes */}
+            <div className="p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
+              <div>
+                <span className="text-[14px] font-bold text-light-primary dark:text-dark-primary">
+                  Terms &amp; Conditions <span className="font-normal opacity-75">(Optional)</span>
+                </span>
+                <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                  Type numbered points (e.g. 1. Goods once sold will not be taken back.). Printed only when toggled ON.
+                </p>
+              </div>
+              <textarea
+                rows={4}
+                value={editingFirm.termsAndConditions || ''}
+                onChange={(e) =>
+                  setEditingFirm({ ...editingFirm, termsAndConditions: e.target.value })
+                }
+                placeholder={'1. Goods once sold will not be taken back.\n2. Payment due within 15 days.\n3. Subject to local jurisdiction.'}
+                className="w-full px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-light-primary/35"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[38px] text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingFirm.defaultShowTermsOnInvoice)}
+                    onChange={(e) =>
+                      setEditingFirm({
+                        ...editingFirm,
+                        defaultShowTermsOnInvoice: e.target.checked,
+                      })
+                    }
+                    className="w-5 h-5 rounded accent-light-primary"
+                  />
+                  <span>Show Terms &amp; Conditions on Invoice</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[38px] text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingFirm.defaultShowTermsOnQuotation)}
+                    onChange={(e) =>
+                      setEditingFirm({
+                        ...editingFirm,
+                        defaultShowTermsOnQuotation: e.target.checked,
+                      })
+                    }
+                    className="w-5 h-5 rounded accent-light-primary"
+                  />
+                  <span>Show Terms &amp; Conditions on Quotation</span>
+                </label>
+              </div>
             </div>
 
             {/* Full-Width Business Address */}

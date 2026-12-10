@@ -20,6 +20,7 @@ import {
   ScannedPurchaseDraft,
   ScreenId,
   Supplier,
+  VisitingCardRecord,
 } from '../types';
 import {
   createInitialWorkspaces,
@@ -139,6 +140,8 @@ interface AppContextValue {
   ) => DeliveryChallanRecord;
   convertQuotationToInvoice: (quoteId: string) => void;
   addReturnNote: (note: Omit<ReturnNoteRecord, 'id'>) => void;
+  saveVisitingCard: (card: VisitingCardRecord) => VisitingCardRecord;
+  deleteVisitingCard: (cardId: string) => void;
   updateQuickActionIds: (ids: string[]) => void;
   activeFy: string;
   availableFys: string[];
@@ -153,7 +156,14 @@ interface AppContextValue {
   showToast: (msg: string) => void;
 }
 
-export type DocHubTab = 'invoice' | 'quotation' | 'challan' | 'credit' | 'debit' | 'letterpad';
+export type DocHubTab =
+  | 'invoice'
+  | 'quotation'
+  | 'challan'
+  | 'credit'
+  | 'debit'
+  | 'letterpad'
+  | 'visiting-card';
 export type ComplianceHubTab = 'H_H1' | 'X' | 'batch-expiry' | 'traceability';
 export type StockFilter = 'all' | 'near-expiry' | 'low-stock' | 'expired';
 
@@ -754,9 +764,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             timestamp: 'Just now',
           });
         }
+        const matchedMed = syncedMedicines.find(
+          (m) =>
+            (item.medicineId && m.id === item.medicineId) ||
+            normText(m.name) === normText(item.medicineName)
+        );
+        const matchedBatch = workingBatches.find(
+          (b) =>
+            ((item.medicineId && b.medicineId === item.medicineId) ||
+              normText(b.medicineName) === normText(item.medicineName)) &&
+            (!item.batchNo?.trim() || normText(b.batchNo) === normText(item.batchNo))
+        );
+        const resolvedSchedule =
+          (item.schedule && item.schedule !== 'None'
+            ? item.schedule
+            : matchedBatch?.schedule && matchedBatch.schedule !== 'None'
+              ? matchedBatch.schedule
+              : matchedMed?.schedule) || 'None';
+
         if (
           isPharmacy &&
-          (item.schedule === 'H1' || item.schedule === 'H' || item.schedule === 'X')
+          (resolvedSchedule === 'H1' || resolvedSchedule === 'H' || resolvedSchedule === 'X')
         ) {
           workingCompliance.unshift({
             id: `comp-${Date.now()}-${item.id}`,
@@ -767,7 +795,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             buyerName: newInv.customerName,
             prescriber: newInv.prescriber || 'On File Rx',
             qty: item.qty,
-            schedule: item.schedule,
+            schedule: resolvedSchedule,
             recordType: 'sales',
             fy: resolvedFy,
           });
@@ -1697,8 +1725,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const created: ReturnNoteRecord = { ...note, fy: resolvedFy, id: `rn-${Date.now()}` };
     updateWorkspace((prev) => {
       const delta = created.type === 'credit' ? created.qty : -created.qty;
-      const updatedBatches = prev.batches.map((b) =>
-        b.batchNo.toLowerCase() === created.batchNo.toLowerCase()
+      const exactBatchIdx = findExactBatchIndex(
+        prev.batches,
+        created.medicineName,
+        created.batchNo
+      );
+      const fallbackBatchIdx =
+        exactBatchIdx >= 0
+          ? exactBatchIdx
+          : prev.batches.findIndex(
+              (b) =>
+                (created.batchNo.trim() &&
+                  normText(b.batchNo) === normText(created.batchNo)) ||
+                normText(b.medicineName) === normText(created.medicineName)
+            );
+      const updatedBatches = prev.batches.map((b, idx) =>
+        idx === fallbackBatchIdx
           ? { ...b, returnsAdj: b.returnsAdj + delta, avail: Math.max(0, b.avail + delta) }
           : b
       );
@@ -1707,7 +1749,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         {
           id: `mov-rn-${Date.now()}`,
           title: `${created.type === 'credit' ? 'Sales Return' : 'Purchase Return'} ${created.noteNo}`,
-          deltaText: `${delta >= 0 ? '+' : ''}${delta} Strips`,
+          deltaText: `${delta >= 0 ? '+' : ''}${delta} ${isPharmacy ? 'Strips' : 'Units'}`,
           isPositive: delta >= 0,
           detail: `${created.medicineName} (${created.batchNo}) · ${created.reason}`,
           timestamp: 'Just now',
@@ -1742,6 +1784,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             amount: created.amount,
             drCr: 'Cr',
             balanceAfter: nextBal,
+            fy: resolvedFy,
           });
         }
       } else {
@@ -1765,6 +1808,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             amount: created.amount,
             drCr: 'Dr',
             balanceAfter: nextBal,
+            fy: resolvedFy,
           });
         }
       }
@@ -1869,6 +1913,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('Demo data restored');
   };
 
+  const saveVisitingCard = (card: VisitingCardRecord): VisitingCardRecord => {
+    const saved: VisitingCardRecord = {
+      ...card,
+      id: card.id && card.id.trim() ? card.id : `vcard-${Date.now()}`,
+      updatedAt: new Date().toLocaleDateString('en-IN'),
+    };
+    updateWorkspace((prev) => {
+      const list = prev.visitingCards || [];
+      const exists = list.some((c) => c.id === saved.id);
+      return {
+        ...prev,
+        visitingCards: exists
+          ? list.map((c) => (c.id === saved.id ? saved : c))
+          : [saved, ...list],
+      };
+    });
+    showToast(`Saved Visiting Card${saved.businessName ? ` · ${saved.businessName}` : ''}`);
+    triggerSaveSuccess('Visiting Card Saved!', saved.businessName || saved.contactPerson || activeFirm.name);
+    return saved;
+  };
+
+  const deleteVisitingCard = (cardId: string) => {
+    updateWorkspace((prev) => ({
+      ...prev,
+      visitingCards: (prev.visitingCards || []).filter((c) => c.id !== cardId),
+    }));
+    showToast('Deleted Visiting Card');
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -1954,6 +2027,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openChallanPreviewFromInvoice,
         convertQuotationToInvoice,
         addReturnNote,
+        saveVisitingCard,
+        deleteVisitingCard,
         updateQuickActionIds,
         activeFy,
         availableFys,

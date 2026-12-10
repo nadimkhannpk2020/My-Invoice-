@@ -8,7 +8,8 @@ import {
   VoiceItemFieldKey,
   VoiceParsedUpdate,
 } from '../components/InlineModalVoiceBar';
-import { DrugSchedule, FormMode, InvoiceLineItem, PaymentMode, SalesInvoiceRecord, SupplyType, TaxMode } from '../types';
+import { ItemStockLiveStrip } from '../components/ItemStockLiveStrip';
+import { BatchStockItem, DrugSchedule, FormMode, InvoiceLineItem, PaymentMode, SalesInvoiceRecord, SupplyType, TaxMode } from '../types';
 import { formatINR, numberToIndianWords } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parseSalesVoiceCommand } from '../utils/voiceCommandUtils';
@@ -68,8 +69,6 @@ export const SalesInvoiceView: React.FC = () => {
     showToast,
   } = useApp();
 
-  const initialSeedInv = workspace.salesInvoices[0];
-
   const getNextUniqueInvoiceNo = (prefix: string, existingInvoices: SalesInvoiceRecord[]): string => {
     const used = new Set(existingInvoices.map((inv) => inv.invoiceNo.trim().toLowerCase()));
     let num = 419 + existingInvoices.length;
@@ -91,14 +90,9 @@ export const SalesInvoiceView: React.FC = () => {
   );
   const [supplyType, setSupplyType] = useState<SupplyType>('intra');
   const [taxMode, setTaxMode] = useState<TaxMode>('excl');
-  const [customerId, setCustomerId] = useState<string>(
-    selectedCustomerId || workspace.customers[0]?.id || ''
-  );
-  const initialCustomer =
-    workspace.customers.find((c) => c.id === (selectedCustomerId || workspace.customers[0]?.id)) ||
-    workspace.customers[0];
-  const [customerPhone, setCustomerPhone] = useState<string>(initialCustomer?.phone || '');
-  const [customerEmail, setCustomerEmail] = useState<string>(initialCustomer?.email || '');
+  const [customerId, setCustomerId] = useState<string>('');
+  const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [customerEmail, setCustomerEmail] = useState<string>('');
   const [prescriber, setPrescriber] = useState<string>('');
   const [orderNo, setOrderNo] = useState<string>('');
   const [orderDate, setOrderDate] = useState<string>('');
@@ -112,7 +106,7 @@ export const SalesInvoiceView: React.FC = () => {
   const [customFieldName, setCustomFieldName] = useState<string>('');
   const [showAddCustomCol, setShowAddCustomCol] = useState<boolean>(false);
   const [challanModalOpen, setChallanModalOpen] = useState<boolean>(false);
-  const [challanVehicle, setChallanVehicle] = useState<string>('MH-04-DK-4412');
+  const [challanVehicle, setChallanVehicle] = useState<string>('');
   const [challanReceiver, setChallanReceiver] = useState<string>('');
   const [challanDate, setChallanDate] = useState<string>('05/12/2026');
   const [challanNoInput, setChallanNoInput] = useState<string>('');
@@ -122,12 +116,19 @@ export const SalesInvoiceView: React.FC = () => {
   const [freightInput, setFreightInput] = useState<string>('');
   const [freightGstEnabled, setFreightGstEnabled] = useState<boolean>(false);
   const [freightGstOverride, setFreightGstOverride] = useState<number | null>(null);
-
-  const [items, setItems] = useState<InvoiceLineItem[]>(() =>
-    initialSeedInv?.items
-      ? structuredClone(initialSeedInv.items).map((it) => ({ ...it, splDiscPercent: 0 }))
-      : []
+  // Optional non-mandatory Print / QR / Terms toggles (independent of Bank Details)
+  const [showPaymentQr, setShowPaymentQr] = useState<boolean>(
+    Boolean(activeFirm.defaultShowPaymentQr)
   );
+  const [showDigitalInvoiceQr, setShowDigitalInvoiceQr] = useState<boolean>(
+    Boolean(activeFirm.defaultShowDigitalInvoiceQr)
+  );
+  const [showTermsAndConditions, setShowTermsAndConditions] = useState<boolean>(
+    Boolean(activeFirm.defaultShowTermsOnInvoice)
+  );
+
+  // Clean & Blank State: never pre-fill demo line items on a new Sales Invoice
+  const [items, setItems] = useState<InvoiceLineItem[]>([]);
   const [itemModalDraft, setItemModalDraft] = useState<InvoiceLineItem | null>(null);
   const [itemModalMode, setItemModalMode] = useState<'add' | 'edit'>('add');
   const [voiceHighlightFields, setVoiceHighlightFields] = useState<VoiceItemFieldKey[]>([]);
@@ -142,11 +143,10 @@ export const SalesInvoiceView: React.FC = () => {
   // Sync firm-isolated state whenever user switches active firm (unless hydrating an edit)
   useEffect(() => {
     if (editingInvoiceId) return;
-    const firstCust = workspace.customers[0];
     setInvoiceNo(getNextUniqueInvoiceNo(activeFirm.invoicePrefix, workspace.salesInvoices));
-    setCustomerId(firstCust?.id || '');
-    setCustomerPhone(firstCust?.phone || '');
-    setCustomerEmail(firstCust?.email || '');
+    setCustomerId('');
+    setCustomerPhone('');
+    setCustomerEmail('');
     setPrescriber('');
     setOrderNo('');
     setOrderDate('');
@@ -154,10 +154,10 @@ export const SalesInvoiceView: React.FC = () => {
     setFreightInput('');
     setFreightGstEnabled(false);
     setFreightGstOverride(null);
-    const seed = workspace.salesInvoices[0];
-    setItems(
-      seed?.items ? structuredClone(seed.items).map((it) => ({ ...it, splDiscPercent: 0 })) : []
-    );
+    setShowPaymentQr(Boolean(activeFirm.defaultShowPaymentQr));
+    setShowDigitalInvoiceQr(Boolean(activeFirm.defaultShowDigitalInvoiceQr));
+    setShowTermsAndConditions(Boolean(activeFirm.defaultShowTermsOnInvoice));
+    setItems([]);
     setItemModalDraft(null);
   }, [activeFirm.id]);
 
@@ -186,6 +186,21 @@ export const SalesInvoiceView: React.FC = () => {
         ? existing.freightGstPercent
         : null
     );
+    setShowPaymentQr(
+      existing.showPaymentQr !== undefined
+        ? existing.showPaymentQr
+        : Boolean(activeFirm.defaultShowPaymentQr)
+    );
+    setShowDigitalInvoiceQr(
+      existing.showDigitalInvoiceQr !== undefined
+        ? existing.showDigitalInvoiceQr
+        : Boolean(activeFirm.defaultShowDigitalInvoiceQr)
+    );
+    setShowTermsAndConditions(
+      existing.showTermsAndConditions !== undefined
+        ? existing.showTermsAndConditions
+        : Boolean(activeFirm.defaultShowTermsOnInvoice)
+    );
     setItems(structuredClone(existing.items));
     setItemModalDraft(null);
   }, [editingInvoiceId, activeFirm.id]);
@@ -200,7 +215,7 @@ export const SalesInvoiceView: React.FC = () => {
   const [newCustDisc, setNewCustDisc] = useState(0);
 
   const selectedCustomer = useMemo(
-    () => workspace.customers.find((c) => c.id === customerId) || workspace.customers[0],
+    () => (customerId ? workspace.customers.find((c) => c.id === customerId) || null : null),
     [workspace.customers, customerId]
   );
 
@@ -236,20 +251,74 @@ export const SalesInvoiceView: React.FC = () => {
     return anyBatch?.avail ?? 0;
   };
 
-  // Screen-only rack/shelf lookup for fast picking during billing (NEVER printed on invoice/PDF)
-  const getRackForMedicine = (medicineId: string, batchNo?: string): string => {
-    if (batchNo) {
+  // Screen-only rack/shelf lookup across Batch Stock, Medicine Master & Purchase Entries (NEVER printed on invoice/PDF)
+  const getRackForMedicine = (medicineId: string, batchNo?: string, itemName?: string): string => {
+    const cleanName = (itemName || '').trim().toLowerCase();
+    const cleanBatch = (batchNo || '').trim().toLowerCase();
+
+    const matchesBatchItem = (b: BatchStockItem) =>
+      (Boolean(medicineId) && b.medicineId === medicineId) ||
+      (Boolean(cleanName) && b.medicineName.trim().toLowerCase() === cleanName);
+
+    // 1. Exact Batch-Wise Stock match (with batchNo first, then any batch for the item)
+    if (cleanBatch) {
       const exactBatch = workspace.batches.find(
-        (b) => b.medicineId === medicineId && b.batchNo === batchNo && b.rackLocation?.trim()
+        (b) =>
+          matchesBatchItem(b) &&
+          b.batchNo.trim().toLowerCase() === cleanBatch &&
+          Boolean(b.rackLocation?.trim())
       );
       if (exactBatch?.rackLocation?.trim()) return exactBatch.rackLocation.trim();
     }
     const anyBatch = workspace.batches.find(
-      (b) => b.medicineId === medicineId && b.rackLocation?.trim()
+      (b) => matchesBatchItem(b) && Boolean(b.rackLocation?.trim())
     );
     if (anyBatch?.rackLocation?.trim()) return anyBatch.rackLocation.trim();
-    const med = workspace.medicines.find((m) => m.id === medicineId);
-    return med?.rackLocation?.trim() || '';
+
+    // 2. Medicine / Item Master lookup (by ID or name)
+    const med = workspace.medicines.find(
+      (m) =>
+        (Boolean(medicineId) && m.id === medicineId) ||
+        (Boolean(cleanName) && m.name.trim().toLowerCase() === cleanName)
+    );
+    if (med?.rackLocation?.trim()) return med.rackLocation.trim();
+
+    // 3. Purchase Entry history fallback (most recent purchase line with saved rack)
+    if (cleanName || medicineId) {
+      for (const pur of workspace.purchaseEntries) {
+        if (cleanBatch) {
+          const exactPurItem = pur.items.find(
+            (pi) =>
+              ((Boolean(medicineId) && pi.medicineId === medicineId) ||
+                (Boolean(cleanName) && pi.medicineName.trim().toLowerCase() === cleanName)) &&
+              (pi.batchNo || '').trim().toLowerCase() === cleanBatch &&
+              Boolean(pi.rackLocation?.trim())
+          );
+          if (exactPurItem?.rackLocation?.trim()) return exactPurItem.rackLocation.trim();
+        }
+        const anyPurItem = pur.items.find(
+          (pi) =>
+            ((Boolean(medicineId) && pi.medicineId === medicineId) ||
+              (Boolean(cleanName) && pi.medicineName.trim().toLowerCase() === cleanName)) &&
+            Boolean(pi.rackLocation?.trim())
+        );
+        if (anyPurItem?.rackLocation?.trim()) return anyPurItem.rackLocation.trim();
+      }
+    }
+
+    // 4. Prefix/partial name match in Batch Stock or Medicine Master when typing >= 3 chars
+    if (cleanName.length >= 3) {
+      const partialBatch = workspace.batches.find(
+        (b) => b.medicineName.trim().toLowerCase().includes(cleanName) && Boolean(b.rackLocation?.trim())
+      );
+      if (partialBatch?.rackLocation?.trim()) return partialBatch.rackLocation.trim();
+      const partialMed = workspace.medicines.find(
+        (m) => m.name.trim().toLowerCase().includes(cleanName) && Boolean(m.rackLocation?.trim())
+      );
+      if (partialMed?.rackLocation?.trim()) return partialMed.rackLocation.trim();
+    }
+
+    return '';
   };
 
   const openAddItemModal = (medId?: string, manualName?: string) => {
@@ -269,14 +338,14 @@ export const SalesInvoiceView: React.FC = () => {
         batchNo: isPharmacy ? fefoBatch?.batchNo || '' : '',
         expiry: isPharmacy ? fefoBatch?.expiry || '' : '',
         hsn: med.hsn,
-        oldMrp: med.oldMrp,
-        mrp: med.mrp,
-        qty: 1,
+        oldMrp: fefoBatch?.oldMrp ?? med.oldMrp,
+        mrp: fefoBatch?.mrp ?? med.mrp,
+        qty: 0,
         freeQty: 0,
-        rate: med.saleRate,
+        rate: fefoBatch?.saleRate ?? med.saleRate,
         genDiscPercent: 0,
         splDiscPercent: 0,
-        gstPercent: med.gstPercent,
+        gstPercent: fefoBatch?.gstPercent ?? med.gstPercent,
         schedule: isPharmacy ? med.schedule || 'None' : 'None',
       };
       setItemModalMode('add');
@@ -290,15 +359,15 @@ export const SalesInvoiceView: React.FC = () => {
       id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       medicineId: `manual-${Date.now()}`,
       medicineName: cleanName,
-      code: `ITM${items.length + 1}`,
+      code: '',
       mfg: '',
-      pack: isPharmacy ? '1x10' : '1 Pc',
+      pack: '',
       batchNo: '',
       expiry: '',
-      hsn: isPharmacy ? '30049099' : '',
+      hsn: '',
       oldMrp: 0,
       mrp: 0,
-      qty: 1,
+      qty: 0,
       freeQty: 0,
       rate: 0,
       genDiscPercent: 0,
@@ -337,15 +406,40 @@ export const SalesInvoiceView: React.FC = () => {
         batchNo: isPharmacy ? fefoBatch?.batchNo || '' : '',
         expiry: isPharmacy ? fefoBatch?.expiry || '' : '',
         hsn: matched.hsn,
-        oldMrp: matched.oldMrp,
-        mrp: matched.mrp,
-        rate: matched.saleRate,
-        gstPercent: matched.gstPercent,
+        oldMrp: fefoBatch?.oldMrp ?? matched.oldMrp,
+        mrp: fefoBatch?.mrp ?? matched.mrp,
+        rate: fefoBatch?.saleRate ?? matched.saleRate,
+        gstPercent: fefoBatch?.gstPercent ?? matched.gstPercent,
         schedule: isPharmacy ? matched.schedule || 'None' : 'None',
       });
     } else {
       updateDraftItem({ medicineName: rawName });
     }
+  };
+
+  const handleSelectBatchForDraft = (batch: BatchStockItem) => {
+    const matchedMed = workspace.medicines.find(
+      (m) => m.id === batch.medicineId || m.name.toLowerCase() === batch.medicineName.toLowerCase()
+    );
+    updateDraftItem({
+      medicineId: batch.medicineId || matchedMed?.id || itemModalDraft?.medicineId || '',
+      medicineName: batch.medicineName,
+      mfg: batch.manufacturer || matchedMed?.manufacturer || itemModalDraft?.mfg || '',
+      pack: batch.pack || matchedMed?.pack || itemModalDraft?.pack || '',
+      batchNo: batch.batchNo || '',
+      expiry: batch.expiry || '',
+      hsn: batch.hsn || matchedMed?.hsn || itemModalDraft?.hsn || '',
+      mrp: batch.mrp ?? matchedMed?.mrp ?? 0,
+      oldMrp: batch.oldMrp ?? matchedMed?.oldMrp ?? 0,
+      rate: batch.saleRate ?? matchedMed?.saleRate ?? batch.mrp ?? 0,
+      gstPercent: batch.gstPercent ?? matchedMed?.gstPercent ?? itemModalDraft?.gstPercent ?? (isPharmacy ? 5 : 18),
+      schedule: isPharmacy ? batch.schedule || matchedMed?.schedule || 'None' : 'None',
+    });
+    triggerHaptic('tap');
+    const batchRack = batch.rackLocation?.trim() || matchedMed?.rackLocation?.trim() || '';
+    showToast(
+      `Auto-filled Batch ${batch.batchNo || 'N/A'} (${batch.avail} avail${batchRack ? ` · Rack: ${batchRack}` : ''})`
+    );
   };
 
   const handleInModalVoiceApply = (updates: VoiceParsedUpdate[]) => {
@@ -572,6 +666,9 @@ export const SalesInvoiceView: React.FC = () => {
     freightGstAmt: totals.freightGstAmt > 0 ? totals.freightGstAmt : undefined,
     roundOff: totals.roundOff,
     grandTotal: totals.grandTotal,
+    showPaymentQr,
+    showDigitalInvoiceQr,
+    showTermsAndConditions,
   });
 
   const handleVoiceBillingApply = (transcript: string) => {
@@ -905,15 +1002,23 @@ export const SalesInvoiceView: React.FC = () => {
           >
             <div className="min-w-0">
               <p className="font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-                {selectedCustomer?.name || 'Select Customer'}
+                {selectedCustomer?.name || (isPharmacy ? 'Select Buyer / Pharmacy...' : 'Select Customer / Party...')}
               </p>
-              <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                GSTIN: {selectedCustomer?.gstin || 'URP'}
-                {isPharmacy && selectedCustomer?.drugLicence ? ` · DL: ${selectedCustomer.drugLicence}` : ''}
-              </p>
-              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                {selectedCustomer?.area} · Bal: {formatINR(selectedCustomer?.currentBalance ?? 0, false)} Dr
-              </p>
+              {selectedCustomer ? (
+                <>
+                  <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                    GSTIN: {selectedCustomer.gstin || 'URP'}
+                    {isPharmacy && selectedCustomer.drugLicence ? ` · DL: ${selectedCustomer.drugLicence}` : ''}
+                  </p>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                    {selectedCustomer.area} · Bal: {formatINR(selectedCustomer.currentBalance ?? 0, false)} Dr
+                  </p>
+                </>
+              ) : (
+                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Tap to choose a saved party or add a new one
+                </p>
+              )}
             </div>
             <span className="material-symbols-outlined text-light-on-surface-variant shrink-0" aria-hidden="true">
               expand_more
@@ -1173,7 +1278,7 @@ export const SalesInvoiceView: React.FC = () => {
         <div className="flex flex-col gap-3">
           {items.map((item, idx) => {
             const avail = getAvailForBatch(item.medicineId, item.batchNo);
-            const rack = getRackForMedicine(item.medicineId, item.batchNo);
+            const rack = getRackForMedicine(item.medicineId, item.batchNo, item.medicineName);
             const { gstAmt, grossAmt } = computeSalesLineTotals(item, taxMode);
 
             const metaTags: string[] = [];
@@ -1374,6 +1479,72 @@ export const SalesInvoiceView: React.FC = () => {
         </label>
       </section>
 
+      {/* Optional Invoice Print, QR Codes & Terms Controls (Non-Mandatory) */}
+      <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-body text-label-md font-semibold text-light-primary dark:text-dark-primary">
+            Optional QR Codes &amp; Terms on Print / PDF
+          </span>
+          <span className="text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            All options below are optional
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showPaymentQr}
+              onChange={(e) => setShowPaymentQr(e.target.checked)}
+              className="w-5 h-5 mt-0.5 rounded accent-light-primary shrink-0"
+            />
+            <span className="text-[12.5px] leading-snug">
+              <strong className="block text-light-on-surface dark:text-dark-on-surface">
+                Show Payment QR Code on Invoice
+              </strong>
+              <span className="text-[11px] text-light-on-surface-variant">
+                {activeFirm.paymentQrDataUrl
+                  ? 'Footer QR · Independent of Bank Details'
+                  : 'Upload QR in Edit Business Profile'}
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showDigitalInvoiceQr}
+              onChange={(e) => setShowDigitalInvoiceQr(e.target.checked)}
+              className="w-5 h-5 mt-0.5 rounded accent-light-primary shrink-0"
+            />
+            <span className="text-[12.5px] leading-snug">
+              <strong className="block text-light-on-surface dark:text-dark-on-surface">
+                Show Digital Invoice QR Code
+              </strong>
+              <span className="text-[11px] text-light-on-surface-variant">
+                Top-Right Header · Scannable receipt link
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showTermsAndConditions}
+              onChange={(e) => setShowTermsAndConditions(e.target.checked)}
+              className="w-5 h-5 mt-0.5 rounded accent-light-primary shrink-0"
+            />
+            <span className="text-[12.5px] leading-snug">
+              <strong className="block text-light-on-surface dark:text-dark-on-surface">
+                Show Terms &amp; Conditions
+              </strong>
+              <span className="text-[11px] text-light-on-surface-variant">
+                {activeFirm.termsAndConditions?.trim()
+                  ? 'Prints firm terms in invoice footer'
+                  : 'Add terms in Edit Business Profile'}
+              </span>
+            </span>
+          </label>
+        </div>
+      </section>
+
       {/* Live Discount & GST Calculation Summary */}
       <section className="p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
         <div className="flex items-center justify-between pb-2 border-b border-light-outline-variant dark:border-dark-outline-variant">
@@ -1539,7 +1710,9 @@ export const SalesInvoiceView: React.FC = () => {
         const draftCalc = draft ? computeSalesLineTotals(draft, taxMode) : null;
         const draftHasCustomGst = draft ? !GST_RATE_OPTIONS.includes(draft.gstPercent) : false;
         const draftAvail = draft ? getAvailForBatch(draft.medicineId, draft.batchNo) : 0;
-        const draftRack = draft ? getRackForMedicine(draft.medicineId, draft.batchNo) : '';
+        const draftRack = draft
+          ? getRackForMedicine(draft.medicineId, draft.batchNo, draft.medicineName)
+          : '';
 
         return (
           <Modal
@@ -1601,22 +1774,16 @@ export const SalesInvoiceView: React.FC = () => {
                   />
                 </label>
 
-                {draftRack && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-light-secondary-container/50 dark:bg-dark-secondary-container/40 border border-light-secondary/30 flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-light-on-secondary-container dark:text-dark-on-secondary-container">
-                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                        shelves
-                      </span>
-                      <span>
-                        Shelf / Rack Location:{' '}
-                        <strong className="font-mono">{draftRack}</strong>
-                      </span>
-                    </span>
-                    <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      Screen only · Not printed
-                    </span>
-                  </div>
-                )}
+                {/* Live Total Available Stock + Live Rack Badge + FEFO Batch-Wise Breakdown (One-Tap Select) */}
+                <ItemStockLiveStrip
+                  itemName={draft.medicineName}
+                  medicineId={draft.medicineId}
+                  selectedBatchNo={draft.batchNo}
+                  rackNumber={draftRack}
+                  batches={workspace.batches}
+                  isPharmacy={isPharmacy}
+                  onSelectBatch={handleSelectBatchForDraft}
+                />
 
                 {/* Batch No + Expiry Date */}
                 {isColVisible('batchExpiry') && (
@@ -1758,7 +1925,7 @@ export const SalesInvoiceView: React.FC = () => {
                       min={0}
                       value={draft.qty || ''}
                       onChange={(e) => updateDraftItem({ qty: Math.max(0, Number(e.target.value) || 0) })}
-                      placeholder="1"
+                      placeholder="0"
                       className={fieldCls('qty', 'font-semibold tabular-nums')}
                     />
                   </label>

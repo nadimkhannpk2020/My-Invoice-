@@ -47,6 +47,7 @@ import {
 } from '../utils/pdfShareUtils';
 import { PullToRefresh } from '../components/PullToRefresh';
 import { triggerActionFeedback, triggerHaptic } from '../utils/haptics';
+import { buildDigitalInvoiceUrl, generateQrDataUrl } from '../utils/qrCodeUtils';
 
 type ReportTab =
   | 'sales'
@@ -1026,7 +1027,20 @@ export const MoreReportsView: React.FC = () => {
   const handleDownloadInvoiceModalPDF = async (inv: SalesInvoiceRecord) => {
     try {
       const colProfile = workspace.columnProfiles[inv.formMode] || workspace.columnProfiles.pharma;
-      const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile);
+      let digitalInvoiceQrDataUrl: string | undefined;
+      if (inv.showDigitalInvoiceQr ?? Boolean(activeFirm.defaultShowDigitalInvoiceQr)) {
+        try {
+          digitalInvoiceQrDataUrl = await generateQrDataUrl(
+            buildDigitalInvoiceUrl(activeFirm, inv),
+            180
+          );
+        } catch {
+          digitalInvoiceQrDataUrl = undefined;
+        }
+      }
+      const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile, {
+        digitalInvoiceQrDataUrl,
+      });
       const filename = `${inv.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`;
       await downloadPDFBlob(filename, blob);
       showToast(`Downloaded Invoice PDF ${inv.invoiceNo}`);
@@ -1038,7 +1052,20 @@ export const MoreReportsView: React.FC = () => {
   const handleShareInvoiceModalPDF = async (inv: SalesInvoiceRecord) => {
     try {
       const colProfile = workspace.columnProfiles[inv.formMode] || workspace.columnProfiles.pharma;
-      const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile);
+      let digitalInvoiceQrDataUrl: string | undefined;
+      if (inv.showDigitalInvoiceQr ?? Boolean(activeFirm.defaultShowDigitalInvoiceQr)) {
+        try {
+          digitalInvoiceQrDataUrl = await generateQrDataUrl(
+            buildDigitalInvoiceUrl(activeFirm, inv),
+            180
+          );
+        } catch {
+          digitalInvoiceQrDataUrl = undefined;
+        }
+      }
+      const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile, {
+        digitalInvoiceQrDataUrl,
+      });
       const filename = `${inv.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`;
       const res = await shareFileNatively(
         filename,

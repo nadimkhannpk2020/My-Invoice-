@@ -15,6 +15,8 @@ import {
   shareFileNatively,
 } from '../utils/pdfShareUtils';
 import { triggerActionFeedback } from '../utils/haptics';
+import { DigitalVisitingCardMaker } from '../components/DigitalVisitingCardMaker';
+import { buildDigitalInvoiceUrl, generateQrDataUrl } from '../utils/qrCodeUtils';
 
 const INPUT_CLS =
   'w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35';
@@ -87,8 +89,8 @@ export const BillingDocsView: React.FC = () => {
   const [genChallanOpen, setGenChallanOpen] = useState(false);
   const [genChallanForm, setGenChallanForm] = useState({
     challanNo: '',
-    date: '05/12/2026',
-    vehicleNo: 'MH-04-DK-4412',
+    date: new Date().toLocaleDateString('en-GB'),
+    vehicleNo: '',
     receiverName: '',
   });
 
@@ -145,28 +147,25 @@ export const BillingDocsView: React.FC = () => {
     }
   }, [pendingDocPreview, docHubTab, previewChallanDraft, workspace.challans, clearPendingDocPreview]);
 
-  // Return Note Modal state (Credit or Debit)
+  // Return Note Modal state (Credit or Debit) — strictly blank on open
   const [noteModalType, setNoteModalType] = useState<'credit' | 'debit' | null>(null);
   const [noteForm, setNoteForm] = useState({
     partyName: '',
     medicineName: '',
     batchNo: '',
-    qty: '5',
+    qty: '',
     reason: 'Near Expiry',
-    amount: '750',
+    amount: '',
   });
 
   const openNoteModal = (type: 'credit' | 'debit') => {
     setNoteForm({
-      partyName:
-        type === 'credit'
-          ? workspace.customers[0]?.name || ''
-          : workspace.suppliers[0]?.name || '',
-      medicineName: workspace.batches[0]?.medicineName || '',
-      batchNo: workspace.batches[0]?.batchNo || '',
-      qty: '5',
+      partyName: '',
+      medicineName: '',
+      batchNo: '',
+      qty: '',
       reason: 'Near Expiry',
-      amount: '750',
+      amount: '',
     });
     setNoteModalType(type);
   };
@@ -247,29 +246,27 @@ export const BillingDocsView: React.FC = () => {
       sub: 'Official Letterhead',
       icon: 'description',
     },
+    {
+      id: 'visiting-card',
+      title: 'Digital Visiting Card',
+      sub: `${(workspace.visitingCards || []).length} Saved · Dual Optional QR`,
+      icon: 'badge',
+    },
   ];
 
-  // Quotation Row & Save Helpers
+  // Quotation Row & Save Helpers — starts cleanly blank (no dummy rows)
   const createNewQuotationDraft = () => {
     const num = 104 + workspace.quotations.length + 1;
+    const validDate = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toLocaleDateString('en-GB');
     const fresh: QuotationRecord = {
       id: `qt-${Date.now()}`,
       quoteNo: `QTN-${num}`,
-      customerName: workspace.customers[0]?.name || 'New Customer',
-      validTill: '20/12/2026',
+      customerName: '',
+      validTill: validDate,
       fy: activeFy === 'ALL' ? 'FY 2026-27' : activeFy,
-      items: [
-        {
-          id: `qi-${Date.now()}`,
-          name: '',
-          pack: '1x10',
-          qty: 1,
-          rate: 0,
-          discPercent: 0,
-          total: 0,
-        },
-      ],
+      items: [],
       totalAmount: 0,
+      showTermsAndConditions: Boolean(activeFirm.defaultShowTermsOnQuotation),
     };
     setQuoteDraft(fresh);
   };
@@ -288,8 +285,8 @@ export const BillingDocsView: React.FC = () => {
     setQuoteItemDraft({
       id: `qi-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       name: '',
-      pack: isPharmacy ? '1x10' : '1 Pc',
-      qty: 1,
+      pack: '',
+      qty: 0,
       rate: 0,
       discPercent: 0,
       total: 0,
@@ -347,10 +344,11 @@ export const BillingDocsView: React.FC = () => {
       const base: QuotationRecord = prev || {
         id: `qt-${Date.now()}`,
         quoteNo: `QTN-${105 + workspace.quotations.length}`,
-        customerName: workspace.customers[0]?.name || 'Customer',
-        validTill: '20/12/2026',
+        customerName: '',
+        validTill: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toLocaleDateString('en-GB'),
         items: [],
         totalAmount: 0,
+        showTermsAndConditions: Boolean(activeFirm.defaultShowTermsOnQuotation),
       };
       const nextItems = editingQuoteItemId
         ? base.items.map((x) => (x.id === editingQuoteItemId ? cleaned : x))
@@ -370,27 +368,18 @@ export const BillingDocsView: React.FC = () => {
     setQuoteDraft(structuredClone(saved));
   };
 
-  // Challan Row & Save Helpers
+  // Challan Row & Save Helpers — starts cleanly blank (no dummy rows)
   const createNewChallanDraft = () => {
     const num = 88 + workspace.challans.length + 1;
     const fresh: DeliveryChallanRecord = {
       id: `dc-${Date.now()}`,
       challanNo: `DC-2026-${String(num).padStart(3, '0')}`,
-      date: '05/12/2026',
-      vehicleNo: 'MH-04-DK-4412',
-      receiverName: workspace.customers[0]?.name || 'Receiver Name',
+      date: new Date().toLocaleDateString('en-GB'),
+      vehicleNo: '',
+      receiverName: '',
       status: 'In Transit',
       fy: activeFy === 'ALL' ? 'FY 2026-27' : activeFy,
-      items: [
-        {
-          id: `dci-${Date.now()}`,
-          name: '',
-          batchNo: '',
-          pack: '1x10',
-          qty: 1,
-          status: 'Packed',
-        },
-      ],
+      items: [],
     };
     setChallanDraft(fresh);
   };
@@ -400,9 +389,9 @@ export const BillingDocsView: React.FC = () => {
     setChallanItemDraft({
       id: `dci-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       name: '',
-      batchNo: isPharmacy ? 'STD' : '',
-      pack: isPharmacy ? '1x10' : '1 Pc',
-      qty: 1,
+      batchNo: '',
+      pack: '',
+      qty: 0,
       status: 'Packed',
     });
     setChallanItemModalOpen(true);
@@ -452,9 +441,9 @@ export const BillingDocsView: React.FC = () => {
       const base: DeliveryChallanRecord = prev || {
         id: `dc-${Date.now()}`,
         challanNo: `DC-2026-${String(89 + workspace.challans.length).padStart(3, '0')}`,
-        date: '05/12/2026',
-        vehicleNo: 'MH-04-DK-4412',
-        receiverName: workspace.customers[0]?.name || 'Receiver',
+        date: new Date().toLocaleDateString('en-GB'),
+        vehicleNo: '',
+        receiverName: '',
         status: 'In Transit',
         items: [],
       };
@@ -485,20 +474,37 @@ export const BillingDocsView: React.FC = () => {
   };
 
   // Generate Active Tab PDF Blob
-  const buildCurrentTabPDF = (): { filename: string; blob: Blob; title: string } | null => {
+  const buildCurrentTabPDF = async (): Promise<{ filename: string; blob: Blob; title: string } | null> => {
     if (docHubTab === 'invoice' && activeInvoice) {
       const colProfile =
         workspace.columnProfiles[activeInvoice.formMode] || workspace.columnProfiles.pharma;
+      let digitalInvoiceQrDataUrl: string | undefined;
+      const shouldIncludeDigitalQr =
+        activeInvoice.showDigitalInvoiceQr ?? Boolean(activeFirm.defaultShowDigitalInvoiceQr);
+      if (shouldIncludeDigitalQr) {
+        try {
+          digitalInvoiceQrDataUrl = await generateQrDataUrl(
+            buildDigitalInvoiceUrl(activeFirm, activeInvoice),
+            180
+          );
+        } catch {
+          digitalInvoiceQrDataUrl = undefined;
+        }
+      }
       return {
         filename: `${activeInvoice.invoiceNo.replace(/[^\w-]/g, '_')}.pdf`,
-        blob: generateInvoicePDFBlob(activeFirm, activeInvoice, colProfile),
+        blob: generateInvoicePDFBlob(activeFirm, activeInvoice, colProfile, {
+          digitalInvoiceQrDataUrl,
+        }),
         title: `Tax Invoice ${activeInvoice.invoiceNo}`,
       };
     }
     if (docHubTab === 'quotation' && quoteDraft) {
       return {
         filename: `${quoteDraft.quoteNo.replace(/[^\w-]/g, '_')}.pdf`,
-        blob: generateQuotationPDFBlob(activeFirm, recalcQuote(quoteDraft)),
+        blob: generateQuotationPDFBlob(activeFirm, recalcQuote(quoteDraft), {
+          showTermsAndConditions: quoteDraft.showTermsAndConditions,
+        }),
         title: `Quotation ${quoteDraft.quoteNo}`,
       };
     }
@@ -546,7 +552,7 @@ export const BillingDocsView: React.FC = () => {
 
   const handleDownloadPDF = async () => {
     try {
-      const built = buildCurrentTabPDF();
+      const built = await buildCurrentTabPDF();
       if (!built) {
         showToast('No document available to export as PDF');
         return;
@@ -560,7 +566,7 @@ export const BillingDocsView: React.FC = () => {
 
   const handleShare = async () => {
     try {
-      const built = buildCurrentTabPDF();
+      const built = await buildCurrentTabPDF();
       if (!built) {
         showToast('No document available to share');
         return;
@@ -581,8 +587,8 @@ export const BillingDocsView: React.FC = () => {
     if (!activeInvoice) return;
     setGenChallanForm({
       challanNo: `DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, '0')}`,
-      date: activeInvoice.date || '05/12/2026',
-      vehicleNo: 'MH-04-DK-4412',
+      date: activeInvoice.date || new Date().toLocaleDateString('en-GB'),
+      vehicleNo: '',
       receiverName: activeInvoice.customerName,
     });
     setGenChallanOpen(true);
@@ -659,38 +665,41 @@ export const BillingDocsView: React.FC = () => {
       subtitle={`${activeFirm.name} · ${activeFy === 'ALL' ? 'All FYs' : activeFy}`}
       backTo="dashboard"
       headerRight={
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={(e) => {
-              triggerActionFeedback(e);
-              handleOpenDocumentPreview();
-            }}
-            className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95"
-          >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              visibility
-            </span>
-            <span>Preview</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              navigate('invoice-print-preview', {
-                invoiceId: activeInvoice?.id,
-              })
-            }
-            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-light-primary-container text-light-on-primary text-[12px] font-semibold border border-white/15"
-          >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              palette
-            </span>
-            <span className="hidden sm:inline">Themes</span>
-          </button>
-        </div>
+        docHubTab === 'visiting-card' ? undefined : (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleOpenDocumentPreview();
+              }}
+              className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                visibility
+              </span>
+              <span>Preview</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                navigate('invoice-print-preview', {
+                  invoiceId: activeInvoice?.id,
+                })
+              }
+              className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-light-primary-container text-light-on-primary text-[12px] font-semibold border border-white/15"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                palette
+              </span>
+              <span className="hidden sm:inline">Themes</span>
+            </button>
+          </div>
+        )
       }
       stickyFooter={
-        <div className="grid grid-cols-4 gap-2">
+        docHubTab === 'visiting-card' ? undefined : (
+          <div className="grid grid-cols-4 gap-2">
           <button
             type="button"
             onClick={(e) => {
@@ -749,6 +758,7 @@ export const BillingDocsView: React.FC = () => {
             <span>Share</span>
           </button>
         </div>
+        )
       }
     >
       {/* Shared Datalists for Auto-Suggest + Manual Entry across Quotations, Challans & Returns */}
@@ -818,14 +828,23 @@ export const BillingDocsView: React.FC = () => {
           {activeInvoice ? (
             <>
               <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="px-2 py-0.5 rounded-sm bg-light-primary text-light-on-primary text-[10px] font-semibold">
-                    TAX INVOICE
-                  </span>
-                  <p className="font-body text-title-md mt-1">{activeInvoice.customerName}</p>
-                  <p className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {activeInvoice.invoiceNo} · {activeInvoice.date}
-                  </p>
+                <div className="flex items-start gap-2.5">
+                  {activeFirm.logoDataUrl?.trim() && (
+                    <img
+                      src={activeFirm.logoDataUrl}
+                      alt={`${activeFirm.name} logo`}
+                      className="h-12 max-h-[52px] w-12 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+                    />
+                  )}
+                  <div>
+                    <span className="px-2 py-0.5 rounded-sm bg-light-primary text-light-on-primary text-[10px] font-semibold">
+                      TAX INVOICE
+                    </span>
+                    <p className="font-body text-title-md mt-1">{activeInvoice.customerName}</p>
+                    <p className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {activeInvoice.invoiceNo} · {activeInvoice.date}
+                    </p>
+                  </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {fyInvoices.length > 1 && (
@@ -952,23 +971,32 @@ export const BillingDocsView: React.FC = () => {
         <section className="flex flex-col gap-3">
           <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded-sm bg-light-secondary text-light-on-secondary text-[10px] font-semibold">
-                  QUOTATION / ESTIMATE
-                </span>
-                {workspace.quotations.length > 0 && (
-                  <select
-                    value={quoteDraft?.id ?? ''}
-                    onChange={(e) => setSelectedQuoteId(e.target.value)}
-                    className="px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]"
-                  >
-                    {workspace.quotations.map((q) => (
-                      <option key={q.id} value={q.id}>
-                        {q.quoteNo} ({q.customerName})
-                      </option>
-                    ))}
-                  </select>
+              <div className="flex items-center gap-2.5">
+                {activeFirm.logoDataUrl?.trim() && (
+                  <img
+                    src={activeFirm.logoDataUrl}
+                    alt={`${activeFirm.name} logo`}
+                    className="h-11 max-h-[48px] w-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+                  />
                 )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-sm bg-light-secondary text-light-on-secondary text-[10px] font-semibold">
+                    QUOTATION / ESTIMATE
+                  </span>
+                  {workspace.quotations.length > 0 && (
+                    <select
+                      value={quoteDraft?.id ?? ''}
+                      onChange={(e) => setSelectedQuoteId(e.target.value)}
+                      className="px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]"
+                    >
+                      {workspace.quotations.map((q) => (
+                        <option key={q.id} value={q.id}>
+                          {q.quoteNo} ({q.customerName})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -1051,6 +1079,26 @@ export const BillingDocsView: React.FC = () => {
                     />
                   </label>
                 </div>
+                <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(quoteDraft.showTermsAndConditions)}
+                    onChange={(e) =>
+                      setQuoteDraft({ ...quoteDraft, showTermsAndConditions: e.target.checked })
+                    }
+                    className="mt-0.5 w-4 h-4 accent-light-primary rounded"
+                  />
+                  <span className="text-[12.5px] leading-snug">
+                    <strong className="block text-light-on-surface dark:text-dark-on-surface">
+                      Show Terms &amp; Conditions
+                    </strong>
+                    <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {activeFirm.termsAndConditions?.trim()
+                        ? 'Prints your Business Profile Terms & Conditions in the quotation footer.'
+                        : 'Add Terms & Conditions in Edit Business Profile to print them here.'}
+                    </span>
+                  </span>
+                </label>
               </div>
             )}
           </div>
@@ -1199,28 +1247,37 @@ export const BillingDocsView: React.FC = () => {
         <section className="flex flex-col gap-3">
           <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2 py-0.5 rounded-sm bg-light-tertiary text-light-on-tertiary text-[10px] font-semibold">
-                  DELIVERY CHALLAN
-                </span>
-                {workspace.challans.length > 0 && (
-                  <select
-                    value={challanDraft?.id ?? ''}
-                    onChange={(e) => setSelectedChallanId(e.target.value)}
-                    className="px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]"
-                  >
-                    {workspace.challans.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.challanNo} ({c.receiverName})
-                      </option>
-                    ))}
-                  </select>
+              <div className="flex items-center gap-2.5">
+                {activeFirm.logoDataUrl?.trim() && (
+                  <img
+                    src={activeFirm.logoDataUrl}
+                    alt={`${activeFirm.name} logo`}
+                    className="h-11 max-h-[48px] w-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+                  />
                 )}
-                {challanDraft?.sourceInvoiceNo && (
-                  <span className="px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container text-[10px] font-mono">
-                    From Invoice: {challanDraft.sourceInvoiceNo}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-sm bg-light-tertiary text-light-on-tertiary text-[10px] font-semibold">
+                    DELIVERY CHALLAN
                   </span>
-                )}
+                  {workspace.challans.length > 0 && (
+                    <select
+                      value={challanDraft?.id ?? ''}
+                      onChange={(e) => setSelectedChallanId(e.target.value)}
+                      className="px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]"
+                    >
+                      {workspace.challans.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.challanNo} ({c.receiverName})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {challanDraft?.sourceInvoiceNo && (
+                    <span className="px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container text-[10px] font-mono">
+                      From Invoice: {challanDraft.sourceInvoiceNo}
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -1430,13 +1487,22 @@ export const BillingDocsView: React.FC = () => {
       {docHubTab === 'credit' && (
         <section className="flex flex-col gap-3">
           <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
-            <div>
-              <span className="px-2 py-0.5 rounded-sm bg-success-container text-on-success-container text-[10px] font-semibold">
-                CREDIT NOTE (SALES RETURN)
-              </span>
-              <p className="font-body text-title-md mt-1">
-                {creditNotes[0]?.partyName || workspace.customers[0]?.name || 'No Sales Returns Yet'}
-              </p>
+            <div className="flex items-start gap-2.5">
+              {activeFirm.logoDataUrl?.trim() && (
+                <img
+                  src={activeFirm.logoDataUrl}
+                  alt={`${activeFirm.name} logo`}
+                  className="h-11 max-h-[48px] w-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+                />
+              )}
+              <div>
+                <span className="px-2 py-0.5 rounded-sm bg-success-container text-on-success-container text-[10px] font-semibold">
+                  CREDIT NOTE (SALES RETURN)
+                </span>
+                <p className="font-body text-title-md mt-1">
+                  {creditNotes[0]?.partyName || workspace.customers[0]?.name || 'No Sales Returns Yet'}
+                </p>
+              </div>
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -1503,13 +1569,22 @@ export const BillingDocsView: React.FC = () => {
       {docHubTab === 'debit' && (
         <section className="flex flex-col gap-3">
           <div className="p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2">
-            <div>
-              <span className="px-2 py-0.5 rounded-sm bg-warning-container text-on-warning-container text-[10px] font-semibold">
-                DEBIT NOTE (PURCHASE RETURN)
-              </span>
-              <p className="font-body text-title-md mt-1">
-                {debitNotes[0]?.partyName || workspace.suppliers[0]?.name || 'No Purchase Returns Yet'}
-              </p>
+            <div className="flex items-start gap-2.5">
+              {activeFirm.logoDataUrl?.trim() && (
+                <img
+                  src={activeFirm.logoDataUrl}
+                  alt={`${activeFirm.name} logo`}
+                  className="h-11 max-h-[48px] w-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+                />
+              )}
+              <div>
+                <span className="px-2 py-0.5 rounded-sm bg-warning-container text-on-warning-container text-[10px] font-semibold">
+                  DEBIT NOTE (PURCHASE RETURN)
+                </span>
+                <p className="font-body text-title-md mt-1">
+                  {debitNotes[0]?.partyName || workspace.suppliers[0]?.name || 'No Purchase Returns Yet'}
+                </p>
+              </div>
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -1577,11 +1652,11 @@ export const BillingDocsView: React.FC = () => {
         <section className="flex flex-col gap-3">
           <article className="print-only-sheet p-4 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-3">
             <div className="flex items-start gap-3 pb-3 border-b-2 border-light-primary dark:border-dark-primary">
-              {activeFirm.logoDataUrl && (
+              {activeFirm.logoDataUrl?.trim() && (
                 <img
                   src={activeFirm.logoDataUrl}
                   alt={`${activeFirm.name} logo`}
-                  className="w-11 h-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+                  className="h-12 max-h-[54px] w-12 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
                 />
               )}
               <div>
@@ -1609,6 +1684,7 @@ export const BillingDocsView: React.FC = () => {
                 type="text"
                 value={letterTo}
                 onChange={(e) => setLetterTo(e.target.value)}
+                placeholder="Enter recipient / subject..."
                 className={`${INPUT_CLS} font-medium`}
               />
             </label>
@@ -1619,12 +1695,23 @@ export const BillingDocsView: React.FC = () => {
                 rows={6}
                 value={letterBody}
                 onChange={(e) => setLetterBody(e.target.value)}
+                placeholder="Type official letter content here..."
                 className="w-full px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-light-primary/35"
               />
             </label>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
-              <div className="flex items-center gap-2 no-print">
+              <div className="flex flex-wrap items-center gap-2 no-print">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLetterTo('');
+                    setLetterBody('');
+                  }}
+                  className="min-h-[42px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-semibold text-light-on-surface dark:text-dark-on-surface"
+                >
+                  New Blank Letter
+                </button>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -1665,6 +1752,9 @@ export const BillingDocsView: React.FC = () => {
           </article>
         </section>
       )}
+
+      {/* PANEL 7: Standalone Digital Visiting Card Maker (Dual Optional QR Codes) */}
+      {docHubTab === 'visiting-card' && <DigitalVisitingCardMaker />}
 
       {/* Spacious Add / Edit Quotation Item Modal */}
       <Modal
@@ -1742,7 +1832,7 @@ export const BillingDocsView: React.FC = () => {
                       qty: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
-                  placeholder="1"
+                  placeholder="0"
                   className={`${INPUT_CLS} font-bold tabular-nums`}
                 />
               </label>
@@ -1878,7 +1968,7 @@ export const BillingDocsView: React.FC = () => {
                       qty: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
-                  placeholder="1"
+                  placeholder="0"
                   className={`${INPUT_CLS} font-bold tabular-nums`}
                 />
               </label>
@@ -1940,6 +2030,7 @@ export const BillingDocsView: React.FC = () => {
               required
               value={noteForm.partyName}
               onChange={(e) => setNoteForm((f) => ({ ...f, partyName: e.target.value }))}
+              placeholder="Enter or select party name..."
               className={`${INPUT_CLS} font-semibold`}
             />
           </label>
@@ -1951,6 +2042,7 @@ export const BillingDocsView: React.FC = () => {
               required
               value={noteForm.medicineName}
               onChange={(e) => setNoteForm((f) => ({ ...f, medicineName: e.target.value }))}
+              placeholder={`Enter or select ${itemLabel.toLowerCase()}...`}
               className={INPUT_CLS}
             />
           </label>
@@ -1963,6 +2055,7 @@ export const BillingDocsView: React.FC = () => {
                 required
                 value={noteForm.batchNo}
                 onChange={(e) => setNoteForm((f) => ({ ...f, batchNo: e.target.value }))}
+                placeholder="Batch No"
                 className={`${INPUT_CLS} font-mono uppercase`}
               />
             </label>
@@ -1974,6 +2067,7 @@ export const BillingDocsView: React.FC = () => {
                 required
                 value={noteForm.qty}
                 onChange={(e) => setNoteForm((f) => ({ ...f, qty: e.target.value }))}
+                placeholder="0"
                 className={`${INPUT_CLS} font-bold tabular-nums`}
               />
             </label>
@@ -2001,6 +2095,7 @@ export const BillingDocsView: React.FC = () => {
                 required
                 value={noteForm.amount}
                 onChange={(e) => setNoteForm((f) => ({ ...f, amount: e.target.value }))}
+                placeholder="0.00"
                 className={`${INPUT_CLS} font-bold tabular-nums`}
               />
             </label>
@@ -2172,11 +2267,11 @@ export const BillingDocsView: React.FC = () => {
           {/* Firm Letterhead */}
           <div className="flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]">
             <div className="flex items-start gap-2.5 min-w-0">
-              {activeFirm.logoDataUrl && (
+              {activeFirm.logoDataUrl?.trim() && (
                 <img
                   src={activeFirm.logoDataUrl}
                   alt={`${activeFirm.name} logo`}
-                  className="w-11 h-11 rounded object-contain bg-white border border-slate-200 p-0.5 shrink-0"
+                  className="h-12 max-h-[54px] w-12 rounded object-contain bg-white border border-slate-200 p-0.5 shrink-0"
                 />
               )}
               <div className="min-w-0">
@@ -2263,6 +2358,14 @@ export const BillingDocsView: React.FC = () => {
                   </tfoot>
                 </table>
               </div>
+              {quoteDraft.showTermsAndConditions && activeFirm.termsAndConditions?.trim() && (
+                <div className="pt-2.5 border-t border-slate-200 text-[11px] text-slate-700">
+                  <p className="font-bold text-slate-900 mb-0.5">Terms &amp; Conditions:</p>
+                  <p className="whitespace-pre-line leading-relaxed">
+                    {activeFirm.termsAndConditions.trim()}
+                  </p>
+                </div>
+              )}
             </>
           )}
 

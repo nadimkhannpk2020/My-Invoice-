@@ -69,6 +69,12 @@ export interface FirmProfile {
   phone?: string;
   email?: string;
   logoDataUrl?: string;
+  paymentQrDataUrl?: string;
+  defaultShowPaymentQr?: boolean;
+  defaultShowDigitalInvoiceQr?: boolean;
+  termsAndConditions?: string;
+  defaultShowTermsOnInvoice?: boolean;
+  defaultShowTermsOnQuotation?: boolean;
   customFields?: Array<{ id: string; label: string; value: string }>;
 }
 
@@ -255,6 +261,9 @@ export interface SalesInvoiceRecord {
   orderNo?: string;
   orderDate?: string;
   remarks?: string;
+  showPaymentQr?: boolean;
+  showDigitalInvoiceQr?: boolean;
+  showTermsAndConditions?: boolean;
 }
 
 export interface PurchaseLineItem {
@@ -319,6 +328,7 @@ export interface QuotationRecord {
   }>;
   totalAmount: number;
   fy?: string;
+  showTermsAndConditions?: boolean;
 }
 
 export interface DeliveryChallanRecord {
@@ -388,6 +398,29 @@ export interface ComplianceRecord {
   fy?: string;
 }
 
+export type VisitingCardThemeId = 'navy' | 'emerald' | 'slate-gold' | 'minimal-white';
+
+export interface VisitingCardRecord {
+  id: string;
+  businessName: string;
+  contactPerson: string;
+  designation: string;
+  tagline: string;
+  primaryPhone: string;
+  secondaryPhone?: string;
+  email?: string;
+  website?: string;
+  address: string;
+  gstin?: string;
+  drugLicence?: string;
+  logoDataUrl?: string;
+  showContactQr: boolean;
+  showPaymentQr: boolean;
+  paymentQrDataUrl?: string;
+  themeId: VisitingCardThemeId;
+  updatedAt: string;
+}
+
 export interface FirmWorkspaceData {
   medicines: MedicineItem[];
   batches: BatchStockItem[];
@@ -405,6 +438,7 @@ export interface FirmWorkspaceData {
   columnProfiles: Record<ColumnTarget, ColumnConfig[]>;
   monthlyChart: Array<{ month: string; salesLakhs: number; purchaseLakhs: number }>;
   quickActionIds: string[];
+  visitingCards?: VisitingCardRecord[];
 }
 
 export interface ScannedPurchaseDraft {

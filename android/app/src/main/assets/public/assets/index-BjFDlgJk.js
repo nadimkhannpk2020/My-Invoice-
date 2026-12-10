@@ -15282,12 +15282,14 @@ function syncMedicinesWithBatches(medicines, batches) {
 		const matchingBatches = batches.filter((b) => batchMatchesItem(b, med.name, med.id));
 		const totalStock = matchingBatches.reduce((sum, b) => sum + Math.max(0, b.avail), 0);
 		const primaryBatch = matchingBatches.find((b) => b.avail > 0) || matchingBatches[0];
+		const batchWithRack = matchingBatches.find((b) => b.avail > 0 && Boolean(b.rackLocation?.trim())) || matchingBatches.find((b) => Boolean(b.rackLocation?.trim()));
 		return {
 			...med,
 			totalStock,
 			latestBatch: primaryBatch?.batchNo || med.latestBatch || "",
 			latestExpiry: primaryBatch?.expiry || med.latestExpiry || "",
-			supplierName: primaryBatch?.supplierName || med.supplierName || ""
+			supplierName: primaryBatch?.supplierName || med.supplierName || "",
+			rackLocation: med.rackLocation?.trim() || batchWithRack?.rackLocation?.trim() || ""
 		};
 	});
 }
@@ -15906,7 +15908,10 @@ var AppProvider = ({ children }) => {
 					detail: `${item.medicineName}${item.batchNo ? ` (${item.batchNo})` : ""} · Just now`,
 					timestamp: "Just now"
 				});
-				if (isPharmacy && (item.schedule === "H1" || item.schedule === "H" || item.schedule === "X")) workingCompliance.unshift({
+				const matchedMed = syncedMedicines.find((m) => item.medicineId && m.id === item.medicineId || normText(m.name) === normText(item.medicineName));
+				const matchedBatch = workingBatches.find((b) => (item.medicineId && b.medicineId === item.medicineId || normText(b.medicineName) === normText(item.medicineName)) && (!item.batchNo?.trim() || normText(b.batchNo) === normText(item.batchNo)));
+				const resolvedSchedule = (item.schedule && item.schedule !== "None" ? item.schedule : matchedBatch?.schedule && matchedBatch.schedule !== "None" ? matchedBatch.schedule : matchedMed?.schedule) || "None";
+				if (isPharmacy && (resolvedSchedule === "H1" || resolvedSchedule === "H" || resolvedSchedule === "X")) workingCompliance.unshift({
 					id: `comp-${Date.now()}-${item.id}`,
 					date: newInv.date.slice(0, 8),
 					invoiceNo: newInv.invoiceNo,
@@ -15915,7 +15920,7 @@ var AppProvider = ({ children }) => {
 					buyerName: newInv.customerName,
 					prescriber: newInv.prescriber || "On File Rx",
 					qty: item.qty,
-					schedule: item.schedule,
+					schedule: resolvedSchedule,
 					recordType: "sales",
 					fy: resolvedFy
 				});
@@ -16640,7 +16645,9 @@ var AppProvider = ({ children }) => {
 		};
 		updateWorkspace((prev) => {
 			const delta = created.type === "credit" ? created.qty : -created.qty;
-			const updatedBatches = prev.batches.map((b) => b.batchNo.toLowerCase() === created.batchNo.toLowerCase() ? {
+			const exactBatchIdx = findExactBatchIndex(prev.batches, created.medicineName, created.batchNo);
+			const fallbackBatchIdx = exactBatchIdx >= 0 ? exactBatchIdx : prev.batches.findIndex((b) => created.batchNo.trim() && normText(b.batchNo) === normText(created.batchNo) || normText(b.medicineName) === normText(created.medicineName));
+			const updatedBatches = prev.batches.map((b, idx) => idx === fallbackBatchIdx ? {
 				...b,
 				returnsAdj: b.returnsAdj + delta,
 				avail: Math.max(0, b.avail + delta)
@@ -16648,7 +16655,7 @@ var AppProvider = ({ children }) => {
 			const newMovements = [{
 				id: `mov-rn-${Date.now()}`,
 				title: `${created.type === "credit" ? "Sales Return" : "Purchase Return"} ${created.noteNo}`,
-				deltaText: `${delta >= 0 ? "+" : ""}${delta} Strips`,
+				deltaText: `${delta >= 0 ? "+" : ""}${delta} ${isPharmacy ? "Strips" : "Units"}`,
 				isPositive: delta >= 0,
 				detail: `${created.medicineName} (${created.batchNo}) · ${created.reason}`,
 				timestamp: "Just now"
@@ -16674,7 +16681,8 @@ var AppProvider = ({ children }) => {
 						particulars: `Credit Note · ${created.reason}`,
 						amount: created.amount,
 						drCr: "Cr",
-						balanceAfter: nextBal
+						balanceAfter: nextBal,
+						fy: resolvedFy
 					});
 				}
 			} else {
@@ -16694,7 +16702,8 @@ var AppProvider = ({ children }) => {
 						particulars: `Debit Note · ${created.reason}`,
 						amount: created.amount,
 						drCr: "Dr",
-						balanceAfter: nextBal
+						balanceAfter: nextBal,
+						fy: resolvedFy
 					});
 				}
 			}
@@ -16796,6 +16805,31 @@ var AppProvider = ({ children }) => {
 		setSelectedInvoiceId(freshWorkspaces[INITIAL_FIRMS[0].id].salesInvoices[0].id);
 		showToast("Demo data restored");
 	};
+	const saveVisitingCard = (card) => {
+		const saved = {
+			...card,
+			id: card.id && card.id.trim() ? card.id : `vcard-${Date.now()}`,
+			updatedAt: (/* @__PURE__ */ new Date()).toLocaleDateString("en-IN")
+		};
+		updateWorkspace((prev) => {
+			const list = prev.visitingCards || [];
+			const exists = list.some((c) => c.id === saved.id);
+			return {
+				...prev,
+				visitingCards: exists ? list.map((c) => c.id === saved.id ? saved : c) : [saved, ...list]
+			};
+		});
+		showToast(`Saved Visiting Card${saved.businessName ? ` · ${saved.businessName}` : ""}`);
+		triggerSaveSuccess("Visiting Card Saved!", saved.businessName || saved.contactPerson || activeFirm.name);
+		return saved;
+	};
+	const deleteVisitingCard = (cardId) => {
+		updateWorkspace((prev) => ({
+			...prev,
+			visitingCards: (prev.visitingCards || []).filter((c) => c.id !== cardId)
+		}));
+		showToast("Deleted Visiting Card");
+	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AppContext.Provider, {
 		value: {
 			screen,
@@ -16880,6 +16914,8 @@ var AppProvider = ({ children }) => {
 			openChallanPreviewFromInvoice,
 			convertQuotationToInvoice,
 			addReturnNote,
+			saveVisitingCard,
+			deleteVisitingCard,
 			updateQuickActionIds,
 			activeFy,
 			availableFys,
@@ -18286,7 +18322,9 @@ var BusinessSelectionView = () => {
 	const { firms, activeFirmId, setActiveFirm, saveFirmProfile, navigate, language, toggleLanguage, t, darkMode, toggleDarkMode } = useApp();
 	const [editingFirm, setEditingFirm] = (0, import_react.useState)(null);
 	const [logoError, setLogoError] = (0, import_react.useState)(null);
+	const [qrError, setQrError] = (0, import_react.useState)(null);
 	const logoInputRef = (0, import_react.useRef)(null);
+	const paymentQrInputRef = (0, import_react.useRef)(null);
 	const handleLogoFileChange = async (e) => {
 		const file = e.target.files?.[0];
 		e.target.value = "";
@@ -18304,6 +18342,25 @@ var BusinessSelectionView = () => {
 			});
 		} catch {
 			setLogoError("Could not process that logo image. Please try another file.");
+		}
+	};
+	const handlePaymentQrFileChange = async (e) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file || !editingFirm) return;
+		if (!file.type.startsWith("image/")) {
+			setQrError("Please choose a PNG, JPG, or WebP QR code image.");
+			return;
+		}
+		try {
+			setQrError(null);
+			const dataUrl = await resizeLogoToDataUrl(file, 420);
+			setEditingFirm({
+				...editingFirm,
+				paymentQrDataUrl: dataUrl
+			});
+		} catch {
+			setQrError("Could not process that Payment QR image. Please try another file.");
 		}
 	};
 	const openAddNextFirm = () => {
@@ -18326,6 +18383,11 @@ var BusinessSelectionView = () => {
 			bankIfsc: "",
 			bankBranch: "",
 			printBankDetails: true,
+			defaultShowPaymentQr: false,
+			defaultShowDigitalInvoiceQr: false,
+			termsAndConditions: "",
+			defaultShowTermsOnInvoice: false,
+			defaultShowTermsOnQuotation: false,
 			address: "",
 			jurisdiction: "",
 			phone: "",
@@ -18954,6 +19016,148 @@ var BusinessSelectionView = () => {
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 									className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
 									children: "If unchecked or all 4 fields are left blank, the Bank Account section is completely hidden from printed & PDF invoices."
+								})
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex flex-wrap items-center justify-between gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "text-[14px] font-bold text-light-primary dark:text-dark-primary",
+										children: ["Upload Payment QR Code ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-normal opacity-75",
+											children: "(Optional)"
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+										className: "inline-flex items-center gap-2 cursor-pointer min-h-[36px] text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											type: "checkbox",
+											checked: Boolean(editingFirm.defaultShowPaymentQr),
+											onChange: (e) => setEditingFirm({
+												...editingFirm,
+												defaultShowPaymentQr: e.target.checked
+											}),
+											className: "w-5 h-5 rounded accent-light-primary"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Show Payment QR Code on Invoice" })]
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-3.5",
+									children: [editingFirm.paymentQrDataUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "w-20 h-20 rounded-xl bg-white border border-light-outline-variant dark:border-dark-outline-variant p-1.5 flex items-center justify-center shrink-0 overflow-hidden",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+											src: editingFirm.paymentQrDataUrl,
+											alt: "Payment QR preview",
+											className: "w-full h-full object-contain"
+										})
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "w-20 h-20 rounded-xl border-2 border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-title-lg",
+											"aria-hidden": "true",
+											children: "qr_code_2"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[10px]",
+											children: "No QR"
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex-1 min-w-0 flex flex-col gap-2",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												ref: paymentQrInputRef,
+												type: "file",
+												accept: "image/png,image/jpeg,image/webp",
+												onChange: handlePaymentQrFileChange,
+												className: "hidden"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex flex-wrap gap-2",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													onClick: () => paymentQrInputRef.current?.click(),
+													className: "inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary text-[14px] font-semibold hover:opacity-95",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "material-symbols-outlined text-[18px]",
+														"aria-hidden": "true",
+														children: "qr_code_scanner"
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: editingFirm.paymentQrDataUrl ? "Change Payment QR" : "Upload Payment QR" })]
+												}), editingFirm.paymentQrDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													onClick: () => setEditingFirm({
+														...editingFirm,
+														paymentQrDataUrl: void 0
+													}),
+													className: "inline-flex items-center gap-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-light-error/40 text-light-error dark:text-dark-error text-[14px] font-semibold hover:bg-light-error-container/30",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "material-symbols-outlined text-[18px]",
+														"aria-hidden": "true",
+														children: "delete"
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remove QR" })]
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-snug",
+												children: "Independent of Bank Details. Prints cleanly in the invoice footer only when enabled on the invoice."
+											})
+										]
+									})]
+								}),
+								qrError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-[12px] font-medium text-light-error dark:text-dark-error",
+									children: qrError
+								})
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-[14px] font-bold text-light-primary dark:text-dark-primary",
+									children: ["Terms & Conditions ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-normal opacity-75",
+										children: "(Optional)"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5",
+									children: "Type numbered points (e.g. 1. Goods once sold will not be taken back.). Printed only when toggled ON."
+								})] }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", {
+									rows: 4,
+									value: editingFirm.termsAndConditions || "",
+									onChange: (e) => setEditingFirm({
+										...editingFirm,
+										termsAndConditions: e.target.value
+									}),
+									placeholder: "1. Goods once sold will not be taken back.\n2. Payment due within 15 days.\n3. Subject to local jurisdiction.",
+									className: "w-full px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[14px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-light-primary/35"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+										className: "inline-flex items-center gap-2 cursor-pointer min-h-[38px] text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											type: "checkbox",
+											checked: Boolean(editingFirm.defaultShowTermsOnInvoice),
+											onChange: (e) => setEditingFirm({
+												...editingFirm,
+												defaultShowTermsOnInvoice: e.target.checked
+											}),
+											className: "w-5 h-5 rounded accent-light-primary"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Show Terms & Conditions on Invoice" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+										className: "inline-flex items-center gap-2 cursor-pointer min-h-[38px] text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											type: "checkbox",
+											checked: Boolean(editingFirm.defaultShowTermsOnQuotation),
+											onChange: (e) => setEditingFirm({
+												...editingFirm,
+												defaultShowTermsOnQuotation: e.target.checked
+											}),
+											className: "w-5 h-5 rounded accent-light-primary"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Show Terms & Conditions on Quotation" })]
+									})]
 								})
 							]
 						}),
@@ -32324,6 +32528,118 @@ var InlineModalVoiceBar = ({ mode, onApplyFields, className = "" }) => {
 		]
 	});
 };
+// src/components/ItemStockLiveStrip.tsx
+var ItemStockLiveStrip = ({ itemName, medicineId, selectedBatchNo, rackNumber, batches, isPharmacy, onSelectBatch }) => {
+	const { matchingBatches, totalAvailable } = (0, import_react.useMemo)(() => {
+		const query = normText(itemName);
+		if (!query && !medicineId) return {
+			matchingBatches: [],
+			totalAvailable: 0
+		};
+		let matched = batches.filter((b) => medicineId && b.medicineId === medicineId || query.length > 0 && normText(b.medicineName) === query);
+		if (matched.length === 0 && query.length >= 3) matched = batches.filter((b) => normText(b.medicineName).includes(query));
+		const sorted = [...matched].sort((a, b) => {
+			const aAvail = a.avail > 0 ? 0 : 1;
+			const bAvail = b.avail > 0 ? 0 : 1;
+			if (aAvail !== bAvail) return aAvail - bAvail;
+			return parseExpirySortKey(a.expiry) - parseExpirySortKey(b.expiry);
+		});
+		return {
+			matchingBatches: sorted,
+			totalAvailable: sorted.reduce((sum, b) => sum + Math.max(0, Number(b.avail) || 0), 0)
+		};
+	}, [
+		itemName,
+		medicineId,
+		batches
+	]);
+	if (!itemName.trim() && !medicineId) return null;
+	const unitLabel = isPharmacy ? "pcs" : "units";
+	const availableBatches = matchingBatches.filter((b) => (Number(b.avail) || 0) > 0);
+	const firstExpiringId = availableBatches[0]?.id;
+	const resolvedRack = (selectedBatchNo?.trim() ? matchingBatches.find((b) => normText(b.batchNo) === normText(selectedBatchNo)) : void 0)?.rackLocation?.trim() || rackNumber?.trim() || matchingBatches.find((b) => Boolean(b.rackLocation?.trim()))?.rackLocation?.trim() || "";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: `p-3 rounded-xl border text-[12px] flex flex-col gap-2 ${totalAvailable > 0 ? "bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/60" : "bg-red-50/80 dark:bg-red-950/25 border-red-200 dark:border-red-800/60"}`,
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center justify-between gap-2 flex-wrap",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2 flex-wrap",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "inline-flex items-center gap-1.5 font-bold",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: `material-symbols-outlined text-[17px] ${totalAvailable > 0 ? "text-emerald-700 dark:text-emerald-300" : "text-red-600 dark:text-red-400"}`,
+						"aria-hidden": "true",
+						children: totalAvailable > 0 ? "inventory_2" : "warning"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: totalAvailable > 0 ? "text-emerald-800 dark:text-emerald-200" : "text-red-700 dark:text-red-300",
+						children: [
+							"Total Available Stock: ",
+							totalAvailable,
+							totalAvailable === 0 ? " (Out of Stock)" : ` ${unitLabel}`
+						]
+					})]
+				}), resolvedRack && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					title: "Saved Rack / Shelf Location (Screen only · Not printed)",
+					className: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[11.5px] font-bold shadow-xs",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[14px]",
+						"aria-hidden": "true",
+						children: "shelves"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "font-mono",
+						children: ["Rack: ", resolvedRack]
+					})]
+				})]
+			}), availableBatches.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				className: "text-[11px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant",
+				children: "Tap a batch to auto-fill (FEFO)"
+			})]
+		}), matchingBatches.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			className: "flex flex-wrap gap-1.5",
+			children: matchingBatches.map((b) => {
+				const isSelected = Boolean(selectedBatchNo?.trim()) && normText(selectedBatchNo || "") === normText(b.batchNo);
+				const isExpiringFirst = b.id === firstExpiringId && b.avail > 0;
+				const expired = isExpired(b.expiry);
+				const nearExp = isNearExpiry(b.expiry);
+				const isZero = (Number(b.avail) || 0) <= 0;
+				const batchRack = b.rackLocation?.trim() || "";
+				const metaParts = [];
+				if (b.expiry) metaParts.push(`Exp: ${b.expiry}`);
+				if (batchRack) metaParts.push(`Rack: ${batchRack}`);
+				const statusSuffix = expired ? " - Expired" : isExpiringFirst ? " - Expiring First" : "";
+				return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: () => onSelectBatch(b),
+					className: `text-left px-2.5 py-1.5 rounded-lg border text-[11.5px] leading-snug transition-all ${isSelected ? "bg-light-primary text-light-on-primary border-light-primary shadow-sm font-semibold" : expired ? "bg-red-100/90 dark:bg-red-950/50 text-red-800 dark:text-red-200 border-red-300 dark:border-red-700 hover:border-red-500" : isExpiringFirst || nearExp ? "bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700 hover:border-amber-500" : isZero ? "bg-slate-100 dark:bg-slate-800/50 text-slate-500 border-slate-200 dark:border-slate-700" : "bg-white dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border-emerald-200 dark:border-emerald-800/60 hover:border-light-primary"}`,
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "font-mono font-bold",
+							children: ["Batch ", b.batchNo || "N/A"]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [": ", /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("strong", { children: [
+							b.avail,
+							" ",
+							unitLabel
+						] })] }),
+						metaParts.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "opacity-90",
+							children: [
+								" ",
+								"(",
+								metaParts.join(" | "),
+								statusSuffix,
+								")"
+							]
+						}) : isExpiringFirst ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "opacity-90",
+							children: " (Expiring First)"
+						}) : null
+					]
+				}, b.id);
+			})
+		})]
+	});
+};
 // src/views/SalesInvoiceView.tsx
 var GST_RATE_OPTIONS$1 = [
 	0,
@@ -32362,11 +32678,10 @@ function computeSalesLineTotals(item, taxMode) {
 		grossAmt: taxable + gstAmt
 	};
 }
-var INPUT_CLS$6 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
-var LABEL_CLS$6 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+var INPUT_CLS$7 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
+var LABEL_CLS$7 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var SalesInvoiceView = () => {
 	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedCustomerId, editingInvoiceId, setEditingInvoiceId, setPreviewInvoiceDraft, openChallanPreviewFromInvoice, saveSalesInvoice, saveChallan, toggleQuickColumn, addCustomColumn, addCustomer, language, showToast } = useApp();
-	const initialSeedInv = workspace.salesInvoices[0];
 	const getNextUniqueInvoiceNo = (prefix, existingInvoices) => {
 		const used = new Set(existingInvoices.map((inv) => inv.invoiceNo.trim().toLowerCase()));
 		let num = 419 + existingInvoices.length;
@@ -32383,10 +32698,9 @@ var SalesInvoiceView = () => {
 	const [invoiceFy, setInvoiceFy] = (0, import_react.useState)(activeFy === "ALL" ? getFinancialYearFromDate("05/12/2026") : activeFy);
 	const [supplyType, setSupplyType] = (0, import_react.useState)("intra");
 	const [taxMode, setTaxMode] = (0, import_react.useState)("excl");
-	const [customerId, setCustomerId] = (0, import_react.useState)(selectedCustomerId || workspace.customers[0]?.id || "");
-	const initialCustomer = workspace.customers.find((c) => c.id === (selectedCustomerId || workspace.customers[0]?.id)) || workspace.customers[0];
-	const [customerPhone, setCustomerPhone] = (0, import_react.useState)(initialCustomer?.phone || "");
-	const [customerEmail, setCustomerEmail] = (0, import_react.useState)(initialCustomer?.email || "");
+	const [customerId, setCustomerId] = (0, import_react.useState)("");
+	const [customerPhone, setCustomerPhone] = (0, import_react.useState)("");
+	const [customerEmail, setCustomerEmail] = (0, import_react.useState)("");
 	const [prescriber, setPrescriber] = (0, import_react.useState)("");
 	const [orderNo, setOrderNo] = (0, import_react.useState)("");
 	const [orderDate, setOrderDate] = (0, import_react.useState)("");
@@ -32400,7 +32714,7 @@ var SalesInvoiceView = () => {
 	const [customFieldName, setCustomFieldName] = (0, import_react.useState)("");
 	const [showAddCustomCol, setShowAddCustomCol] = (0, import_react.useState)(false);
 	const [challanModalOpen, setChallanModalOpen] = (0, import_react.useState)(false);
-	const [challanVehicle, setChallanVehicle] = (0, import_react.useState)("MH-04-DK-4412");
+	const [challanVehicle, setChallanVehicle] = (0, import_react.useState)("");
 	const [challanReceiver, setChallanReceiver] = (0, import_react.useState)("");
 	const [challanDate, setChallanDate] = (0, import_react.useState)("05/12/2026");
 	const [challanNoInput, setChallanNoInput] = (0, import_react.useState)("");
@@ -32409,21 +32723,20 @@ var SalesInvoiceView = () => {
 	const [freightInput, setFreightInput] = (0, import_react.useState)("");
 	const [freightGstEnabled, setFreightGstEnabled] = (0, import_react.useState)(false);
 	const [freightGstOverride, setFreightGstOverride] = (0, import_react.useState)(null);
-	const [items, setItems] = (0, import_react.useState)(() => initialSeedInv?.items ? structuredClone(initialSeedInv.items).map((it) => ({
-		...it,
-		splDiscPercent: 0
-	})) : []);
+	const [showPaymentQr, setShowPaymentQr] = (0, import_react.useState)(Boolean(activeFirm.defaultShowPaymentQr));
+	const [showDigitalInvoiceQr, setShowDigitalInvoiceQr] = (0, import_react.useState)(Boolean(activeFirm.defaultShowDigitalInvoiceQr));
+	const [showTermsAndConditions, setShowTermsAndConditions] = (0, import_react.useState)(Boolean(activeFirm.defaultShowTermsOnInvoice));
+	const [items, setItems] = (0, import_react.useState)([]);
 	const [itemModalDraft, setItemModalDraft] = (0, import_react.useState)(null);
 	const [itemModalMode, setItemModalMode] = (0, import_react.useState)("add");
 	const [voiceHighlightFields, setVoiceHighlightFields] = (0, import_react.useState)([]);
-	const fieldCls = (key, extra = "") => `${INPUT_CLS$6} ${extra} ${voiceHighlightFields.includes(key) ? "!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all" : ""}`;
+	const fieldCls = (key, extra = "") => `${INPUT_CLS$7} ${extra} ${voiceHighlightFields.includes(key) ? "!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all" : ""}`;
 	(0, import_react.useEffect)(() => {
 		if (editingInvoiceId) return;
-		const firstCust = workspace.customers[0];
 		setInvoiceNo(getNextUniqueInvoiceNo(activeFirm.invoicePrefix, workspace.salesInvoices));
-		setCustomerId(firstCust?.id || "");
-		setCustomerPhone(firstCust?.phone || "");
-		setCustomerEmail(firstCust?.email || "");
+		setCustomerId("");
+		setCustomerPhone("");
+		setCustomerEmail("");
 		setPrescriber("");
 		setOrderNo("");
 		setOrderDate("");
@@ -32431,11 +32744,10 @@ var SalesInvoiceView = () => {
 		setFreightInput("");
 		setFreightGstEnabled(false);
 		setFreightGstOverride(null);
-		const seed = workspace.salesInvoices[0];
-		setItems(seed?.items ? structuredClone(seed.items).map((it) => ({
-			...it,
-			splDiscPercent: 0
-		})) : []);
+		setShowPaymentQr(Boolean(activeFirm.defaultShowPaymentQr));
+		setShowDigitalInvoiceQr(Boolean(activeFirm.defaultShowDigitalInvoiceQr));
+		setShowTermsAndConditions(Boolean(activeFirm.defaultShowTermsOnInvoice));
+		setItems([]);
 		setItemModalDraft(null);
 	}, [activeFirm.id]);
 	(0, import_react.useEffect)(() => {
@@ -32458,6 +32770,9 @@ var SalesInvoiceView = () => {
 		setFreightInput(existing.freightCharges ? String(existing.freightCharges) : "");
 		setFreightGstEnabled(Boolean(existing.freightGstEnabled));
 		setFreightGstOverride(existing.freightGstEnabled && existing.freightGstPercent !== void 0 ? existing.freightGstPercent : null);
+		setShowPaymentQr(existing.showPaymentQr !== void 0 ? existing.showPaymentQr : Boolean(activeFirm.defaultShowPaymentQr));
+		setShowDigitalInvoiceQr(existing.showDigitalInvoiceQr !== void 0 ? existing.showDigitalInvoiceQr : Boolean(activeFirm.defaultShowDigitalInvoiceQr));
+		setShowTermsAndConditions(existing.showTermsAndConditions !== void 0 ? existing.showTermsAndConditions : Boolean(activeFirm.defaultShowTermsOnInvoice));
 		setItems(structuredClone(existing.items));
 		setItemModalDraft(null);
 	}, [editingInvoiceId, activeFirm.id]);
@@ -32468,7 +32783,7 @@ var SalesInvoiceView = () => {
 	const [newCustPhone, setNewCustPhone] = (0, import_react.useState)("");
 	const [newCustEmail, setNewCustEmail] = (0, import_react.useState)("");
 	const [newCustDisc, setNewCustDisc] = (0, import_react.useState)(0);
-	const selectedCustomer = (0, import_react.useMemo)(() => workspace.customers.find((c) => c.id === customerId) || workspace.customers[0], [workspace.customers, customerId]);
+	const selectedCustomer = (0, import_react.useMemo)(() => customerId ? workspace.customers.find((c) => c.id === customerId) || null : null, [workspace.customers, customerId]);
 	const activeColumns = workspace.columnProfiles[formMode] || [];
 	const isColVisible = (colId) => {
 		const col = activeColumns.find((c) => c.id === colId);
@@ -32487,14 +32802,33 @@ var SalesInvoiceView = () => {
 		if (matching.length > 0) return matching[0].avail;
 		return workspace.batches.find((b) => b.medicineId === medicineId)?.avail ?? 0;
 	};
-	const getRackForMedicine = (medicineId, batchNo) => {
-		if (batchNo) {
-			const exactBatch = workspace.batches.find((b) => b.medicineId === medicineId && b.batchNo === batchNo && b.rackLocation?.trim());
+	const getRackForMedicine = (medicineId, batchNo, itemName) => {
+		const cleanName = (itemName || "").trim().toLowerCase();
+		const cleanBatch = (batchNo || "").trim().toLowerCase();
+		const matchesBatchItem = (b) => Boolean(medicineId) && b.medicineId === medicineId || Boolean(cleanName) && b.medicineName.trim().toLowerCase() === cleanName;
+		if (cleanBatch) {
+			const exactBatch = workspace.batches.find((b) => matchesBatchItem(b) && b.batchNo.trim().toLowerCase() === cleanBatch && Boolean(b.rackLocation?.trim()));
 			if (exactBatch?.rackLocation?.trim()) return exactBatch.rackLocation.trim();
 		}
-		const anyBatch = workspace.batches.find((b) => b.medicineId === medicineId && b.rackLocation?.trim());
+		const anyBatch = workspace.batches.find((b) => matchesBatchItem(b) && Boolean(b.rackLocation?.trim()));
 		if (anyBatch?.rackLocation?.trim()) return anyBatch.rackLocation.trim();
-		return workspace.medicines.find((m) => m.id === medicineId)?.rackLocation?.trim() || "";
+		const med = workspace.medicines.find((m) => Boolean(medicineId) && m.id === medicineId || Boolean(cleanName) && m.name.trim().toLowerCase() === cleanName);
+		if (med?.rackLocation?.trim()) return med.rackLocation.trim();
+		if (cleanName || medicineId) for (const pur of workspace.purchaseEntries) {
+			if (cleanBatch) {
+				const exactPurItem = pur.items.find((pi) => (Boolean(medicineId) && pi.medicineId === medicineId || Boolean(cleanName) && pi.medicineName.trim().toLowerCase() === cleanName) && (pi.batchNo || "").trim().toLowerCase() === cleanBatch && Boolean(pi.rackLocation?.trim()));
+				if (exactPurItem?.rackLocation?.trim()) return exactPurItem.rackLocation.trim();
+			}
+			const anyPurItem = pur.items.find((pi) => (Boolean(medicineId) && pi.medicineId === medicineId || Boolean(cleanName) && pi.medicineName.trim().toLowerCase() === cleanName) && Boolean(pi.rackLocation?.trim()));
+			if (anyPurItem?.rackLocation?.trim()) return anyPurItem.rackLocation.trim();
+		}
+		if (cleanName.length >= 3) {
+			const partialBatch = workspace.batches.find((b) => b.medicineName.trim().toLowerCase().includes(cleanName) && Boolean(b.rackLocation?.trim()));
+			if (partialBatch?.rackLocation?.trim()) return partialBatch.rackLocation.trim();
+			const partialMed = workspace.medicines.find((m) => m.name.trim().toLowerCase().includes(cleanName) && Boolean(m.rackLocation?.trim()));
+			if (partialMed?.rackLocation?.trim()) return partialMed.rackLocation.trim();
+		}
+		return "";
 	};
 	const openAddItemModal = (medId, manualName) => {
 		const med = medId ? workspace.medicines.find((m) => m.id === medId) : void 0;
@@ -32510,14 +32844,14 @@ var SalesInvoiceView = () => {
 				batchNo: isPharmacy ? fefoBatch?.batchNo || "" : "",
 				expiry: isPharmacy ? fefoBatch?.expiry || "" : "",
 				hsn: med.hsn,
-				oldMrp: med.oldMrp,
-				mrp: med.mrp,
-				qty: 1,
+				oldMrp: fefoBatch?.oldMrp ?? med.oldMrp,
+				mrp: fefoBatch?.mrp ?? med.mrp,
+				qty: 0,
 				freeQty: 0,
-				rate: med.saleRate,
+				rate: fefoBatch?.saleRate ?? med.saleRate,
 				genDiscPercent: 0,
 				splDiscPercent: 0,
-				gstPercent: med.gstPercent,
+				gstPercent: fefoBatch?.gstPercent ?? med.gstPercent,
 				schedule: isPharmacy ? med.schedule || "None" : "None"
 			};
 			setItemModalMode("add");
@@ -32530,15 +32864,15 @@ var SalesInvoiceView = () => {
 			id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
 			medicineId: `manual-${Date.now()}`,
 			medicineName: cleanName,
-			code: `ITM${items.length + 1}`,
+			code: "",
 			mfg: "",
-			pack: isPharmacy ? "1x10" : "1 Pc",
+			pack: "",
 			batchNo: "",
 			expiry: "",
-			hsn: isPharmacy ? "30049099" : "",
+			hsn: "",
 			oldMrp: 0,
 			mrp: 0,
-			qty: 1,
+			qty: 0,
 			freeQty: 0,
 			rate: 0,
 			genDiscPercent: 0,
@@ -32573,13 +32907,33 @@ var SalesInvoiceView = () => {
 				batchNo: isPharmacy ? fefoBatch?.batchNo || "" : "",
 				expiry: isPharmacy ? fefoBatch?.expiry || "" : "",
 				hsn: matched.hsn,
-				oldMrp: matched.oldMrp,
-				mrp: matched.mrp,
-				rate: matched.saleRate,
-				gstPercent: matched.gstPercent,
+				oldMrp: fefoBatch?.oldMrp ?? matched.oldMrp,
+				mrp: fefoBatch?.mrp ?? matched.mrp,
+				rate: fefoBatch?.saleRate ?? matched.saleRate,
+				gstPercent: fefoBatch?.gstPercent ?? matched.gstPercent,
 				schedule: isPharmacy ? matched.schedule || "None" : "None"
 			});
 		} else updateDraftItem({ medicineName: rawName });
+	};
+	const handleSelectBatchForDraft = (batch) => {
+		const matchedMed = workspace.medicines.find((m) => m.id === batch.medicineId || m.name.toLowerCase() === batch.medicineName.toLowerCase());
+		updateDraftItem({
+			medicineId: batch.medicineId || matchedMed?.id || itemModalDraft?.medicineId || "",
+			medicineName: batch.medicineName,
+			mfg: batch.manufacturer || matchedMed?.manufacturer || itemModalDraft?.mfg || "",
+			pack: batch.pack || matchedMed?.pack || itemModalDraft?.pack || "",
+			batchNo: batch.batchNo || "",
+			expiry: batch.expiry || "",
+			hsn: batch.hsn || matchedMed?.hsn || itemModalDraft?.hsn || "",
+			mrp: batch.mrp ?? matchedMed?.mrp ?? 0,
+			oldMrp: batch.oldMrp ?? matchedMed?.oldMrp ?? 0,
+			rate: batch.saleRate ?? matchedMed?.saleRate ?? batch.mrp ?? 0,
+			gstPercent: batch.gstPercent ?? matchedMed?.gstPercent ?? itemModalDraft?.gstPercent ?? (isPharmacy ? 5 : 18),
+			schedule: isPharmacy ? batch.schedule || matchedMed?.schedule || "None" : "None"
+		});
+		triggerHaptic("tap");
+		const batchRack = batch.rackLocation?.trim() || matchedMed?.rackLocation?.trim() || "";
+		showToast(`Auto-filled Batch ${batch.batchNo || "N/A"} (${batch.avail} avail${batchRack ? ` · Rack: ${batchRack}` : ""})`);
 	};
 	const handleInModalVoiceApply = (updates) => {
 		if (updates.length === 0) return;
@@ -32774,7 +33128,10 @@ var SalesInvoiceView = () => {
 		freightGstPercent: totals.freightCharges > 0 && freightGstEnabled ? totals.effectiveFreightGstPercent : void 0,
 		freightGstAmt: totals.freightGstAmt > 0 ? totals.freightGstAmt : void 0,
 		roundOff: totals.roundOff,
-		grandTotal: totals.grandTotal
+		grandTotal: totals.grandTotal,
+		showPaymentQr,
+		showDigitalInvoiceQr,
+		showTermsAndConditions
 	});
 	const handleVoiceBillingApply = (transcript) => {
 		const parsed = parseSalesVoiceCommand(transcript, workspace.customers, workspace.medicines, workspace.batches, isPharmacy, 0);
@@ -32968,13 +33325,13 @@ var SalesInvoiceView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: "Invoice No"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: invoiceNo,
 								onChange: (e) => setInvoiceNo(e.target.value),
-								className: `${INPUT_CLS$6} font-mono`
+								className: `${INPUT_CLS$7} font-mono`
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -32982,7 +33339,7 @@ var SalesInvoiceView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Invoice Date"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
@@ -32991,12 +33348,12 @@ var SalesInvoiceView = () => {
 										setInvoiceDate(e.target.value);
 										setInvoiceFy(getFinancialYearFromDate(e.target.value));
 									},
-									className: INPUT_CLS$6
+									className: INPUT_CLS$7
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Financial Year"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
 									value: invoiceFy,
@@ -33008,7 +33365,7 @@ var SalesInvoiceView = () => {
 										}
 										setInvoiceFy(e.target.value);
 									},
-									className: INPUT_CLS$6,
+									className: INPUT_CLS$7,
 									children: [availableFys.map((fy) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
 										value: fy,
 										children: fy
@@ -33024,12 +33381,12 @@ var SalesInvoiceView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "GST Supply Type"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
 									value: supplyType,
 									onChange: (e) => setSupplyType(e.target.value),
-									className: INPUT_CLS$6,
+									className: INPUT_CLS$7,
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
 										value: "intra",
 										children: "Intra-State (CGST+SGST)"
@@ -33041,7 +33398,7 @@ var SalesInvoiceView = () => {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Tax Mode"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "grid grid-cols-2 p-1 rounded-xl min-h-[50px] bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant",
@@ -33085,29 +33442,28 @@ var SalesInvoiceView = () => {
 							className: "flex items-center justify-between gap-2 p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-left hover:border-light-primary transition-colors min-h-[64px]",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "min-w-0",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate",
-										children: selectedCustomer?.name || "Select Customer"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-										className: "font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
-										children: [
-											"GSTIN: ",
-											selectedCustomer?.gstin || "URP",
-											isPharmacy && selectedCustomer?.drugLicence ? ` · DL: ${selectedCustomer.drugLicence}` : ""
-										]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-										className: "font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums",
-										children: [
-											selectedCustomer?.area,
-											" · Bal: ",
-											formatINR(selectedCustomer?.currentBalance ?? 0, false),
-											" Dr"
-										]
-									})
-								]
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate",
+									children: selectedCustomer?.name || (isPharmacy ? "Select Buyer / Pharmacy..." : "Select Customer / Party...")
+								}), selectedCustomer ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+									className: "font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
+									children: [
+										"GSTIN: ",
+										selectedCustomer.gstin || "URP",
+										isPharmacy && selectedCustomer.drugLicence ? ` · DL: ${selectedCustomer.drugLicence}` : ""
+									]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+									className: "font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums",
+									children: [
+										selectedCustomer.area,
+										" · Bal: ",
+										formatINR(selectedCustomer.currentBalance ?? 0, false),
+										" Dr"
+									]
+								})] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+									children: "Tap to choose a saved party or add a new one"
+								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 								className: "material-symbols-outlined text-light-on-surface-variant shrink-0",
 								"aria-hidden": "true",
@@ -33119,7 +33475,7 @@ var SalesInvoiceView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: ["Phone Number ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "opacity-70 font-normal",
 										children: "(Optional)"
@@ -33129,12 +33485,12 @@ var SalesInvoiceView = () => {
 									value: customerPhone,
 									onChange: (e) => setCustomerPhone(e.target.value),
 									placeholder: "+91 98XXXXXXXX",
-									className: INPUT_CLS$6
+									className: INPUT_CLS$7
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: ["Email ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "opacity-70 font-normal",
 										children: "(Optional)"
@@ -33144,14 +33500,14 @@ var SalesInvoiceView = () => {
 									value: customerEmail,
 									onChange: (e) => setCustomerEmail(e.target.value),
 									placeholder: "party@example.com",
-									className: INPUT_CLS$6
+									className: INPUT_CLS$7
 								})]
 							})]
 						}),
 						isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: ["Prescribed By / Doctor Name ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "opacity-70 font-normal",
 									children: "(Optional · Printed only if filled)"
@@ -33161,7 +33517,7 @@ var SalesInvoiceView = () => {
 								value: prescriber,
 								onChange: (e) => setPrescriber(e.target.value),
 								placeholder: "Optional — leave blank to omit from Print & PDF",
-								className: INPUT_CLS$6
+								className: INPUT_CLS$7
 							})]
 						})
 					]
@@ -33189,7 +33545,7 @@ var SalesInvoiceView = () => {
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 						htmlFor: "item-search-input",
-						className: LABEL_CLS$6,
+						className: LABEL_CLS$7,
 						children: [itemNameLabel, " (Search or Tap + Add Item)"]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -33376,7 +33732,7 @@ var SalesInvoiceView = () => {
 						className: "flex flex-col gap-3",
 						children: [items.map((item, idx) => {
 							const avail = getAvailForBatch(item.medicineId, item.batchNo);
-							const rack = getRackForMedicine(item.medicineId, item.batchNo);
+							const rack = getRackForMedicine(item.medicineId, item.batchNo, item.medicineName);
 							const { gstAmt, grossAmt } = computeSalesLineTotals(item, taxMode);
 							const metaTags = [];
 							if (isColVisible("batchExpiry") && item.batchNo) metaTags.push(`Batch: ${item.batchNo}`);
@@ -33575,43 +33931,114 @@ var SalesInvoiceView = () => {
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: "Order No."
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: orderNo,
 								onChange: (e) => setOrderNo(e.target.value),
 								placeholder: "e.g. PO-2026-104",
-								className: `${INPUT_CLS$6} font-mono`
+								className: `${INPUT_CLS$7} font-mono`
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: "Order Date"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: orderDate,
 								onChange: (e) => setOrderDate(e.target.value),
 								placeholder: "DD/MM/YYYY",
-								className: INPUT_CLS$6
+								className: INPUT_CLS$7
 							})]
 						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$6,
+							className: LABEL_CLS$7,
 							children: "Remarks / Specific Note"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 							type: "text",
 							value: remarks,
 							onChange: (e) => setRemarks(e.target.value),
 							placeholder: "e.g. Urgent dispatch / Cold chain",
-							className: INPUT_CLS$6
+							className: INPUT_CLS$7
 						})]
 					})
 				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "font-body text-label-md font-semibold text-light-primary dark:text-dark-primary",
+						children: "Optional QR Codes & Terms on Print / PDF"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-[11.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+						children: "All options below are optional"
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "grid grid-cols-1 sm:grid-cols-3 gap-2.5",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex items-start gap-2.5 p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 cursor-pointer",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "checkbox",
+								checked: showPaymentQr,
+								onChange: (e) => setShowPaymentQr(e.target.checked),
+								className: "w-5 h-5 mt-0.5 rounded accent-light-primary shrink-0"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[12.5px] leading-snug",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+									className: "block text-light-on-surface dark:text-dark-on-surface",
+									children: "Show Payment QR Code on Invoice"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[11px] text-light-on-surface-variant",
+									children: activeFirm.paymentQrDataUrl ? "Footer QR · Independent of Bank Details" : "Upload QR in Edit Business Profile"
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex items-start gap-2.5 p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 cursor-pointer",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "checkbox",
+								checked: showDigitalInvoiceQr,
+								onChange: (e) => setShowDigitalInvoiceQr(e.target.checked),
+								className: "w-5 h-5 mt-0.5 rounded accent-light-primary shrink-0"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[12.5px] leading-snug",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+									className: "block text-light-on-surface dark:text-dark-on-surface",
+									children: "Show Digital Invoice QR Code"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[11px] text-light-on-surface-variant",
+									children: "Top-Right Header · Scannable receipt link"
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "flex items-start gap-2.5 p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 cursor-pointer",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "checkbox",
+								checked: showTermsAndConditions,
+								onChange: (e) => setShowTermsAndConditions(e.target.checked),
+								className: "w-5 h-5 mt-0.5 rounded accent-light-primary shrink-0"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[12.5px] leading-snug",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+									className: "block text-light-on-surface dark:text-dark-on-surface",
+									children: "Show Terms & Conditions"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[11px] text-light-on-surface-variant",
+									children: activeFirm.termsAndConditions?.trim() ? "Prints firm terms in invoice footer" : "Add terms in Edit Business Profile"
+								})]
+							})]
+						})
+					]
+				})]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 				className: "p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5",
@@ -33802,7 +34229,7 @@ var SalesInvoiceView = () => {
 				const draftCalc = draft ? computeSalesLineTotals(draft, taxMode) : null;
 				const draftHasCustomGst = draft ? !GST_RATE_OPTIONS$1.includes(draft.gstPercent) : false;
 				const draftAvail = draft ? getAvailForBatch(draft.medicineId, draft.batchNo) : 0;
-				const draftRack = draft ? getRackForMedicine(draft.medicineId, draft.batchNo) : "";
+				const draftRack = draft ? getRackForMedicine(draft.medicineId, draft.batchNo, draft.medicineName) : "";
 				return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
 					open: Boolean(draft),
 					title: itemModalMode === "add" ? `Add ${itemLabel}` : `Edit ${itemLabel}`,
@@ -33850,7 +34277,7 @@ var SalesInvoiceView = () => {
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: [itemNameLabel, " *"]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
@@ -33861,33 +34288,21 @@ var SalesInvoiceView = () => {
 									className: fieldCls("name", "font-medium")
 								})]
 							}),
-							draftRack && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "px-3.5 py-2.5 rounded-xl bg-light-secondary-container/50 dark:bg-dark-secondary-container/40 border border-light-secondary/30 flex items-center justify-between gap-2",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "inline-flex items-center gap-1.5 text-[13px] font-semibold text-light-on-secondary-container dark:text-dark-on-secondary-container",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-title-md",
-										"aria-hidden": "true",
-										children: "shelves"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-										"Shelf / Rack Location:",
-										" ",
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
-											className: "font-mono",
-											children: draftRack
-										})
-									] })]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-									children: "Screen only · Not printed"
-								})]
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ItemStockLiveStrip, {
+								itemName: draft.medicineName,
+								medicineId: draft.medicineId,
+								selectedBatchNo: draft.batchNo,
+								rackNumber: draftRack,
+								batches: workspace.batches,
+								isPharmacy,
+								onSelectBatch: handleSelectBatchForDraft
 							}),
 							isColVisible("batchExpiry") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "grid grid-cols-2 gap-3.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Batch No"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
@@ -33899,7 +34314,7 @@ var SalesInvoiceView = () => {
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Expiry Date"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
@@ -33915,7 +34330,7 @@ var SalesInvoiceView = () => {
 								children: [isColVisible("pack") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Pack / Unit"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
@@ -33927,7 +34342,7 @@ var SalesInvoiceView = () => {
 								}), isColVisible("hsn") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "HSN / SAC Code"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
@@ -33943,18 +34358,18 @@ var SalesInvoiceView = () => {
 								children: [isColVisible("code") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Item Code"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
 										value: draft.code,
 										onChange: (e) => updateDraftItem({ code: e.target.value }),
-										className: `${INPUT_CLS$6} font-mono`
+										className: `${INPUT_CLS$7} font-mono`
 									})]
 								}), isColVisible("mfg") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Mfg / Brand"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
@@ -33968,7 +34383,7 @@ var SalesInvoiceView = () => {
 							isColVisible("mrp") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "MRP (₹)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
@@ -33983,7 +34398,7 @@ var SalesInvoiceView = () => {
 							isColVisible("oldMrp") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Old MRP (₹)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
@@ -33992,13 +34407,13 @@ var SalesInvoiceView = () => {
 									value: draft.oldMrp || "",
 									onChange: (e) => updateDraftItem({ oldMrp: Math.max(0, Number(e.target.value) || 0) }),
 									placeholder: "0.00",
-									className: `${INPUT_CLS$6} tabular-nums`
+									className: `${INPUT_CLS$7} tabular-nums`
 								})]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: taxMode === "incl" ? "Selling Rate — Incl. GST (₹) *" : "Selling Rate (₹) *"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
@@ -34015,20 +34430,20 @@ var SalesInvoiceView = () => {
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Quantity *"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "number",
 										min: 0,
 										value: draft.qty || "",
 										onChange: (e) => updateDraftItem({ qty: Math.max(0, Number(e.target.value) || 0) }),
-										placeholder: "1",
+										placeholder: "0",
 										className: fieldCls("qty", "font-semibold tabular-nums")
 									})]
 								}), isColVisible("freeQty") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Free Qty"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "number",
@@ -34045,7 +34460,7 @@ var SalesInvoiceView = () => {
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Gen Disc %"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "number",
@@ -34060,7 +34475,7 @@ var SalesInvoiceView = () => {
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Special Disc % (Opt)"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "number",
@@ -34079,7 +34494,7 @@ var SalesInvoiceView = () => {
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "GST %"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
 										"aria-label": "GST Rate",
@@ -34097,7 +34512,7 @@ var SalesInvoiceView = () => {
 								}), isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$6,
+										className: LABEL_CLS$7,
 										children: "Drug Schedule"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
 										value: draft.schedule || "None",
@@ -34143,7 +34558,7 @@ var SalesInvoiceView = () => {
 											[cc.id]: e.target.value
 										} }),
 										placeholder: cc.label,
-										className: INPUT_CLS$6
+										className: INPUT_CLS$7
 									})]
 								}, cc.id))
 							})
@@ -34237,26 +34652,26 @@ var SalesInvoiceView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: isPharmacy ? "Pharmacy / Party Name *" : "Customer / Party Name *"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								type: "text",
 								value: newCustName,
 								onChange: (e) => setNewCustName(e.target.value),
-								className: INPUT_CLS$6
+								className: INPUT_CLS$7
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: "Area / City"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: newCustArea,
 								onChange: (e) => setNewCustArea(e.target.value),
-								className: INPUT_CLS$6
+								className: INPUT_CLS$7
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -34264,26 +34679,26 @@ var SalesInvoiceView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Phone (Optional)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "tel",
 									value: newCustPhone,
 									onChange: (e) => setNewCustPhone(e.target.value),
 									placeholder: "+91 98XXXXXXXX",
-									className: INPUT_CLS$6
+									className: INPUT_CLS$7
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Email (Optional)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "email",
 									value: newCustEmail,
 									onChange: (e) => setNewCustEmail(e.target.value),
 									placeholder: "party@example.com",
-									className: INPUT_CLS$6
+									className: INPUT_CLS$7
 								})]
 							})]
 						}),
@@ -34292,18 +34707,18 @@ var SalesInvoiceView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "GSTIN"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
 									value: newCustGstin,
 									onChange: (e) => setNewCustGstin(e.target.value),
-									className: `${INPUT_CLS$6} font-mono uppercase`
+									className: `${INPUT_CLS$7} font-mono uppercase`
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Special Disc %"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
@@ -34311,20 +34726,20 @@ var SalesInvoiceView = () => {
 									value: newCustDisc || "",
 									onChange: (e) => setNewCustDisc(Number(e.target.value) || 0),
 									placeholder: "0",
-									className: `${INPUT_CLS$6} tabular-nums`
+									className: `${INPUT_CLS$7} tabular-nums`
 								})]
 							})]
 						}),
 						isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: "Drug Licence"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: newCustDl,
 								onChange: (e) => setNewCustDl(e.target.value),
-								className: `${INPUT_CLS$6} font-mono uppercase`
+								className: `${INPUT_CLS$7} font-mono uppercase`
 							})]
 						})
 					]
@@ -34382,33 +34797,33 @@ var SalesInvoiceView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Challan No"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									required: true,
 									type: "text",
 									value: challanNoInput,
 									onChange: (e) => setChallanNoInput(e.target.value),
-									className: `${INPUT_CLS$6} font-mono`
+									className: `${INPUT_CLS$7} font-mono`
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$6,
+									className: LABEL_CLS$7,
 									children: "Dispatch Date"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									required: true,
 									type: "text",
 									value: challanDate,
 									onChange: (e) => setChallanDate(e.target.value),
-									className: INPUT_CLS$6
+									className: INPUT_CLS$7
 								})]
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: "Vehicle / Transport Number *"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
@@ -34416,20 +34831,20 @@ var SalesInvoiceView = () => {
 								value: challanVehicle,
 								onChange: (e) => setChallanVehicle(e.target.value),
 								placeholder: "e.g. MH-04-DK-4412",
-								className: `${INPUT_CLS$6} font-mono`
+								className: `${INPUT_CLS$7} font-mono`
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$6,
+								className: LABEL_CLS$7,
 								children: "Receiver / Consignee Name *"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
 								type: "text",
 								value: challanReceiver,
 								onChange: (e) => setChallanReceiver(e.target.value),
-								className: INPUT_CLS$6
+								className: INPUT_CLS$7
 							})]
 						})
 					]
@@ -34461,7 +34876,7 @@ var SalesInvoiceView = () => {
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$6,
+							className: LABEL_CLS$7,
 							children: "Financial Year *"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 							required: true,
@@ -34469,7 +34884,7 @@ var SalesInvoiceView = () => {
 							value: customFyInput,
 							onChange: (e) => setCustomFyInput(e.target.value),
 							placeholder: "e.g. 2028-29",
-							className: INPUT_CLS$6,
+							className: INPUT_CLS$7,
 							autoFocus: true
 						})]
 					})
@@ -34811,11 +35226,11 @@ var init_preload_helper = __esmMin((() => {
 }));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
 init_preload_helper();
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-DOOsMcjN.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-Dd4HOWdc.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/share/dist/esm/index.js
 init_preload_helper();
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-CdhYIme2.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-Dim_rXim.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@babel/runtime/helpers/esm/typeof.js
 function _typeof(o) {
 	"@babel/helpers - typeof";
@@ -49071,14 +49486,14 @@ var init_jspdf_es_min = __esmMin((() => {
 		}, t.loadImageFile = t.loadFile;
 	}(E.API), function(e) {
 		function r() {
-			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-l3V1qVGb.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-Dlbv-xW1.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
 			}));
 		}
 		function i() {
-			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-Cb7s0Hpb.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-CMq_rrj1.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load dompurify: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -50436,7 +50851,7 @@ var init_jspdf_es_min = __esmMin((() => {
 		* ====================================================================
 		*/
 		function e() {
-			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-DCKqaahP.js"), [])).catch((function(t) {
+			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-DsNR-Mts.js"), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -72926,7 +73341,7 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 	0,
 	21,
 	57
-], headerLayout) {
+], headerLayout, digitalInvoiceQrDataUrl) {
 	const pageWidth = doc.internal.pageSize.getWidth();
 	const pharmacy = isPharmacyFirm(firm);
 	const contactLine = [firm.phone, firm.email].filter(Boolean).join("  |  ");
@@ -72937,7 +73352,57 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 	const logoUrl = showLogo ? firm.logoDataUrl?.trim() || "" : "";
 	const hasValidLogo = Boolean(logoUrl && logoUrl.startsWith("data:image/"));
 	const logoFmt = logoUrl.startsWith("data:image/jpeg") || logoUrl.startsWith("data:image/jpg") ? "JPEG" : "PNG";
+	const hasDigitalQr = Boolean(digitalInvoiceQrDataUrl && digitalInvoiceQrDataUrl.startsWith("data:image/"));
+	const drawHeaderDigitalQr = (x, yPos, size, darkBorder = true) => {
+		if (!hasDigitalQr || !digitalInvoiceQrDataUrl) return;
+		try {
+			doc.setFillColor(255, 255, 255);
+			if (darkBorder) {
+				doc.setDrawColor(195, 203, 216);
+				doc.setLineWidth(.25);
+				doc.roundedRect(x - 1, yPos - 1, size + 2, size + 5.2, 1.2, 1.2, "FD");
+			} else doc.roundedRect(x - 1, yPos - 1, size + 2, size + 5.2, 1.2, 1.2, "F");
+			doc.addImage(digitalInvoiceQrDataUrl, "PNG", x, yPos, size, size);
+			doc.setTextColor(27, 27, 31);
+			doc.setFont("helvetica", "bold");
+			doc.setFontSize(5.2);
+			doc.text("Digital Invoice QR", x + size / 2, yPos + size + 3, { align: "center" });
+		} catch {}
+	};
+	const drawFirmLogo = (boxX, boxY, boxSize, withWhiteTile = false) => {
+		if (!hasValidLogo) return false;
+		try {
+			if (withWhiteTile) {
+				doc.setFillColor(255, 255, 255);
+				doc.roundedRect(boxX, boxY, boxSize, boxSize, 1.5, 1.5, "F");
+			}
+			const inner = Math.max(4, boxSize - (withWhiteTile ? .9 : .3) * 2);
+			let drawW = inner;
+			let drawH = inner;
+			try {
+				const props = doc.getImageProperties(logoUrl);
+				if (props?.width > 0 && props?.height > 0) {
+					const ratio = props.width / props.height;
+					if (ratio >= 1) {
+						drawW = inner;
+						drawH = inner / ratio;
+					} else {
+						drawH = inner;
+						drawW = inner * ratio;
+					}
+				}
+			} catch {}
+			const dx = boxX + (boxSize - drawW) / 2;
+			const dy = boxY + (boxSize - drawH) / 2;
+			doc.addImage(logoUrl, logoFmt, dx, dy, drawW, drawH);
+			return true;
+		} catch {
+			return false;
+		}
+	};
 	if (headerLayout === "centered-crest") {
+		if (hasValidLogo) drawFirmLogo(12, 7.5, 16, false);
+		if (hasDigitalQr) drawHeaderDigitalQr(pageWidth - 29, 7, 16, true);
 		doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 		doc.setFont("helvetica", "bold");
 		doc.setFontSize(9);
@@ -72954,6 +73419,7 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 			curY += 4.3;
 			doc.text(customFieldLine, pageWidth / 2, curY, { align: "center" });
 		}
+		if ((hasDigitalQr || hasValidLogo) && curY < 28) curY = 28;
 		curY += 3.5;
 		doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 		doc.setLineWidth(.7);
@@ -72966,8 +73432,8 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 		return curY + 8.5;
 	}
 	if (headerLayout === "boxed-grid") {
-		const boxH = customFieldLine ? 28 : 24;
-		const splitX = pageWidth - 72;
+		const boxH = Math.max(customFieldLine ? 28 : 24, hasDigitalQr ? 31 : 24);
+		const splitX = hasDigitalQr ? pageWidth - 90 : pageWidth - 72;
 		doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 		doc.setLineWidth(.4);
 		doc.rect(12, 8, pageWidth - 24, boxH);
@@ -72984,13 +73450,9 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 		rightLines.forEach((line, idx) => {
 			doc.text(line, splitX + 3, 19.5 + idx * 4.5);
 		});
+		if (hasDigitalQr) drawHeaderDigitalQr(pageWidth - 30, 17, 15.5, true);
 		let tx = 15;
-		if (hasValidLogo) try {
-			doc.addImage(logoUrl, logoFmt, 14.5, 10.5, 15, 15);
-			tx = 32;
-		} catch {
-			tx = 15;
-		}
+		if (drawFirmLogo(14.5, 10.5, 15, false)) tx = 32;
 		doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 		doc.setFont("helvetica", "bold");
 		doc.setFontSize(12);
@@ -73006,7 +73468,7 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 		return 8 + boxH + 4;
 	}
 	if (headerLayout === "left-stripe" || headerLayout === "split-minimal" || headerLayout === "double-border" || headerLayout === "thermal-compact") {
-		const headerH = customFieldLine ? 25 : 21;
+		const headerH = Math.max(customFieldLine ? 25 : 21, hasDigitalQr ? 25 : 21);
 		if (headerLayout === "left-stripe") {
 			doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 			doc.rect(12, 8, 2.2, headerH, "F");
@@ -73017,10 +73479,7 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 			doc.line(12, 9, pageWidth - 12, 9);
 		}
 		let tx = headerLayout === "left-stripe" ? 17 : 12;
-		if (hasValidLogo && headerLayout !== "thermal-compact") try {
-			doc.addImage(logoUrl, logoFmt, tx, 10, 15, 15);
-			tx += 18;
-		} catch {}
+		if (headerLayout !== "thermal-compact" && drawFirmLogo(tx, 10, 15, false)) tx += 18;
 		doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 		doc.setFont("helvetica", "bold");
 		doc.setFontSize(13);
@@ -73031,16 +73490,18 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 		doc.text(firm.address || "", tx, 19.5);
 		doc.text(regParts.join("  |  "), tx, 24);
 		if (customFieldLine) doc.text(customFieldLine, tx, 28.5);
+		const rightTextX = hasDigitalQr ? pageWidth - 34 : pageWidth - 12;
 		doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 		doc.setFont("helvetica", "bold");
 		doc.setFontSize(10);
-		doc.text(docTitle, pageWidth - 12, 14.5, { align: "right" });
+		doc.text(docTitle, rightTextX, 14.5, { align: "right" });
 		doc.setTextColor(55, 62, 74);
 		doc.setFont("helvetica", "normal");
 		doc.setFontSize(8);
 		rightLines.forEach((line, idx) => {
-			doc.text(line, pageWidth - 12, 19.5 + idx * 4.3, { align: "right" });
+			doc.text(line, rightTextX, 19.5 + idx * 4.3, { align: "right" });
 		});
+		if (hasDigitalQr) drawHeaderDigitalQr(pageWidth - 29, 11, 16, true);
 		const bottomLineY = 10 + headerH;
 		doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 		doc.setLineWidth(headerLayout === "double-border" ? .5 : .3);
@@ -73050,18 +73511,11 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 		doc.setTextColor(27, 27, 31);
 		return bottomLineY + 5;
 	}
-	const bannerHeight = customFieldLine ? 31 : 27;
+	const bannerHeight = Math.max(customFieldLine ? 31 : 27, hasDigitalQr ? 30 : 27);
 	doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 	doc.rect(0, 0, pageWidth, bannerHeight, "F");
 	let textX = 12;
-	if (hasValidLogo) try {
-		doc.setFillColor(255, 255, 255);
-		doc.roundedRect(12, 4.5, 18, 18, 1.5, 1.5, "F");
-		doc.addImage(logoUrl, logoFmt, 12.8, 5.3, 16.4, 16.4);
-		textX = 33.5;
-	} catch {
-		textX = 12;
-	}
+	if (drawFirmLogo(12, 4.5, 18, true)) textX = 33.5;
 	doc.setTextColor(255, 255, 255);
 	doc.setFont("helvetica", "bold");
 	doc.setFontSize(13.5);
@@ -73074,14 +73528,16 @@ function addFirmHeader(doc, firm, docTitle, rightLines, showDrugLicence = true, 
 		doc.setFontSize(7.8);
 		doc.text(customFieldLine, textX, 25.5);
 	}
+	const bannerRightX = hasDigitalQr ? pageWidth - 34 : pageWidth - 12;
 	doc.setFont("helvetica", "bold");
 	doc.setFontSize(10.5);
-	doc.text(docTitle, pageWidth - 12, 9.5, { align: "right" });
+	doc.text(docTitle, bannerRightX, 9.5, { align: "right" });
 	doc.setFont("helvetica", "normal");
 	doc.setFontSize(8.2);
 	rightLines.forEach((line, idx) => {
-		doc.text(line, pageWidth - 12, 15 + idx * 4.4, { align: "right" });
+		doc.text(line, bannerRightX, 15 + idx * 4.4, { align: "right" });
 	});
+	if (hasDigitalQr) drawHeaderDigitalQr(pageWidth - 29, 4.5, 16.5, false);
 	doc.setTextColor(27, 27, 31);
 	return bannerHeight + 6;
 }
@@ -73094,6 +73550,9 @@ function generateInvoicePDFBlob(firm, inv, customColumns, options) {
 		21,
 		57
 	];
+	const effectiveDigitalQrUrl = (options?.showDigitalInvoiceQr ?? inv.showDigitalInvoiceQr ?? Boolean(firm.defaultShowDigitalInvoiceQr)) && options?.digitalInvoiceQrDataUrl?.startsWith("data:image/") ? options.digitalInvoiceQrDataUrl : void 0;
+	const effectiveShowPaymentQr = options?.showPaymentQr ?? inv.showPaymentQr ?? Boolean(firm.defaultShowPaymentQr);
+	const effectiveShowTerms = options?.showTermsAndConditions ?? inv.showTermsAndConditions ?? Boolean(firm.defaultShowTermsOnInvoice);
 	const visibleCustomCols = (customColumns || []).filter((c) => c.visible && c.isCustom);
 	const showBatchExp = pharmacy || inv.items.some((item) => Boolean(item.batchNo?.trim() || item.expiry?.trim()));
 	const hasSplDisc = inv.items.some((item) => (item.splDiscPercent || 0) > 0) || (inv.splDiscountAmt || 0) > 0;
@@ -73129,7 +73588,7 @@ function generateInvoicePDFBlob(firm, inv, customColumns, options) {
 		doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
 		doc.rect(0, 0, 3.5, pageHeight, "F");
 	}
-	let y = addFirmHeader(doc, firm, "TAX INVOICE", [`Invoice No: ${inv.invoiceNo}`, `Date: ${inv.date}  |  ${inv.fy || firm.fy}`], showDl, showLogo, accentRgb, options?.headerLayout);
+	let y = addFirmHeader(doc, firm, "TAX INVOICE", [`Invoice No: ${inv.invoiceNo}`, `Date: ${inv.date}  |  ${inv.fy || firm.fy}`], showDl, showLogo, accentRgb, options?.headerLayout, effectiveDigitalQrUrl);
 	const buyerContacts = [inv.customerPhone, inv.customerEmail].filter(Boolean).join("  |  ");
 	const prescriberText = inv.prescriber?.trim() || "";
 	const showPrescriber = Boolean(prescriberText);
@@ -73268,8 +73727,26 @@ function generateInvoicePDFBlob(firm, inv, customColumns, options) {
 		doc.setFontSize(8);
 		doc.setTextColor(90, 95, 110);
 		doc.text(firm.jurisdiction.trim(), 12, leftFooterY);
+		leftFooterY += 5;
 		doc.setTextColor(27, 27, 31);
 	}
+	const paymentQrUrl = firm.paymentQrDataUrl?.trim() || "";
+	if (effectiveShowPaymentQr && paymentQrUrl.startsWith("data:image/")) try {
+		if (leftFooterY + 34 > pageHeight - 10) {
+			doc.addPage();
+			leftFooterY = 16;
+		}
+		const qrFmt = paymentQrUrl.startsWith("data:image/jpeg") || paymentQrUrl.startsWith("data:image/jpg") ? "JPEG" : "PNG";
+		doc.setFont("helvetica", "bold");
+		doc.setFontSize(7.8);
+		doc.setTextColor(27, 27, 31);
+		doc.text("Scan & Pay using this QR Code here", 12, leftFooterY + 2);
+		doc.setDrawColor(195, 203, 216);
+		doc.setFillColor(255, 255, 255);
+		doc.roundedRect(12, leftFooterY + 4, 26, 26, 1.5, 1.5, "FD");
+		doc.addImage(paymentQrUrl, qrFmt, 13, leftFooterY + 5, 24, 24);
+		leftFooterY += 33;
+	} catch {}
 	const summaryX = pageWidth - 78;
 	const rows = [];
 	if ((inv.genDiscountAmt || 0) > 0) rows.push(["General Disc", `-${fmtRs(inv.genDiscountAmt)}`]);
@@ -73295,6 +73772,7 @@ function generateInvoicePDFBlob(firm, inv, customColumns, options) {
 	doc.setFontSize(10);
 	doc.text("GRAND TOTAL", summaryX, sy + 4.5);
 	doc.text(fmtRs(inv.grandTotal), pageWidth - 14, sy + 4.5, { align: "right" });
+	let rightEndY = sy + 10;
 	if (options?.showSignatory !== false) {
 		doc.setTextColor(27, 27, 31);
 		doc.setFont("helvetica", "bold");
@@ -73303,6 +73781,37 @@ function generateInvoicePDFBlob(firm, inv, customColumns, options) {
 		doc.setFont("helvetica", "normal");
 		doc.setFontSize(8);
 		doc.text("Authorized Signatory", pageWidth - 12, sy + 23, { align: "right" });
+		rightEndY = sy + 27;
+	}
+	const termsText = effectiveShowTerms ? firm.termsAndConditions?.trim() || "" : "";
+	if (termsText) {
+		let termsY = Math.max(leftFooterY, rightEndY) + 2;
+		const rawLines = termsText.split(/\r?\n/);
+		const wrappedTerms = [];
+		doc.setFont("helvetica", "normal");
+		doc.setFontSize(7.5);
+		rawLines.forEach((line) => {
+			const chunks = doc.splitTextToSize(line.trim() || " ", pageWidth - 26);
+			wrappedTerms.push(...chunks);
+		});
+		const neededH = 8 + wrappedTerms.length * 3.8;
+		if (termsY + neededH > pageHeight - 10) {
+			doc.addPage();
+			termsY = 16;
+		}
+		doc.setDrawColor(215, 222, 234);
+		doc.line(12, termsY, pageWidth - 12, termsY);
+		doc.setTextColor(27, 27, 31);
+		doc.setFont("helvetica", "bold");
+		doc.setFontSize(8);
+		doc.text("Terms & Conditions:", 12, termsY + 4.5);
+		doc.setFont("helvetica", "normal");
+		doc.setFontSize(7.5);
+		doc.setTextColor(60, 66, 78);
+		wrappedTerms.forEach((tLine, idx) => {
+			doc.text(tLine, 12, termsY + 9 + idx * 3.8);
+		});
+		doc.setTextColor(27, 27, 31);
 	}
 	return doc.output("blob");
 }
@@ -73596,6 +74105,7 @@ function generateQuotationPDFBlob(firm, quote, options) {
 		format: "a4"
 	});
 	const pageWidth = doc.internal.pageSize.getWidth();
+	const pageHeight = doc.internal.pageSize.getHeight();
 	let y = addFirmHeader(doc, firm, "QUOTATION / ESTIMATE", [`Quote No: ${quote.quoteNo}`, `Valid Till: ${quote.validTill}`], options?.showDrugLicence !== false, options?.showLogo !== false, accentRgb);
 	doc.setFont("helvetica", "bold");
 	doc.setFontSize(10);
@@ -73653,6 +74163,36 @@ function generateQuotationPDFBlob(firm, quote, options) {
 	doc.setFont("helvetica", "normal");
 	doc.setFontSize(8.5);
 	doc.text("Note: Proforma quotation only (does not deduct inventory until converted to Tax Invoice).", 12, finalY + 8);
+	const termsText = options?.showTermsAndConditions ?? quote.showTermsAndConditions ?? Boolean(firm.defaultShowTermsOnQuotation) ? firm.termsAndConditions?.trim() || "" : "";
+	if (termsText) {
+		let termsY = finalY + 14;
+		const rawLines = termsText.split(/\r?\n/);
+		const wrappedTerms = [];
+		doc.setFont("helvetica", "normal");
+		doc.setFontSize(7.8);
+		rawLines.forEach((line) => {
+			const chunks = doc.splitTextToSize(line.trim() || " ", pageWidth - 26);
+			wrappedTerms.push(...chunks);
+		});
+		const neededH = 9 + wrappedTerms.length * 4;
+		if (termsY + neededH > pageHeight - 10) {
+			doc.addPage();
+			termsY = 16;
+		}
+		doc.setDrawColor(215, 222, 234);
+		doc.line(12, termsY, pageWidth - 12, termsY);
+		doc.setTextColor(27, 27, 31);
+		doc.setFont("helvetica", "bold");
+		doc.setFontSize(8.5);
+		doc.text("Terms & Conditions:", 12, termsY + 5);
+		doc.setFont("helvetica", "normal");
+		doc.setFontSize(7.8);
+		doc.setTextColor(60, 66, 78);
+		wrappedTerms.forEach((tLine, idx) => {
+			doc.text(tLine, 12, termsY + 9.5 + idx * 4);
+		});
+		doc.setTextColor(27, 27, 31);
+	}
 	return doc.output("blob");
 }
 function generateChallanPDFBlob(firm, challan, options) {
@@ -73921,8 +74461,8 @@ var DRUG_SCHEDULE_OPTIONS = [
 		label: "Schedule X"
 	}
 ];
-var INPUT_CLS$5 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
-var LABEL_CLS$5 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+var INPUT_CLS$6 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
+var LABEL_CLS$6 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 function computePurchaseLineTotals(item, taxMode) {
 	const gross = Math.max(0, item.qty) * Math.max(0, item.purRate);
 	const gDisc = gross * (Math.min(100, Math.max(0, item.discountPercent || 0)) / 100);
@@ -73968,7 +74508,7 @@ var PurchaseEntryView = () => {
 	};
 	const formMode = isPharmacy ? "pharma" : "general";
 	const [taxMode, setTaxMode] = (0, import_react.useState)("excl");
-	const [supplierId, setSupplierId] = (0, import_react.useState)(selectedSupplierId || workspace.suppliers[0]?.id || "");
+	const [supplierId, setSupplierId] = (0, import_react.useState)("");
 	const [purchaseNo, setPurchaseNo] = (0, import_react.useState)(`PUR-${2092 + workspace.purchaseEntries.length}`);
 	const [supplierInvNo, setSupplierInvNo] = (0, import_react.useState)(() => getNextUniqueSupplierInvNo(activeFirm.initials, workspace.purchaseEntries));
 	const [purchaseDate, setPurchaseDate] = (0, import_react.useState)("05/12/2026");
@@ -73984,20 +74524,14 @@ var PurchaseEntryView = () => {
 	const [orderNo, setOrderNo] = (0, import_react.useState)("");
 	const [orderDate, setOrderDate] = (0, import_react.useState)("");
 	const [remarks, setRemarks] = (0, import_react.useState)("");
-	const [items, setItems] = (0, import_react.useState)(() => {
-		const seed = workspace.purchaseEntries[0];
-		return seed ? structuredClone(seed.items).map((x) => ({
-			...x,
-			specialDiscPercent: 0
-		})) : [];
-	});
+	const [items, setItems] = (0, import_react.useState)([]);
 	const [itemModalOpen, setItemModalOpen] = (0, import_react.useState)(false);
 	const [editingItemId, setEditingItemId] = (0, import_react.useState)(null);
 	const [draftItem, setDraftItem] = (0, import_react.useState)(null);
 	const [voiceHighlightFields, setVoiceHighlightFields] = (0, import_react.useState)([]);
 	const [customColModalOpen, setCustomColModalOpen] = (0, import_react.useState)(false);
 	const [newCustomColLabel, setNewCustomColLabel] = (0, import_react.useState)("");
-	const fieldCls = (key, extra = "") => `${INPUT_CLS$5} ${extra} ${voiceHighlightFields.includes(key) ? "!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all" : ""}`;
+	const fieldCls = (key, extra = "") => `${INPUT_CLS$6} ${extra} ${voiceHighlightFields.includes(key) ? "!border-emerald-500 !ring-2 !ring-emerald-400/70 !bg-emerald-50/70 dark:!bg-emerald-950/35 transition-all" : ""}`;
 	const existingRackSuggestions = (0, import_react.useMemo)(() => {
 		const set = /* @__PURE__ */ new Set();
 		workspace.medicines.forEach((m) => {
@@ -74010,17 +74544,13 @@ var PurchaseEntryView = () => {
 	}, [workspace.medicines, workspace.batches]);
 	(0, import_react.useEffect)(() => {
 		if (editingPurchaseId) return;
-		setSupplierId(workspace.suppliers[0]?.id || "");
+		setSupplierId("");
 		setPurchaseNo(`PUR-${2092 + workspace.purchaseEntries.length}`);
 		setSupplierInvNo(getNextUniqueSupplierInvNo(activeFirm.initials, workspace.purchaseEntries));
 		setOrderNo("");
 		setOrderDate("");
 		setRemarks("");
-		const seed = workspace.purchaseEntries[0];
-		setItems(seed ? structuredClone(seed.items).map((x) => ({
-			...x,
-			specialDiscPercent: 0
-		})) : []);
+		setItems([]);
 		setItemModalOpen(false);
 		setEditingItemId(null);
 		setDraftItem(null);
@@ -74075,7 +74605,7 @@ var PurchaseEntryView = () => {
 			showToast("Verified AI scan loaded into Purchase Entry");
 		}
 	}, [scannedDraft]);
-	const supplier = (0, import_react.useMemo)(() => workspace.suppliers.find((s) => s.id === supplierId) || workspace.suppliers[0], [workspace.suppliers, supplierId]);
+	const supplier = (0, import_react.useMemo)(() => supplierId ? workspace.suppliers.find((s) => s.id === supplierId) || null : null, [workspace.suppliers, supplierId]);
 	const purCols = workspace.columnProfiles.purchase || [];
 	const customPurchaseCols = (0, import_react.useMemo)(() => purCols.filter((c) => c.visible && c.isCustom), [purCols]);
 	const isColVisible = (colId) => {
@@ -74119,6 +74649,7 @@ var PurchaseEntryView = () => {
 	}, [draftItem, taxMode]);
 	const openAddItemModal = (medId) => {
 		const med = medId ? workspace.medicines.find((m) => m.id === medId) : void 0;
+		const latestBatch = med ? workspace.batches.find((b) => b.medicineId === med.id) : void 0;
 		const newId = `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
 		const nextDraft = med ? {
 			id: newId,
@@ -74126,35 +74657,35 @@ var PurchaseEntryView = () => {
 			medicineName: med.name,
 			mfg: med.manufacturer,
 			pack: med.pack,
-			batchNo: "",
-			expiry: "",
+			batchNo: latestBatch?.batchNo || "",
+			expiry: latestBatch?.expiry || "",
 			hsn: med.hsn,
-			oldMrp: med.oldMrp || 0,
-			mrp: med.mrp,
-			purRate: med.purRate,
+			oldMrp: latestBatch?.oldMrp ?? med.oldMrp ?? 0,
+			mrp: latestBatch?.mrp ?? med.mrp,
+			purRate: latestBatch?.ptr ?? med.purRate,
 			discountPercent: 0,
 			specialDiscPercent: 0,
-			qty: 50,
+			qty: 0,
 			freeQty: 0,
-			gstPercent: med.gstPercent,
+			gstPercent: latestBatch?.gstPercent ?? med.gstPercent,
 			schedule: isPharmacy ? med.schedule || "None" : "None",
-			rackLocation: med.rackLocation || "",
+			rackLocation: latestBatch?.rackLocation || med.rackLocation || "",
 			customValues: {}
 		} : {
 			id: newId,
 			medicineId: `med-manual-${Date.now()}`,
 			medicineName: "",
 			mfg: "",
-			pack: isPharmacy ? "1x10" : "1 Pc",
+			pack: "",
 			batchNo: "",
 			expiry: "",
-			hsn: isPharmacy ? "30049099" : "",
+			hsn: "",
 			oldMrp: 0,
 			mrp: 0,
 			purRate: 0,
 			discountPercent: 0,
 			specialDiscPercent: 0,
-			qty: 1,
+			qty: 0,
 			freeQty: 0,
 			gstPercent: isPharmacy ? 5 : 18,
 			schedule: "None",
@@ -74189,25 +74720,50 @@ var PurchaseEntryView = () => {
 		const matched = workspace.medicines.find((m) => m.name.toLowerCase() === rawName.trim().toLowerCase());
 		setDraftItem((prev) => {
 			if (!prev) return prev;
-			if (matched) return {
-				...prev,
-				medicineId: matched.id,
-				medicineName: matched.name,
-				mfg: matched.manufacturer,
-				pack: matched.pack,
-				hsn: matched.hsn,
-				oldMrp: matched.oldMrp || prev.oldMrp || 0,
-				mrp: matched.mrp,
-				purRate: matched.purRate,
-				gstPercent: matched.gstPercent,
-				schedule: isPharmacy ? matched.schedule : prev.schedule,
-				rackLocation: prev.rackLocation || matched.rackLocation || ""
-			};
+			if (matched) {
+				const matchedBatch = workspace.batches.find((b) => b.medicineId === matched.id);
+				return {
+					...prev,
+					medicineId: matched.id,
+					medicineName: matched.name,
+					mfg: matched.manufacturer,
+					pack: matched.pack,
+					batchNo: matchedBatch?.batchNo || prev.batchNo || "",
+					expiry: matchedBatch?.expiry || prev.expiry || "",
+					hsn: matched.hsn,
+					oldMrp: matchedBatch?.oldMrp ?? matched.oldMrp ?? prev.oldMrp ?? 0,
+					mrp: matchedBatch?.mrp ?? matched.mrp,
+					purRate: matchedBatch?.ptr ?? matched.purRate,
+					gstPercent: matchedBatch?.gstPercent ?? matched.gstPercent,
+					schedule: isPharmacy ? matched.schedule : prev.schedule,
+					rackLocation: prev.rackLocation || matchedBatch?.rackLocation || matched.rackLocation || ""
+				};
+			}
 			return {
 				...prev,
 				medicineName: rawName
 			};
 		});
+	};
+	const handleSelectBatchForPurchaseDraft = (batch) => {
+		const matchedMed = workspace.medicines.find((m) => m.id === batch.medicineId || m.name.toLowerCase() === batch.medicineName.toLowerCase());
+		updateDraft({
+			medicineId: batch.medicineId || matchedMed?.id || draftItem?.medicineId || "",
+			medicineName: batch.medicineName,
+			mfg: batch.manufacturer || matchedMed?.manufacturer || draftItem?.mfg || "",
+			pack: batch.pack || matchedMed?.pack || draftItem?.pack || "",
+			batchNo: batch.batchNo || "",
+			expiry: batch.expiry || "",
+			hsn: batch.hsn || matchedMed?.hsn || draftItem?.hsn || "",
+			mrp: batch.mrp ?? matchedMed?.mrp ?? 0,
+			oldMrp: batch.oldMrp ?? matchedMed?.oldMrp ?? 0,
+			purRate: batch.ptr ?? matchedMed?.purRate ?? 0,
+			gstPercent: batch.gstPercent ?? matchedMed?.gstPercent ?? draftItem?.gstPercent ?? (isPharmacy ? 5 : 18),
+			schedule: isPharmacy ? batch.schedule || matchedMed?.schedule || "None" : "None",
+			rackLocation: batch.rackLocation || matchedMed?.rackLocation || draftItem?.rackLocation || ""
+		});
+		triggerHaptic("tap");
+		showToast(`Auto-filled Batch ${batch.batchNo || "N/A"} (${batch.avail} avail)`);
 	};
 	const handleInModalVoiceApply = (updates) => {
 		if (updates.length === 0) return;
@@ -74568,20 +75124,23 @@ var PurchaseEntryView = () => {
 							className: "min-w-0",
 							children: [
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Supplier / Stockist"
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 									className: "font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate mt-0.5",
-									children: supplier?.name || "Select Supplier"
+									children: supplier?.name || "Select Supplier / Stockist..."
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								supplier ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 									className: "font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
 									children: [
 										"GSTIN: ",
-										supplier?.gstin || "URP",
-										isPharmacy && supplier?.drugLicence ? ` · DL: ${supplier.drugLicence}` : ""
+										supplier.gstin || "URP",
+										isPharmacy && supplier.drugLicence ? ` · DL: ${supplier.drugLicence}` : ""
 									]
+								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+									children: "Tap to choose a supplier / stockist"
 								})
 							]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -74593,13 +75152,13 @@ var PurchaseEntryView = () => {
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$5,
+							className: LABEL_CLS$6,
 							children: "Supplier Invoice No"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 							type: "text",
 							value: supplierInvNo,
 							onChange: (e) => setSupplierInvNo(e.target.value),
-							className: `${INPUT_CLS$5} font-mono`
+							className: `${INPUT_CLS$6} font-mono`
 						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -74607,7 +75166,7 @@ var PurchaseEntryView = () => {
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
+								className: LABEL_CLS$6,
 								children: "Purchase Date"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
@@ -74616,12 +75175,12 @@ var PurchaseEntryView = () => {
 									setPurchaseDate(e.target.value);
 									setEntryFy(getFinancialYearFromDate(e.target.value));
 								},
-								className: INPUT_CLS$5
+								className: INPUT_CLS$6
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
+								className: LABEL_CLS$6,
 								children: "Financial Year"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
 								value: entryFy,
@@ -74633,7 +75192,7 @@ var PurchaseEntryView = () => {
 									}
 									setEntryFy(e.target.value);
 								},
-								className: INPUT_CLS$5,
+								className: INPUT_CLS$6,
 								children: [availableFys.map((fy) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
 									value: fy,
 									children: fy
@@ -74659,40 +75218,40 @@ var PurchaseEntryView = () => {
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$5,
+										className: LABEL_CLS$6,
 										children: "Order No."
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
 										value: orderNo,
 										onChange: (e) => setOrderNo(e.target.value),
 										placeholder: "e.g. PO-2026-08",
-										className: `${INPUT_CLS$5} font-mono`
+										className: `${INPUT_CLS$6} font-mono`
 									})]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$5,
+										className: LABEL_CLS$6,
 										children: "Order Date"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
 										value: orderDate,
 										onChange: (e) => setOrderDate(e.target.value),
 										placeholder: "DD/MM/YYYY",
-										className: INPUT_CLS$5
+										className: INPUT_CLS$6
 									})]
 								})]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Remarks"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
 									value: remarks,
 									onChange: (e) => setRemarks(e.target.value),
 									placeholder: "Optional purchase / delivery note",
-									className: INPUT_CLS$5
+									className: INPUT_CLS$6
 								})]
 							})
 						]
@@ -75048,7 +75607,7 @@ var PurchaseEntryView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: LABEL_CLS$5,
+								className: LABEL_CLS$6,
 								children: [itemNameLabel, " *"]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
@@ -75060,10 +75619,18 @@ var PurchaseEntryView = () => {
 								autoFocus: !editingItemId
 							})]
 						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ItemStockLiveStrip, {
+							itemName: draftItem.medicineName,
+							medicineId: draftItem.medicineId,
+							selectedBatchNo: draftItem.batchNo,
+							batches: workspace.batches,
+							isPharmacy,
+							onSelectBatch: handleSelectBatchForPurchaseDraft
+						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
+								className: LABEL_CLS$6,
 								children: "Manufacturer / Brand"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
@@ -75078,7 +75645,7 @@ var PurchaseEntryView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Batch No (Optional)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
@@ -75090,7 +75657,7 @@ var PurchaseEntryView = () => {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Expiry Date (Optional)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
@@ -75106,7 +75673,7 @@ var PurchaseEntryView = () => {
 							children: [isColVisible("pack") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Pack / Unit"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
@@ -75118,7 +75685,7 @@ var PurchaseEntryView = () => {
 							}), isColVisible("hsn") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "HSN Code"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
@@ -75134,7 +75701,7 @@ var PurchaseEntryView = () => {
 							children: [isColVisible("oldMrp") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: ["Old MRP (₹) ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "opacity-70 font-normal",
 										children: "(Opt)"
@@ -75151,7 +75718,7 @@ var PurchaseEntryView = () => {
 							}), isColVisible("mrp") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "MRP (₹)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
@@ -75167,7 +75734,7 @@ var PurchaseEntryView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
+								className: LABEL_CLS$6,
 								children: taxMode === "incl" ? "Purchase Rate — Incl. GST (₹) *" : "Purchase Rate (₹) *"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "number",
@@ -75184,20 +75751,20 @@ var PurchaseEntryView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Qty *"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
 									min: 0,
 									value: draftItem.qty || "",
 									onChange: (e) => updateDraft({ qty: Math.max(0, Number(e.target.value) || 0) }),
-									placeholder: "1",
+									placeholder: "0",
 									className: fieldCls("qty", "font-bold tabular-nums")
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Free Qty"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
@@ -75214,7 +75781,7 @@ var PurchaseEntryView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Gen Disc %"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
@@ -75229,7 +75796,7 @@ var PurchaseEntryView = () => {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Special Disc % (Opt)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
@@ -75248,7 +75815,7 @@ var PurchaseEntryView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "GST %"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
 									"aria-label": "GST Rate",
@@ -75266,7 +75833,7 @@ var PurchaseEntryView = () => {
 							}), isColVisible("rackLocation") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Rack Location (Opt)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
@@ -75283,7 +75850,7 @@ var PurchaseEntryView = () => {
 							children: [isColVisible("drugSchedule") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Drug Schedule (Opt)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
 									"aria-label": "Drug Schedule",
@@ -75298,14 +75865,14 @@ var PurchaseEntryView = () => {
 							}), isColVisible("serialNo") && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$5,
+									className: LABEL_CLS$6,
 									children: "Serial No"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
 									value: draftItem.serialNo || "",
 									onChange: (e) => updateDraft({ serialNo: e.target.value }),
 									placeholder: "S/N",
-									className: `${INPUT_CLS$5} font-mono`
+									className: `${INPUT_CLS$6} font-mono`
 								})]
 							})]
 						}),
@@ -75319,7 +75886,7 @@ var PurchaseEntryView = () => {
 								children: customPurchaseCols.map((cc) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 									className: "flex flex-col gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: LABEL_CLS$5,
+										className: LABEL_CLS$6,
 										children: cc.label
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 										type: "text",
@@ -75329,7 +75896,7 @@ var PurchaseEntryView = () => {
 											[cc.id]: e.target.value
 										} }),
 										placeholder: `Enter ${cc.label}`,
-										className: INPUT_CLS$5
+										className: INPUT_CLS$6
 									})]
 								}, cc.id))
 							})]
@@ -75412,14 +75979,14 @@ var PurchaseEntryView = () => {
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$5,
+							className: LABEL_CLS$6,
 							children: "Barcode / Item Code"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 							type: "text",
 							value: barcodeInput,
 							onChange: (e) => setBarcodeInput(e.target.value),
 							placeholder: "8901234567890",
-							className: `${INPUT_CLS$5} font-mono`,
+							className: `${INPUT_CLS$6} font-mono`,
 							autoFocus: true
 						})]
 					})]
@@ -75451,7 +76018,7 @@ var PurchaseEntryView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$5,
+								className: LABEL_CLS$6,
 								children: "Custom Column Name *"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								required: true,
@@ -75459,7 +76026,7 @@ var PurchaseEntryView = () => {
 								value: newCustomColLabel,
 								onChange: (e) => setNewCustomColLabel(e.target.value),
 								placeholder: "e.g. Scheme, Box No, Remarks, PTR Net",
-								className: INPUT_CLS$5,
+								className: INPUT_CLS$6,
 								autoFocus: true
 							})]
 						}),
@@ -75530,7 +76097,7 @@ var PurchaseEntryView = () => {
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$5,
+							className: LABEL_CLS$6,
 							children: "Financial Year *"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 							required: true,
@@ -75538,7 +76105,7 @@ var PurchaseEntryView = () => {
 							value: customFyInput,
 							onChange: (e) => setCustomFyInput(e.target.value),
 							placeholder: "e.g. 2028-29",
-							className: INPUT_CLS$5,
+							className: INPUT_CLS$6,
 							autoFocus: true
 						})]
 					})
@@ -76237,7 +76804,7 @@ async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
 	const processedUrl = await preprocessImageForOcr(imageDataUrl);
 	onProgress?.(18, "Loading on-device OCR engine...");
 	const { recognize } = await __vitePreload(async () => {
-		const { recognize } = await import("./src-ByXF6bDe.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
+		const { recognize } = await import("./src-D3po5bgf.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
 		return { recognize };
 	}, []);
 	const result = await recognize(processedUrl, "eng", { logger: (m) => {
@@ -77355,8 +77922,8 @@ var REDUCE_REASON_PRESETS = [
 	"Leakage",
 	"Manual Correction"
 ];
-var INPUT_CLS$4 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
-var LABEL_CLS$4 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+var INPUT_CLS$5 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
+var LABEL_CLS$5 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var BatchStockView = () => {
 	const { activeFirm, workspace, isPharmacy, itemLabel, itemNameLabel, activeFy, stockFilter, setStockFilter, adjustBatchStock, updateBatchRack, showToast } = useApp();
 	const [search, setSearch] = (0, import_react.useState)("");
@@ -78594,7 +79161,7 @@ var BatchStockView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$4,
+								className: LABEL_CLS$5,
 								children: adjustMode === "add" ? "Quantity to Add *" : "Quantity to Reduce *"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "number",
@@ -78603,14 +79170,14 @@ var BatchStockView = () => {
 								required: true,
 								value: adjQty,
 								onChange: (e) => setAdjQty(Math.max(1, Number(e.target.value))),
-								className: `${INPUT_CLS$4} font-bold tabular-nums`
+								className: `${INPUT_CLS$5} font-bold tabular-nums`
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-col gap-2",
 							children: [
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$4,
+									className: LABEL_CLS$5,
 									children: "Reason"
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -78627,7 +79194,7 @@ var BatchStockView = () => {
 									value: adjReason,
 									onChange: (e) => setAdjReason(e.target.value),
 									placeholder: "Enter custom reason...",
-									className: INPUT_CLS$4
+									className: INPUT_CLS$5
 								})
 							]
 						})
@@ -78678,21 +79245,21 @@ var BatchStockView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$4,
+								className: LABEL_CLS$5,
 								children: "Rack / Shelf No."
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: rackInput,
 								onChange: (e) => setRackInput(e.target.value.toUpperCase()),
 								placeholder: "e.g. R1-A, Shelf 2, Cold-2",
-								className: `${INPUT_CLS$4} font-mono uppercase`,
+								className: `${INPUT_CLS$5} font-mono uppercase`,
 								autoFocus: true
 							})]
 						}),
 						existingRacks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-col gap-2",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$4,
+								className: LABEL_CLS$5,
 								children: "Existing Racks"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "flex flex-wrap gap-2",
@@ -79150,28 +79717,29 @@ var MedicineMasterView = () => {
 	});
 };
 // src/views/AddMedicineView.tsx
-var INPUT_CLS$3 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
-var LABEL_CLS$3 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+var INPUT_CLS$4 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
+var LABEL_CLS$4 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var AddMedicineView = () => {
 	const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, navigate, language, showToast } = useApp();
 	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
 	const existing = (0, import_react.useMemo)(() => workspace.medicines.find((m) => m.id === editingMedicineId) || null, [workspace.medicines, editingMedicineId]);
-	const [name, setName] = (0, import_react.useState)(existing?.name ?? (isPharmacy ? "Telma 40mg Tablet" : ""));
-	const [genericSalt, setGenericSalt] = (0, import_react.useState)(existing?.genericSalt ?? (isPharmacy ? "Telmisartan IP 40mg" : ""));
+	const [name, setName] = (0, import_react.useState)(existing?.name ?? "");
+	const [genericSalt, setGenericSalt] = (0, import_react.useState)(existing?.genericSalt ?? "");
 	const [code, setCode] = (0, import_react.useState)(existing?.code ?? `${isPharmacy ? "MED" : "PRD"}${149 + workspace.medicines.length}`);
-	const [pack, setPack] = (0, import_react.useState)(existing?.pack ?? (isPharmacy ? "1x15 Tab" : "1 Pc"));
+	const [pack, setPack] = (0, import_react.useState)(existing?.pack ?? "");
 	const [manufacturer, setManufacturer] = (0, import_react.useState)(existing?.manufacturer ?? "");
 	const [category, setCategory] = (0, import_react.useState)(existing?.category ?? (isPharmacy ? "Tablet / Cardiac" : "General Supply"));
-	const [hsn, setHsn] = (0, import_react.useState)(existing?.hsn ?? (isPharmacy ? "30049099" : ""));
-	const [gstPercent, setGstPercent] = (0, import_react.useState)(existing?.gstPercent ?? (isPharmacy ? 12 : 18));
-	const [mrp, setMrp] = (0, import_react.useState)(existing?.mrp ?? (isPharmacy ? 224 : 0));
-	const [purRate, setPurRate] = (0, import_react.useState)(existing?.purRate ?? (isPharmacy ? 152 : 0));
-	const [saleRate, setSaleRate] = (0, import_react.useState)(existing?.saleRate ?? (isPharmacy ? 168 : 0));
+	const [hsn, setHsn] = (0, import_react.useState)(existing?.hsn ?? "");
+	const [gstPercent, setGstPercent] = (0, import_react.useState)(existing ? String(existing.gstPercent) : "");
+	const [oldMrp, setOldMrp] = (0, import_react.useState)(existing && existing.oldMrp > 0 ? String(existing.oldMrp) : "");
+	const [mrp, setMrp] = (0, import_react.useState)(existing && existing.mrp > 0 ? String(existing.mrp) : "");
+	const [purRate, setPurRate] = (0, import_react.useState)(existing && existing.purRate > 0 ? String(existing.purRate) : "");
+	const [saleRate, setSaleRate] = (0, import_react.useState)(existing && existing.saleRate > 0 ? String(existing.saleRate) : "");
 	const [schedule, setSchedule] = (0, import_react.useState)(existing?.schedule ?? "None");
 	const [barcode, setBarcode] = (0, import_react.useState)(existing?.barcode ?? "");
 	const [rackLocation, setRackLocation] = (0, import_react.useState)(existing?.rackLocation ?? "");
-	const [minStock, setMinStock] = (0, import_react.useState)(existing?.minStock ?? 20);
-	const [reorderLevel, setReorderLevel] = (0, import_react.useState)(existing?.reorderLevel ?? 50);
+	const [minStock, setMinStock] = (0, import_react.useState)(existing && existing.minStock > 0 ? String(existing.minStock) : "");
+	const [reorderLevel, setReorderLevel] = (0, import_react.useState)(existing && existing.reorderLevel > 0 ? String(existing.reorderLevel) : "");
 	const [rxRequired, setRxRequired] = (0, import_react.useState)(existing?.rxRequired ?? false);
 	const [active, setActive] = (0, import_react.useState)(existing?.active ?? true);
 	const handleVoiceFill = (transcript) => {
@@ -79179,14 +79747,14 @@ var AddMedicineView = () => {
 		if (parsed.name) setName(parsed.name);
 		if (parsed.pack) setPack(parsed.pack);
 		if (parsed.hsn) setHsn(parsed.hsn);
-		if (parsed.gstPercent !== void 0) setGstPercent(parsed.gstPercent);
+		if (parsed.gstPercent !== void 0) setGstPercent(String(parsed.gstPercent));
 		if (parsed.mrp !== void 0) {
-			setMrp(parsed.mrp);
-			if (parsed.purRate === void 0 && purRate === 0) setPurRate(Math.round(parsed.mrp * .72 * 100) / 100);
-			if (parsed.saleRate === void 0 && saleRate === 0) setSaleRate(Math.round(parsed.mrp * .85 * 100) / 100);
+			setMrp(String(parsed.mrp));
+			if (parsed.purRate === void 0 && !(Number(purRate) > 0)) setPurRate(String(Math.round(parsed.mrp * .72 * 100) / 100));
+			if (parsed.saleRate === void 0 && !(Number(saleRate) > 0)) setSaleRate(String(Math.round(parsed.mrp * .85 * 100) / 100));
 		}
-		if (parsed.purRate !== void 0) setPurRate(parsed.purRate);
-		if (parsed.saleRate !== void 0) setSaleRate(parsed.saleRate);
+		if (parsed.purRate !== void 0) setPurRate(String(parsed.purRate));
+		if (parsed.saleRate !== void 0) setSaleRate(String(parsed.saleRate));
 		if (parsed.rackLocation) setRackLocation(parsed.rackLocation);
 		if (parsed.manufacturer) setManufacturer(parsed.manufacturer);
 		setVoiceModalOpen(false);
@@ -79195,6 +79763,13 @@ var AddMedicineView = () => {
 	const handleSubmit = (e) => {
 		e.preventDefault();
 		if (!name.trim()) return;
+		const numericMrp = Math.max(0, Number(mrp) || 0);
+		const numericOldMrp = Math.max(0, Number(oldMrp) || 0);
+		const numericPurRate = Math.max(0, Number(purRate) || 0);
+		const numericSaleRate = Math.max(0, Number(saleRate) || 0);
+		const numericGst = Math.max(0, Number(gstPercent) || 0);
+		const numericMinStock = Math.max(0, Number(minStock) || 0);
+		const numericReorder = Math.max(0, Number(reorderLevel) || 0);
 		saveMedicine({
 			name: name.trim(),
 			genericSalt: genericSalt.trim(),
@@ -79203,16 +79778,16 @@ var AddMedicineView = () => {
 			manufacturer: manufacturer.trim(),
 			category,
 			hsn: hsn.trim(),
-			gstPercent,
-			oldMrp: existing?.oldMrp ?? mrp,
-			mrp,
-			purRate,
-			saleRate,
+			gstPercent: numericGst,
+			oldMrp: numericOldMrp || existing?.oldMrp || numericMrp,
+			mrp: numericMrp,
+			purRate: numericPurRate,
+			saleRate: numericSaleRate,
 			schedule: isPharmacy ? schedule : "None",
 			barcode: barcode.trim(),
 			rackLocation: rackLocation.trim().toUpperCase(),
-			minStock,
-			reorderLevel,
+			minStock: numericMinStock,
+			reorderLevel: numericReorder,
 			rxRequired: isPharmacy ? rxRequired : false,
 			active,
 			formType: isPharmacy ? "pharma" : "general"
@@ -79269,7 +79844,7 @@ var AddMedicineView = () => {
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$3,
+							className: LABEL_CLS$4,
 							children: isPharmacy ? "Medicine / Brand Name *" : "Product Name *"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 							required: true,
@@ -79277,19 +79852,20 @@ var AddMedicineView = () => {
 							value: name,
 							onChange: (e) => setName(e.target.value),
 							placeholder: isPharmacy ? "e.g. Azithral 500mg" : "e.g. Bosch Brake Pad Set",
-							className: `${INPUT_CLS$3} font-semibold`
+							className: `${INPUT_CLS$4} font-semibold`
 						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: LABEL_CLS$3,
+							className: LABEL_CLS$4,
 							children: isPharmacy ? "Generic / Salt Name" : "Specs / Part No / Description"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 							type: "text",
 							value: genericSalt,
 							onChange: (e) => setGenericSalt(e.target.value),
-							className: INPUT_CLS$3
+							placeholder: isPharmacy ? "e.g. Azithromycin IP 500mg" : "Optional description",
+							className: INPUT_CLS$4
 						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -79297,24 +79873,25 @@ var AddMedicineView = () => {
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
+								className: LABEL_CLS$4,
 								children: "Item Code"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: code,
 								onChange: (e) => setCode(e.target.value),
-								className: `${INPUT_CLS$3} font-mono`
+								className: `${INPUT_CLS$4} font-mono`
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
+								className: LABEL_CLS$4,
 								children: "Pack / Unit"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: pack,
 								onChange: (e) => setPack(e.target.value),
-								className: INPUT_CLS$3
+								placeholder: isPharmacy ? "e.g. 1x10 Tab" : "e.g. 1 Pc",
+								className: INPUT_CLS$4
 							})]
 						})]
 					}),
@@ -79323,23 +79900,24 @@ var AddMedicineView = () => {
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
+								className: LABEL_CLS$4,
 								children: isPharmacy ? "Manufacturer" : "Brand / Manufacturer"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 								type: "text",
 								value: manufacturer,
 								onChange: (e) => setManufacturer(e.target.value),
-								className: INPUT_CLS$3
+								placeholder: isPharmacy ? "e.g. Cipla / Micro Labs" : "e.g. Bosch / Stanley",
+								className: INPUT_CLS$4
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
+								className: LABEL_CLS$4,
 								children: "Category"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
 								value: category,
 								onChange: (e) => setCategory(e.target.value),
-								className: INPUT_CLS$3,
+								className: INPUT_CLS$4,
 								children: isPharmacy ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
 										value: "Tablet / Cardiac",
@@ -79413,59 +79991,51 @@ var AddMedicineView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
+									className: LABEL_CLS$4,
 									children: "HSN Code"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
 									value: hsn,
 									onChange: (e) => setHsn(e.target.value),
-									className: `${INPUT_CLS$3} font-mono`
+									placeholder: isPharmacy ? "e.g. 30049099" : "HSN / SAC",
+									className: `${INPUT_CLS$4} font-mono`
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
+									className: LABEL_CLS$4,
 									children: "GST %"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
 									value: gstPercent,
-									onChange: (e) => setGstPercent(Number(e.target.value)),
-									className: `${INPUT_CLS$3} font-semibold`,
+									onChange: (e) => setGstPercent(e.target.value),
+									className: `${INPUT_CLS$4} font-semibold`,
 									children: [
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 12,
-											children: "12%"
+											value: "",
+											children: "Select GST %"
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 5,
+											value: "0",
+											children: "0% (Exempt)"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: "5",
 											children: "5%"
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 18,
+											value: "12",
+											children: "12%"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: "18",
 											children: "18%"
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 28,
+											value: "28",
 											children: "28%"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-											value: 0,
-											children: "0% (Exempt)"
 										})
 									]
 								})]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$3,
-								children: "MRP (₹)"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "number",
-								step: "0.01",
-								value: mrp,
-								onChange: (e) => setMrp(Number(e.target.value)),
-								className: `${INPUT_CLS$3} font-semibold tabular-nums`
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -79473,26 +80043,62 @@ var AddMedicineView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
-									children: "Purchase Rate (₹)"
+									className: LABEL_CLS$4,
+									children: "MRP (₹)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
 									step: "0.01",
-									value: purRate,
-									onChange: (e) => setPurRate(Number(e.target.value)),
-									className: `${INPUT_CLS$3} tabular-nums`
+									min: 0,
+									value: mrp,
+									onChange: (e) => setMrp(e.target.value),
+									placeholder: "0.00",
+									className: `${INPUT_CLS$4} font-semibold tabular-nums`
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
+									className: LABEL_CLS$4,
+									children: "Old MRP (₹)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									step: "0.01",
+									min: 0,
+									value: oldMrp,
+									onChange: (e) => setOldMrp(e.target.value),
+									placeholder: "0.00",
+									className: `${INPUT_CLS$4} tabular-nums`
+								})]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-3.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$4,
+									children: "Purchase Rate (₹)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									step: "0.01",
+									min: 0,
+									value: purRate,
+									onChange: (e) => setPurRate(e.target.value),
+									placeholder: "0.00",
+									className: `${INPUT_CLS$4} tabular-nums`
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$4,
 									children: "Sale Rate (₹)"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
 									step: "0.01",
+									min: 0,
 									value: saleRate,
-									onChange: (e) => setSaleRate(Number(e.target.value)),
-									className: `${INPUT_CLS$3} font-semibold tabular-nums`
+									onChange: (e) => setSaleRate(e.target.value),
+									placeholder: "0.00",
+									className: `${INPUT_CLS$4} font-semibold tabular-nums`
 								})]
 							})]
 						})
@@ -79509,12 +80115,12 @@ var AddMedicineView = () => {
 							children: [isPharmacy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
+									className: LABEL_CLS$4,
 									children: "Drug Schedule"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
 									value: schedule,
 									onChange: (e) => setSchedule(e.target.value),
-									className: INPUT_CLS$3,
+									className: INPUT_CLS$4,
 									children: [
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
 											value: "None",
@@ -79541,20 +80147,21 @@ var AddMedicineView = () => {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
+									className: LABEL_CLS$4,
 									children: "Barcode"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
 									value: barcode,
 									onChange: (e) => setBarcode(e.target.value),
-									className: `${INPUT_CLS$3} font-mono`
+									placeholder: "Scan or type barcode",
+									className: `${INPUT_CLS$4} font-mono`
 								})]
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 							className: "flex flex-col gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: LABEL_CLS$3,
+								className: LABEL_CLS$4,
 								children: [
 									"Rack / Shelf Location",
 									" ",
@@ -79568,7 +80175,7 @@ var AddMedicineView = () => {
 								value: rackLocation,
 								onChange: (e) => setRackLocation(e.target.value.toUpperCase()),
 								placeholder: "e.g. R1-A, Shelf 3, Cold-2",
-								className: `${INPUT_CLS$3} font-mono uppercase`
+								className: `${INPUT_CLS$4} font-mono uppercase`
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -79576,24 +80183,28 @@ var AddMedicineView = () => {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
+									className: LABEL_CLS$4,
 									children: "Min Stock Level"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
+									min: 0,
 									value: minStock,
-									onChange: (e) => setMinStock(Number(e.target.value)),
-									className: `${INPUT_CLS$3} tabular-nums`
+									onChange: (e) => setMinStock(e.target.value),
+									placeholder: "0",
+									className: `${INPUT_CLS$4} tabular-nums`
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$3,
+									className: LABEL_CLS$4,
 									children: "Reorder Level"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "number",
+									min: 0,
 									value: reorderLevel,
-									onChange: (e) => setReorderLevel(Number(e.target.value)),
-									className: `${INPUT_CLS$3} tabular-nums`
+									onChange: (e) => setReorderLevel(e.target.value),
+									placeholder: "0",
+									className: `${INPUT_CLS$4} tabular-nums`
 								})]
 							})]
 						}),
@@ -79644,7 +80255,7 @@ var AddMedicineView = () => {
 					id: "pack",
 					label: "Pack / Unit",
 					hint: isPharmacy ? "e.g. \"1x10\" or \"100 ml\"" : "e.g. \"1 Pc\" or \"1 Box\"",
-					currentValue: pack,
+					currentValue: pack || "Empty",
 					onValue: (spoken) => setPack(spoken.trim())
 				},
 				{
@@ -79661,20 +80272,20 @@ var AddMedicineView = () => {
 					id: "mrp",
 					label: "MRP (₹)",
 					hint: "Speak MRP number",
-					currentValue: mrp ? `₹${mrp}` : "0",
+					currentValue: mrp ? `₹${mrp}` : "Blank",
 					onValue: (spoken) => {
 						const num = parseFloat(spoken.replace(/[^0-9.]/g, ""));
-						if (Number.isFinite(num) && num >= 0) setMrp(num);
+						if (Number.isFinite(num) && num >= 0) setMrp(String(num));
 					}
 				},
 				{
 					id: "saleRate",
 					label: "Selling Rate (₹)",
 					hint: "Speak selling rate",
-					currentValue: saleRate ? `₹${saleRate}` : "0",
+					currentValue: saleRate ? `₹${saleRate}` : "Blank",
 					onValue: (spoken) => {
 						const num = parseFloat(spoken.replace(/[^0-9.]/g, ""));
-						if (Number.isFinite(num) && num >= 0) setSaleRate(num);
+						if (Number.isFinite(num) && num >= 0) setSaleRate(String(num));
 					}
 				},
 				{
@@ -79977,6 +80588,3579 @@ var ColumnManagerView = () => {
 		]
 	});
 };
+// node_modules/qrcode/lib/can-promise.js
+var require_can_promise = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	module.exports = function() {
+		return typeof Promise === "function" && Promise.prototype && Promise.prototype.then;
+	};
+}));
+// node_modules/qrcode/lib/core/utils.js
+var require_utils$1 = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var toSJISFunction;
+	var CODEWORDS_COUNT = [
+		0,
+		26,
+		44,
+		70,
+		100,
+		134,
+		172,
+		196,
+		242,
+		292,
+		346,
+		404,
+		466,
+		532,
+		581,
+		655,
+		733,
+		815,
+		901,
+		991,
+		1085,
+		1156,
+		1258,
+		1364,
+		1474,
+		1588,
+		1706,
+		1828,
+		1921,
+		2051,
+		2185,
+		2323,
+		2465,
+		2611,
+		2761,
+		2876,
+		3034,
+		3196,
+		3362,
+		3532,
+		3706
+	];
+	/**
+	* Returns the QR Code size for the specified version
+	*
+	* @param  {Number} version QR Code version
+	* @return {Number}         size of QR code
+	*/
+	exports.getSymbolSize = function getSymbolSize(version) {
+		if (!version) throw new Error("\"version\" cannot be null or undefined");
+		if (version < 1 || version > 40) throw new Error("\"version\" should be in range from 1 to 40");
+		return version * 4 + 17;
+	};
+	/**
+	* Returns the total number of codewords used to store data and EC information.
+	*
+	* @param  {Number} version QR Code version
+	* @return {Number}         Data length in bits
+	*/
+	exports.getSymbolTotalCodewords = function getSymbolTotalCodewords(version) {
+		return CODEWORDS_COUNT[version];
+	};
+	/**
+	* Encode data with Bose-Chaudhuri-Hocquenghem
+	*
+	* @param  {Number} data Value to encode
+	* @return {Number}      Encoded value
+	*/
+	exports.getBCHDigit = function(data) {
+		let digit = 0;
+		while (data !== 0) {
+			digit++;
+			data >>>= 1;
+		}
+		return digit;
+	};
+	exports.setToSJISFunction = function setToSJISFunction(f) {
+		if (typeof f !== "function") throw new Error("\"toSJISFunc\" is not a valid function.");
+		toSJISFunction = f;
+	};
+	exports.isKanjiModeEnabled = function() {
+		return typeof toSJISFunction !== "undefined";
+	};
+	exports.toSJIS = function toSJIS(kanji) {
+		return toSJISFunction(kanji);
+	};
+}));
+// node_modules/qrcode/lib/core/error-correction-level.js
+var require_error_correction_level = /* @__PURE__ */ __commonJSMin(((exports) => {
+	exports.L = { bit: 1 };
+	exports.M = { bit: 0 };
+	exports.Q = { bit: 3 };
+	exports.H = { bit: 2 };
+	function fromString(string) {
+		if (typeof string !== "string") throw new Error("Param is not a string");
+		switch (string.toLowerCase()) {
+			case "l":
+			case "low": return exports.L;
+			case "m":
+			case "medium": return exports.M;
+			case "q":
+			case "quartile": return exports.Q;
+			case "h":
+			case "high": return exports.H;
+			default: throw new Error("Unknown EC Level: " + string);
+		}
+	}
+	exports.isValid = function isValid(level) {
+		return level && typeof level.bit !== "undefined" && level.bit >= 0 && level.bit < 4;
+	};
+	exports.from = function from(value, defaultValue) {
+		if (exports.isValid(value)) return value;
+		try {
+			return fromString(value);
+		} catch (e) {
+			return defaultValue;
+		}
+	};
+}));
+// node_modules/qrcode/lib/core/bit-buffer.js
+var require_bit_buffer = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	function BitBuffer() {
+		this.buffer = [];
+		this.length = 0;
+	}
+	BitBuffer.prototype = {
+		get: function(index) {
+			const bufIndex = Math.floor(index / 8);
+			return (this.buffer[bufIndex] >>> 7 - index % 8 & 1) === 1;
+		},
+		put: function(num, length) {
+			for (let i = 0; i < length; i++) this.putBit((num >>> length - i - 1 & 1) === 1);
+		},
+		getLengthInBits: function() {
+			return this.length;
+		},
+		putBit: function(bit) {
+			const bufIndex = Math.floor(this.length / 8);
+			if (this.buffer.length <= bufIndex) this.buffer.push(0);
+			if (bit) this.buffer[bufIndex] |= 128 >>> this.length % 8;
+			this.length++;
+		}
+	};
+	module.exports = BitBuffer;
+}));
+// node_modules/qrcode/lib/core/bit-matrix.js
+var require_bit_matrix = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	/**
+	* Helper class to handle QR Code symbol modules
+	*
+	* @param {Number} size Symbol size
+	*/
+	function BitMatrix(size) {
+		if (!size || size < 1) throw new Error("BitMatrix size must be defined and greater than 0");
+		this.size = size;
+		this.data = new Uint8Array(size * size);
+		this.reservedBit = new Uint8Array(size * size);
+	}
+	/**
+	* Set bit value at specified location
+	* If reserved flag is set, this bit will be ignored during masking process
+	*
+	* @param {Number}  row
+	* @param {Number}  col
+	* @param {Boolean} value
+	* @param {Boolean} reserved
+	*/
+	BitMatrix.prototype.set = function(row, col, value, reserved) {
+		const index = row * this.size + col;
+		this.data[index] = value;
+		if (reserved) this.reservedBit[index] = true;
+	};
+	/**
+	* Returns bit value at specified location
+	*
+	* @param  {Number}  row
+	* @param  {Number}  col
+	* @return {Boolean}
+	*/
+	BitMatrix.prototype.get = function(row, col) {
+		return this.data[row * this.size + col];
+	};
+	/**
+	* Applies xor operator at specified location
+	* (used during masking process)
+	*
+	* @param {Number}  row
+	* @param {Number}  col
+	* @param {Boolean} value
+	*/
+	BitMatrix.prototype.xor = function(row, col, value) {
+		this.data[row * this.size + col] ^= value;
+	};
+	/**
+	* Check if bit at specified location is reserved
+	*
+	* @param {Number}   row
+	* @param {Number}   col
+	* @return {Boolean}
+	*/
+	BitMatrix.prototype.isReserved = function(row, col) {
+		return this.reservedBit[row * this.size + col];
+	};
+	module.exports = BitMatrix;
+}));
+// node_modules/qrcode/lib/core/alignment-pattern.js
+var require_alignment_pattern = /* @__PURE__ */ __commonJSMin(((exports) => {
+	/**
+	* Alignment pattern are fixed reference pattern in defined positions
+	* in a matrix symbology, which enables the decode software to re-synchronise
+	* the coordinate mapping of the image modules in the event of moderate amounts
+	* of distortion of the image.
+	*
+	* Alignment patterns are present only in QR Code symbols of version 2 or larger
+	* and their number depends on the symbol version.
+	*/
+	var getSymbolSize = require_utils$1().getSymbolSize;
+	/**
+	* Calculate the row/column coordinates of the center module of each alignment pattern
+	* for the specified QR Code version.
+	*
+	* The alignment patterns are positioned symmetrically on either side of the diagonal
+	* running from the top left corner of the symbol to the bottom right corner.
+	*
+	* Since positions are simmetrical only half of the coordinates are returned.
+	* Each item of the array will represent in turn the x and y coordinate.
+	* @see {@link getPositions}
+	*
+	* @param  {Number} version QR Code version
+	* @return {Array}          Array of coordinate
+	*/
+	exports.getRowColCoords = function getRowColCoords(version) {
+		if (version === 1) return [];
+		const posCount = Math.floor(version / 7) + 2;
+		const size = getSymbolSize(version);
+		const intervals = size === 145 ? 26 : Math.ceil((size - 13) / (2 * posCount - 2)) * 2;
+		const positions = [size - 7];
+		for (let i = 1; i < posCount - 1; i++) positions[i] = positions[i - 1] - intervals;
+		positions.push(6);
+		return positions.reverse();
+	};
+	/**
+	* Returns an array containing the positions of each alignment pattern.
+	* Each array's element represent the center point of the pattern as (x, y) coordinates
+	*
+	* Coordinates are calculated expanding the row/column coordinates returned by {@link getRowColCoords}
+	* and filtering out the items that overlaps with finder pattern
+	*
+	* @example
+	* For a Version 7 symbol {@link getRowColCoords} returns values 6, 22 and 38.
+	* The alignment patterns, therefore, are to be centered on (row, column)
+	* positions (6,22), (22,6), (22,22), (22,38), (38,22), (38,38).
+	* Note that the coordinates (6,6), (6,38), (38,6) are occupied by finder patterns
+	* and are not therefore used for alignment patterns.
+	*
+	* let pos = getPositions(7)
+	* // [[6,22], [22,6], [22,22], [22,38], [38,22], [38,38]]
+	*
+	* @param  {Number} version QR Code version
+	* @return {Array}          Array of coordinates
+	*/
+	exports.getPositions = function getPositions(version) {
+		const coords = [];
+		const pos = exports.getRowColCoords(version);
+		const posLength = pos.length;
+		for (let i = 0; i < posLength; i++) for (let j = 0; j < posLength; j++) {
+			if (i === 0 && j === 0 || i === 0 && j === posLength - 1 || i === posLength - 1 && j === 0) continue;
+			coords.push([pos[i], pos[j]]);
+		}
+		return coords;
+	};
+}));
+// node_modules/qrcode/lib/core/finder-pattern.js
+var require_finder_pattern = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var getSymbolSize = require_utils$1().getSymbolSize;
+	var FINDER_PATTERN_SIZE = 7;
+	/**
+	* Returns an array containing the positions of each finder pattern.
+	* Each array's element represent the top-left point of the pattern as (x, y) coordinates
+	*
+	* @param  {Number} version QR Code version
+	* @return {Array}          Array of coordinates
+	*/
+	exports.getPositions = function getPositions(version) {
+		const size = getSymbolSize(version);
+		return [
+			[0, 0],
+			[size - FINDER_PATTERN_SIZE, 0],
+			[0, size - FINDER_PATTERN_SIZE]
+		];
+	};
+}));
+// node_modules/qrcode/lib/core/mask-pattern.js
+var require_mask_pattern = /* @__PURE__ */ __commonJSMin(((exports) => {
+	/**
+	* Data mask pattern reference
+	* @type {Object}
+	*/
+	exports.Patterns = {
+		PATTERN000: 0,
+		PATTERN001: 1,
+		PATTERN010: 2,
+		PATTERN011: 3,
+		PATTERN100: 4,
+		PATTERN101: 5,
+		PATTERN110: 6,
+		PATTERN111: 7
+	};
+	/**
+	* Weighted penalty scores for the undesirable features
+	* @type {Object}
+	*/
+	var PenaltyScores = {
+		N1: 3,
+		N2: 3,
+		N3: 40,
+		N4: 10
+	};
+	/**
+	* Check if mask pattern value is valid
+	*
+	* @param  {Number}  mask    Mask pattern
+	* @return {Boolean}         true if valid, false otherwise
+	*/
+	exports.isValid = function isValid(mask) {
+		return mask != null && mask !== "" && !isNaN(mask) && mask >= 0 && mask <= 7;
+	};
+	/**
+	* Returns mask pattern from a value.
+	* If value is not valid, returns undefined
+	*
+	* @param  {Number|String} value        Mask pattern value
+	* @return {Number}                     Valid mask pattern or undefined
+	*/
+	exports.from = function from(value) {
+		return exports.isValid(value) ? parseInt(value, 10) : void 0;
+	};
+	/**
+	* Find adjacent modules in row/column with the same color
+	* and assign a penalty value.
+	*
+	* Points: N1 + i
+	* i is the amount by which the number of adjacent modules of the same color exceeds 5
+	*/
+	exports.getPenaltyN1 = function getPenaltyN1(data) {
+		const size = data.size;
+		let points = 0;
+		let sameCountCol = 0;
+		let sameCountRow = 0;
+		let lastCol = null;
+		let lastRow = null;
+		for (let row = 0; row < size; row++) {
+			sameCountCol = sameCountRow = 0;
+			lastCol = lastRow = null;
+			for (let col = 0; col < size; col++) {
+				let module = data.get(row, col);
+				if (module === lastCol) sameCountCol++;
+				else {
+					if (sameCountCol >= 5) points += PenaltyScores.N1 + (sameCountCol - 5);
+					lastCol = module;
+					sameCountCol = 1;
+				}
+				module = data.get(col, row);
+				if (module === lastRow) sameCountRow++;
+				else {
+					if (sameCountRow >= 5) points += PenaltyScores.N1 + (sameCountRow - 5);
+					lastRow = module;
+					sameCountRow = 1;
+				}
+			}
+			if (sameCountCol >= 5) points += PenaltyScores.N1 + (sameCountCol - 5);
+			if (sameCountRow >= 5) points += PenaltyScores.N1 + (sameCountRow - 5);
+		}
+		return points;
+	};
+	/**
+	* Find 2x2 blocks with the same color and assign a penalty value
+	*
+	* Points: N2 * (m - 1) * (n - 1)
+	*/
+	exports.getPenaltyN2 = function getPenaltyN2(data) {
+		const size = data.size;
+		let points = 0;
+		for (let row = 0; row < size - 1; row++) for (let col = 0; col < size - 1; col++) {
+			const last = data.get(row, col) + data.get(row, col + 1) + data.get(row + 1, col) + data.get(row + 1, col + 1);
+			if (last === 4 || last === 0) points++;
+		}
+		return points * PenaltyScores.N2;
+	};
+	/**
+	* Find 1:1:3:1:1 ratio (dark:light:dark:light:dark) pattern in row/column,
+	* preceded or followed by light area 4 modules wide
+	*
+	* Points: N3 * number of pattern found
+	*/
+	exports.getPenaltyN3 = function getPenaltyN3(data) {
+		const size = data.size;
+		let points = 0;
+		let bitsCol = 0;
+		let bitsRow = 0;
+		for (let row = 0; row < size; row++) {
+			bitsCol = bitsRow = 0;
+			for (let col = 0; col < size; col++) {
+				bitsCol = bitsCol << 1 & 2047 | data.get(row, col);
+				if (col >= 10 && (bitsCol === 1488 || bitsCol === 93)) points++;
+				bitsRow = bitsRow << 1 & 2047 | data.get(col, row);
+				if (col >= 10 && (bitsRow === 1488 || bitsRow === 93)) points++;
+			}
+		}
+		return points * PenaltyScores.N3;
+	};
+	/**
+	* Calculate proportion of dark modules in entire symbol
+	*
+	* Points: N4 * k
+	*
+	* k is the rating of the deviation of the proportion of dark modules
+	* in the symbol from 50% in steps of 5%
+	*/
+	exports.getPenaltyN4 = function getPenaltyN4(data) {
+		let darkCount = 0;
+		const modulesCount = data.data.length;
+		for (let i = 0; i < modulesCount; i++) darkCount += data.data[i];
+		return Math.abs(Math.ceil(darkCount * 100 / modulesCount / 5) - 10) * PenaltyScores.N4;
+	};
+	/**
+	* Return mask value at given position
+	*
+	* @param  {Number} maskPattern Pattern reference value
+	* @param  {Number} i           Row
+	* @param  {Number} j           Column
+	* @return {Boolean}            Mask value
+	*/
+	function getMaskAt(maskPattern, i, j) {
+		switch (maskPattern) {
+			case exports.Patterns.PATTERN000: return (i + j) % 2 === 0;
+			case exports.Patterns.PATTERN001: return i % 2 === 0;
+			case exports.Patterns.PATTERN010: return j % 3 === 0;
+			case exports.Patterns.PATTERN011: return (i + j) % 3 === 0;
+			case exports.Patterns.PATTERN100: return (Math.floor(i / 2) + Math.floor(j / 3)) % 2 === 0;
+			case exports.Patterns.PATTERN101: return i * j % 2 + i * j % 3 === 0;
+			case exports.Patterns.PATTERN110: return (i * j % 2 + i * j % 3) % 2 === 0;
+			case exports.Patterns.PATTERN111: return (i * j % 3 + (i + j) % 2) % 2 === 0;
+			default: throw new Error("bad maskPattern:" + maskPattern);
+		}
+	}
+	/**
+	* Apply a mask pattern to a BitMatrix
+	*
+	* @param  {Number}    pattern Pattern reference number
+	* @param  {BitMatrix} data    BitMatrix data
+	*/
+	exports.applyMask = function applyMask(pattern, data) {
+		const size = data.size;
+		for (let col = 0; col < size; col++) for (let row = 0; row < size; row++) {
+			if (data.isReserved(row, col)) continue;
+			data.xor(row, col, getMaskAt(pattern, row, col));
+		}
+	};
+	/**
+	* Returns the best mask pattern for data
+	*
+	* @param  {BitMatrix} data
+	* @return {Number} Mask pattern reference number
+	*/
+	exports.getBestMask = function getBestMask(data, setupFormatFunc) {
+		const numPatterns = Object.keys(exports.Patterns).length;
+		let bestPattern = 0;
+		let lowerPenalty = 1e400;
+		for (let p = 0; p < numPatterns; p++) {
+			setupFormatFunc(p);
+			exports.applyMask(p, data);
+			const penalty = exports.getPenaltyN1(data) + exports.getPenaltyN2(data) + exports.getPenaltyN3(data) + exports.getPenaltyN4(data);
+			exports.applyMask(p, data);
+			if (penalty < lowerPenalty) {
+				lowerPenalty = penalty;
+				bestPattern = p;
+			}
+		}
+		return bestPattern;
+	};
+}));
+// node_modules/qrcode/lib/core/error-correction-code.js
+var require_error_correction_code = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var ECLevel = require_error_correction_level();
+	var EC_BLOCKS_TABLE = [
+		1,
+		1,
+		1,
+		1,
+		1,
+		1,
+		1,
+		1,
+		1,
+		1,
+		2,
+		2,
+		1,
+		2,
+		2,
+		4,
+		1,
+		2,
+		4,
+		4,
+		2,
+		4,
+		4,
+		4,
+		2,
+		4,
+		6,
+		5,
+		2,
+		4,
+		6,
+		6,
+		2,
+		5,
+		8,
+		8,
+		4,
+		5,
+		8,
+		8,
+		4,
+		5,
+		8,
+		11,
+		4,
+		8,
+		10,
+		11,
+		4,
+		9,
+		12,
+		16,
+		4,
+		9,
+		16,
+		16,
+		6,
+		10,
+		12,
+		18,
+		6,
+		10,
+		17,
+		16,
+		6,
+		11,
+		16,
+		19,
+		6,
+		13,
+		18,
+		21,
+		7,
+		14,
+		21,
+		25,
+		8,
+		16,
+		20,
+		25,
+		8,
+		17,
+		23,
+		25,
+		9,
+		17,
+		23,
+		34,
+		9,
+		18,
+		25,
+		30,
+		10,
+		20,
+		27,
+		32,
+		12,
+		21,
+		29,
+		35,
+		12,
+		23,
+		34,
+		37,
+		12,
+		25,
+		34,
+		40,
+		13,
+		26,
+		35,
+		42,
+		14,
+		28,
+		38,
+		45,
+		15,
+		29,
+		40,
+		48,
+		16,
+		31,
+		43,
+		51,
+		17,
+		33,
+		45,
+		54,
+		18,
+		35,
+		48,
+		57,
+		19,
+		37,
+		51,
+		60,
+		19,
+		38,
+		53,
+		63,
+		20,
+		40,
+		56,
+		66,
+		21,
+		43,
+		59,
+		70,
+		22,
+		45,
+		62,
+		74,
+		24,
+		47,
+		65,
+		77,
+		25,
+		49,
+		68,
+		81
+	];
+	var EC_CODEWORDS_TABLE = [
+		7,
+		10,
+		13,
+		17,
+		10,
+		16,
+		22,
+		28,
+		15,
+		26,
+		36,
+		44,
+		20,
+		36,
+		52,
+		64,
+		26,
+		48,
+		72,
+		88,
+		36,
+		64,
+		96,
+		112,
+		40,
+		72,
+		108,
+		130,
+		48,
+		88,
+		132,
+		156,
+		60,
+		110,
+		160,
+		192,
+		72,
+		130,
+		192,
+		224,
+		80,
+		150,
+		224,
+		264,
+		96,
+		176,
+		260,
+		308,
+		104,
+		198,
+		288,
+		352,
+		120,
+		216,
+		320,
+		384,
+		132,
+		240,
+		360,
+		432,
+		144,
+		280,
+		408,
+		480,
+		168,
+		308,
+		448,
+		532,
+		180,
+		338,
+		504,
+		588,
+		196,
+		364,
+		546,
+		650,
+		224,
+		416,
+		600,
+		700,
+		224,
+		442,
+		644,
+		750,
+		252,
+		476,
+		690,
+		816,
+		270,
+		504,
+		750,
+		900,
+		300,
+		560,
+		810,
+		960,
+		312,
+		588,
+		870,
+		1050,
+		336,
+		644,
+		952,
+		1110,
+		360,
+		700,
+		1020,
+		1200,
+		390,
+		728,
+		1050,
+		1260,
+		420,
+		784,
+		1140,
+		1350,
+		450,
+		812,
+		1200,
+		1440,
+		480,
+		868,
+		1290,
+		1530,
+		510,
+		924,
+		1350,
+		1620,
+		540,
+		980,
+		1440,
+		1710,
+		570,
+		1036,
+		1530,
+		1800,
+		570,
+		1064,
+		1590,
+		1890,
+		600,
+		1120,
+		1680,
+		1980,
+		630,
+		1204,
+		1770,
+		2100,
+		660,
+		1260,
+		1860,
+		2220,
+		720,
+		1316,
+		1950,
+		2310,
+		750,
+		1372,
+		2040,
+		2430
+	];
+	/**
+	* Returns the number of error correction block that the QR Code should contain
+	* for the specified version and error correction level.
+	*
+	* @param  {Number} version              QR Code version
+	* @param  {Number} errorCorrectionLevel Error correction level
+	* @return {Number}                      Number of error correction blocks
+	*/
+	exports.getBlocksCount = function getBlocksCount(version, errorCorrectionLevel) {
+		switch (errorCorrectionLevel) {
+			case ECLevel.L: return EC_BLOCKS_TABLE[(version - 1) * 4 + 0];
+			case ECLevel.M: return EC_BLOCKS_TABLE[(version - 1) * 4 + 1];
+			case ECLevel.Q: return EC_BLOCKS_TABLE[(version - 1) * 4 + 2];
+			case ECLevel.H: return EC_BLOCKS_TABLE[(version - 1) * 4 + 3];
+			default: return;
+		}
+	};
+	/**
+	* Returns the number of error correction codewords to use for the specified
+	* version and error correction level.
+	*
+	* @param  {Number} version              QR Code version
+	* @param  {Number} errorCorrectionLevel Error correction level
+	* @return {Number}                      Number of error correction codewords
+	*/
+	exports.getTotalCodewordsCount = function getTotalCodewordsCount(version, errorCorrectionLevel) {
+		switch (errorCorrectionLevel) {
+			case ECLevel.L: return EC_CODEWORDS_TABLE[(version - 1) * 4 + 0];
+			case ECLevel.M: return EC_CODEWORDS_TABLE[(version - 1) * 4 + 1];
+			case ECLevel.Q: return EC_CODEWORDS_TABLE[(version - 1) * 4 + 2];
+			case ECLevel.H: return EC_CODEWORDS_TABLE[(version - 1) * 4 + 3];
+			default: return;
+		}
+	};
+}));
+// node_modules/qrcode/lib/core/galois-field.js
+var require_galois_field = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var EXP_TABLE = /* @__PURE__ */ new Uint8Array(512);
+	var LOG_TABLE = /* @__PURE__ */ new Uint8Array(256);
+	(function initTables() {
+		let x = 1;
+		for (let i = 0; i < 255; i++) {
+			EXP_TABLE[i] = x;
+			LOG_TABLE[x] = i;
+			x <<= 1;
+			if (x & 256) x ^= 285;
+		}
+		for (let i = 255; i < 512; i++) EXP_TABLE[i] = EXP_TABLE[i - 255];
+	})();
+	/**
+	* Returns log value of n inside Galois Field
+	*
+	* @param  {Number} n
+	* @return {Number}
+	*/
+	exports.log = function log(n) {
+		if (n < 1) throw new Error("log(" + n + ")");
+		return LOG_TABLE[n];
+	};
+	/**
+	* Returns anti-log value of n inside Galois Field
+	*
+	* @param  {Number} n
+	* @return {Number}
+	*/
+	exports.exp = function exp(n) {
+		return EXP_TABLE[n];
+	};
+	/**
+	* Multiplies two number inside Galois Field
+	*
+	* @param  {Number} x
+	* @param  {Number} y
+	* @return {Number}
+	*/
+	exports.mul = function mul(x, y) {
+		if (x === 0 || y === 0) return 0;
+		return EXP_TABLE[LOG_TABLE[x] + LOG_TABLE[y]];
+	};
+}));
+// node_modules/qrcode/lib/core/polynomial.js
+var require_polynomial = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var GF = require_galois_field();
+	/**
+	* Multiplies two polynomials inside Galois Field
+	*
+	* @param  {Uint8Array} p1 Polynomial
+	* @param  {Uint8Array} p2 Polynomial
+	* @return {Uint8Array}    Product of p1 and p2
+	*/
+	exports.mul = function mul(p1, p2) {
+		const coeff = new Uint8Array(p1.length + p2.length - 1);
+		for (let i = 0; i < p1.length; i++) for (let j = 0; j < p2.length; j++) coeff[i + j] ^= GF.mul(p1[i], p2[j]);
+		return coeff;
+	};
+	/**
+	* Calculate the remainder of polynomials division
+	*
+	* @param  {Uint8Array} divident Polynomial
+	* @param  {Uint8Array} divisor  Polynomial
+	* @return {Uint8Array}          Remainder
+	*/
+	exports.mod = function mod(divident, divisor) {
+		let result = new Uint8Array(divident);
+		while (result.length - divisor.length >= 0) {
+			const coeff = result[0];
+			for (let i = 0; i < divisor.length; i++) result[i] ^= GF.mul(divisor[i], coeff);
+			let offset = 0;
+			while (offset < result.length && result[offset] === 0) offset++;
+			result = result.slice(offset);
+		}
+		return result;
+	};
+	/**
+	* Generate an irreducible generator polynomial of specified degree
+	* (used by Reed-Solomon encoder)
+	*
+	* @param  {Number} degree Degree of the generator polynomial
+	* @return {Uint8Array}    Buffer containing polynomial coefficients
+	*/
+	exports.generateECPolynomial = function generateECPolynomial(degree) {
+		let poly = new Uint8Array([1]);
+		for (let i = 0; i < degree; i++) poly = exports.mul(poly, new Uint8Array([1, GF.exp(i)]));
+		return poly;
+	};
+}));
+// node_modules/qrcode/lib/core/reed-solomon-encoder.js
+var require_reed_solomon_encoder = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	var Polynomial = require_polynomial();
+	function ReedSolomonEncoder(degree) {
+		this.genPoly = void 0;
+		this.degree = degree;
+		if (this.degree) this.initialize(this.degree);
+	}
+	/**
+	* Initialize the encoder.
+	* The input param should correspond to the number of error correction codewords.
+	*
+	* @param  {Number} degree
+	*/
+	ReedSolomonEncoder.prototype.initialize = function initialize(degree) {
+		this.degree = degree;
+		this.genPoly = Polynomial.generateECPolynomial(this.degree);
+	};
+	/**
+	* Encodes a chunk of data
+	*
+	* @param  {Uint8Array} data Buffer containing input data
+	* @return {Uint8Array}      Buffer containing encoded data
+	*/
+	ReedSolomonEncoder.prototype.encode = function encode(data) {
+		if (!this.genPoly) throw new Error("Encoder not initialized");
+		const paddedData = new Uint8Array(data.length + this.degree);
+		paddedData.set(data);
+		const remainder = Polynomial.mod(paddedData, this.genPoly);
+		const start = this.degree - remainder.length;
+		if (start > 0) {
+			const buff = new Uint8Array(this.degree);
+			buff.set(remainder, start);
+			return buff;
+		}
+		return remainder;
+	};
+	module.exports = ReedSolomonEncoder;
+}));
+// node_modules/qrcode/lib/core/version-check.js
+var require_version_check = /* @__PURE__ */ __commonJSMin(((exports) => {
+	/**
+	* Check if QR Code version is valid
+	*
+	* @param  {Number}  version QR Code version
+	* @return {Boolean}         true if valid version, false otherwise
+	*/
+	exports.isValid = function isValid(version) {
+		return !isNaN(version) && version >= 1 && version <= 40;
+	};
+}));
+// node_modules/qrcode/lib/core/regex.js
+var require_regex = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var numeric = "[0-9]+";
+	var alphanumeric = "[A-Z $%*+\\-./:]+";
+	var kanji = "(?:[u3000-u303F]|[u3040-u309F]|[u30A0-u30FF]|[uFF00-uFFEF]|[u4E00-u9FAF]|[u2605-u2606]|[u2190-u2195]|u203B|[u2010u2015u2018u2019u2025u2026u201Cu201Du2225u2260]|[u0391-u0451]|[u00A7u00A8u00B1u00B4u00D7u00F7])+";
+	kanji = kanji.replace(/u/g, "\\u");
+	var byte = "(?:(?![A-Z0-9 $%*+\\-./:]|" + kanji + ")(?:.|[\r\n]))+";
+	exports.KANJI = new RegExp(kanji, "g");
+	exports.BYTE_KANJI = /* @__PURE__ */ new RegExp("[^A-Z0-9 $%*+\\-./:]+", "g");
+	exports.BYTE = new RegExp(byte, "g");
+	exports.NUMERIC = new RegExp(numeric, "g");
+	exports.ALPHANUMERIC = new RegExp(alphanumeric, "g");
+	var TEST_KANJI = new RegExp("^" + kanji + "$");
+	var TEST_NUMERIC = /* @__PURE__ */ new RegExp("^[0-9]+$");
+	var TEST_ALPHANUMERIC = /* @__PURE__ */ new RegExp("^[A-Z0-9 $%*+\\-./:]+$");
+	exports.testKanji = function testKanji(str) {
+		return TEST_KANJI.test(str);
+	};
+	exports.testNumeric = function testNumeric(str) {
+		return TEST_NUMERIC.test(str);
+	};
+	exports.testAlphanumeric = function testAlphanumeric(str) {
+		return TEST_ALPHANUMERIC.test(str);
+	};
+}));
+// node_modules/qrcode/lib/core/mode.js
+var require_mode = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var VersionCheck = require_version_check();
+	var Regex = require_regex();
+	/**
+	* Numeric mode encodes data from the decimal digit set (0 - 9)
+	* (byte values 30HEX to 39HEX).
+	* Normally, 3 data characters are represented by 10 bits.
+	*
+	* @type {Object}
+	*/
+	exports.NUMERIC = {
+		id: "Numeric",
+		bit: 1,
+		ccBits: [
+			10,
+			12,
+			14
+		]
+	};
+	/**
+	* Alphanumeric mode encodes data from a set of 45 characters,
+	* i.e. 10 numeric digits (0 - 9),
+	*      26 alphabetic characters (A - Z),
+	*   and 9 symbols (SP, $, %, *, +, -, ., /, :).
+	* Normally, two input characters are represented by 11 bits.
+	*
+	* @type {Object}
+	*/
+	exports.ALPHANUMERIC = {
+		id: "Alphanumeric",
+		bit: 2,
+		ccBits: [
+			9,
+			11,
+			13
+		]
+	};
+	/**
+	* In byte mode, data is encoded at 8 bits per character.
+	*
+	* @type {Object}
+	*/
+	exports.BYTE = {
+		id: "Byte",
+		bit: 4,
+		ccBits: [
+			8,
+			16,
+			16
+		]
+	};
+	/**
+	* The Kanji mode efficiently encodes Kanji characters in accordance with
+	* the Shift JIS system based on JIS X 0208.
+	* The Shift JIS values are shifted from the JIS X 0208 values.
+	* JIS X 0208 gives details of the shift coded representation.
+	* Each two-byte character value is compacted to a 13-bit binary codeword.
+	*
+	* @type {Object}
+	*/
+	exports.KANJI = {
+		id: "Kanji",
+		bit: 8,
+		ccBits: [
+			8,
+			10,
+			12
+		]
+	};
+	/**
+	* Mixed mode will contain a sequences of data in a combination of any of
+	* the modes described above
+	*
+	* @type {Object}
+	*/
+	exports.MIXED = { bit: -1 };
+	/**
+	* Returns the number of bits needed to store the data length
+	* according to QR Code specifications.
+	*
+	* @param  {Mode}   mode    Data mode
+	* @param  {Number} version QR Code version
+	* @return {Number}         Number of bits
+	*/
+	exports.getCharCountIndicator = function getCharCountIndicator(mode, version) {
+		if (!mode.ccBits) throw new Error("Invalid mode: " + mode);
+		if (!VersionCheck.isValid(version)) throw new Error("Invalid version: " + version);
+		if (version >= 1 && version < 10) return mode.ccBits[0];
+		else if (version < 27) return mode.ccBits[1];
+		return mode.ccBits[2];
+	};
+	/**
+	* Returns the most efficient mode to store the specified data
+	*
+	* @param  {String} dataStr Input data string
+	* @return {Mode}           Best mode
+	*/
+	exports.getBestModeForData = function getBestModeForData(dataStr) {
+		if (Regex.testNumeric(dataStr)) return exports.NUMERIC;
+		else if (Regex.testAlphanumeric(dataStr)) return exports.ALPHANUMERIC;
+		else if (Regex.testKanji(dataStr)) return exports.KANJI;
+		else return exports.BYTE;
+	};
+	/**
+	* Return mode name as string
+	*
+	* @param {Mode} mode Mode object
+	* @returns {String}  Mode name
+	*/
+	exports.toString = function toString(mode) {
+		if (mode && mode.id) return mode.id;
+		throw new Error("Invalid mode");
+	};
+	/**
+	* Check if input param is a valid mode object
+	*
+	* @param   {Mode}    mode Mode object
+	* @returns {Boolean} True if valid mode, false otherwise
+	*/
+	exports.isValid = function isValid(mode) {
+		return mode && mode.bit && mode.ccBits;
+	};
+	/**
+	* Get mode object from its name
+	*
+	* @param   {String} string Mode name
+	* @returns {Mode}          Mode object
+	*/
+	function fromString(string) {
+		if (typeof string !== "string") throw new Error("Param is not a string");
+		switch (string.toLowerCase()) {
+			case "numeric": return exports.NUMERIC;
+			case "alphanumeric": return exports.ALPHANUMERIC;
+			case "kanji": return exports.KANJI;
+			case "byte": return exports.BYTE;
+			default: throw new Error("Unknown mode: " + string);
+		}
+	}
+	/**
+	* Returns mode from a value.
+	* If value is not a valid mode, returns defaultValue
+	*
+	* @param  {Mode|String} value        Encoding mode
+	* @param  {Mode}        defaultValue Fallback value
+	* @return {Mode}                     Encoding mode
+	*/
+	exports.from = function from(value, defaultValue) {
+		if (exports.isValid(value)) return value;
+		try {
+			return fromString(value);
+		} catch (e) {
+			return defaultValue;
+		}
+	};
+}));
+// node_modules/qrcode/lib/core/version.js
+var require_version = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var Utils = require_utils$1();
+	var ECCode = require_error_correction_code();
+	var ECLevel = require_error_correction_level();
+	var Mode = require_mode();
+	var VersionCheck = require_version_check();
+	var G18 = 7973;
+	var G18_BCH = Utils.getBCHDigit(G18);
+	function getBestVersionForDataLength(mode, length, errorCorrectionLevel) {
+		for (let currentVersion = 1; currentVersion <= 40; currentVersion++) if (length <= exports.getCapacity(currentVersion, errorCorrectionLevel, mode)) return currentVersion;
+	}
+	function getReservedBitsCount(mode, version) {
+		return Mode.getCharCountIndicator(mode, version) + 4;
+	}
+	function getTotalBitsFromDataArray(segments, version) {
+		let totalBits = 0;
+		segments.forEach(function(data) {
+			const reservedBits = getReservedBitsCount(data.mode, version);
+			totalBits += reservedBits + data.getBitsLength();
+		});
+		return totalBits;
+	}
+	function getBestVersionForMixedData(segments, errorCorrectionLevel) {
+		for (let currentVersion = 1; currentVersion <= 40; currentVersion++) if (getTotalBitsFromDataArray(segments, currentVersion) <= exports.getCapacity(currentVersion, errorCorrectionLevel, Mode.MIXED)) return currentVersion;
+	}
+	/**
+	* Returns version number from a value.
+	* If value is not a valid version, returns defaultValue
+	*
+	* @param  {Number|String} value        QR Code version
+	* @param  {Number}        defaultValue Fallback value
+	* @return {Number}                     QR Code version number
+	*/
+	exports.from = function from(value, defaultValue) {
+		if (VersionCheck.isValid(value)) return parseInt(value, 10);
+		return defaultValue;
+	};
+	/**
+	* Returns how much data can be stored with the specified QR code version
+	* and error correction level
+	*
+	* @param  {Number} version              QR Code version (1-40)
+	* @param  {Number} errorCorrectionLevel Error correction level
+	* @param  {Mode}   mode                 Data mode
+	* @return {Number}                      Quantity of storable data
+	*/
+	exports.getCapacity = function getCapacity(version, errorCorrectionLevel, mode) {
+		if (!VersionCheck.isValid(version)) throw new Error("Invalid QR Code version");
+		if (typeof mode === "undefined") mode = Mode.BYTE;
+		const dataTotalCodewordsBits = (Utils.getSymbolTotalCodewords(version) - ECCode.getTotalCodewordsCount(version, errorCorrectionLevel)) * 8;
+		if (mode === Mode.MIXED) return dataTotalCodewordsBits;
+		const usableBits = dataTotalCodewordsBits - getReservedBitsCount(mode, version);
+		switch (mode) {
+			case Mode.NUMERIC: return Math.floor(usableBits / 10 * 3);
+			case Mode.ALPHANUMERIC: return Math.floor(usableBits / 11 * 2);
+			case Mode.KANJI: return Math.floor(usableBits / 13);
+			case Mode.BYTE:
+			default: return Math.floor(usableBits / 8);
+		}
+	};
+	/**
+	* Returns the minimum version needed to contain the amount of data
+	*
+	* @param  {Segment} data                    Segment of data
+	* @param  {Number} [errorCorrectionLevel=H] Error correction level
+	* @param  {Mode} mode                       Data mode
+	* @return {Number}                          QR Code version
+	*/
+	exports.getBestVersionForData = function getBestVersionForData(data, errorCorrectionLevel) {
+		let seg;
+		const ecl = ECLevel.from(errorCorrectionLevel, ECLevel.M);
+		if (Array.isArray(data)) {
+			if (data.length > 1) return getBestVersionForMixedData(data, ecl);
+			if (data.length === 0) return 1;
+			seg = data[0];
+		} else seg = data;
+		return getBestVersionForDataLength(seg.mode, seg.getLength(), ecl);
+	};
+	/**
+	* Returns version information with relative error correction bits
+	*
+	* The version information is included in QR Code symbols of version 7 or larger.
+	* It consists of an 18-bit sequence containing 6 data bits,
+	* with 12 error correction bits calculated using the (18, 6) Golay code.
+	*
+	* @param  {Number} version QR Code version
+	* @return {Number}         Encoded version info bits
+	*/
+	exports.getEncodedBits = function getEncodedBits(version) {
+		if (!VersionCheck.isValid(version) || version < 7) throw new Error("Invalid QR Code version");
+		let d = version << 12;
+		while (Utils.getBCHDigit(d) - G18_BCH >= 0) d ^= G18 << Utils.getBCHDigit(d) - G18_BCH;
+		return version << 12 | d;
+	};
+}));
+// node_modules/qrcode/lib/core/format-info.js
+var require_format_info = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var Utils = require_utils$1();
+	var G15 = 1335;
+	var G15_MASK = 21522;
+	var G15_BCH = Utils.getBCHDigit(G15);
+	/**
+	* Returns format information with relative error correction bits
+	*
+	* The format information is a 15-bit sequence containing 5 data bits,
+	* with 10 error correction bits calculated using the (15, 5) BCH code.
+	*
+	* @param  {Number} errorCorrectionLevel Error correction level
+	* @param  {Number} mask                 Mask pattern
+	* @return {Number}                      Encoded format information bits
+	*/
+	exports.getEncodedBits = function getEncodedBits(errorCorrectionLevel, mask) {
+		const data = errorCorrectionLevel.bit << 3 | mask;
+		let d = data << 10;
+		while (Utils.getBCHDigit(d) - G15_BCH >= 0) d ^= G15 << Utils.getBCHDigit(d) - G15_BCH;
+		return (data << 10 | d) ^ G15_MASK;
+	};
+}));
+// node_modules/qrcode/lib/core/numeric-data.js
+var require_numeric_data = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	var Mode = require_mode();
+	function NumericData(data) {
+		this.mode = Mode.NUMERIC;
+		this.data = data.toString();
+	}
+	NumericData.getBitsLength = function getBitsLength(length) {
+		return 10 * Math.floor(length / 3) + (length % 3 ? length % 3 * 3 + 1 : 0);
+	};
+	NumericData.prototype.getLength = function getLength() {
+		return this.data.length;
+	};
+	NumericData.prototype.getBitsLength = function getBitsLength() {
+		return NumericData.getBitsLength(this.data.length);
+	};
+	NumericData.prototype.write = function write(bitBuffer) {
+		let i, group, value;
+		for (i = 0; i + 3 <= this.data.length; i += 3) {
+			group = this.data.substr(i, 3);
+			value = parseInt(group, 10);
+			bitBuffer.put(value, 10);
+		}
+		const remainingNum = this.data.length - i;
+		if (remainingNum > 0) {
+			group = this.data.substr(i);
+			value = parseInt(group, 10);
+			bitBuffer.put(value, remainingNum * 3 + 1);
+		}
+	};
+	module.exports = NumericData;
+}));
+// node_modules/qrcode/lib/core/alphanumeric-data.js
+var require_alphanumeric_data = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	var Mode = require_mode();
+	/**
+	* Array of characters available in alphanumeric mode
+	*
+	* As per QR Code specification, to each character
+	* is assigned a value from 0 to 44 which in this case coincides
+	* with the array index
+	*
+	* @type {Array}
+	*/
+	var ALPHA_NUM_CHARS = [
+		"0",
+		"1",
+		"2",
+		"3",
+		"4",
+		"5",
+		"6",
+		"7",
+		"8",
+		"9",
+		"A",
+		"B",
+		"C",
+		"D",
+		"E",
+		"F",
+		"G",
+		"H",
+		"I",
+		"J",
+		"K",
+		"L",
+		"M",
+		"N",
+		"O",
+		"P",
+		"Q",
+		"R",
+		"S",
+		"T",
+		"U",
+		"V",
+		"W",
+		"X",
+		"Y",
+		"Z",
+		" ",
+		"$",
+		"%",
+		"*",
+		"+",
+		"-",
+		".",
+		"/",
+		":"
+	];
+	function AlphanumericData(data) {
+		this.mode = Mode.ALPHANUMERIC;
+		this.data = data;
+	}
+	AlphanumericData.getBitsLength = function getBitsLength(length) {
+		return 11 * Math.floor(length / 2) + 6 * (length % 2);
+	};
+	AlphanumericData.prototype.getLength = function getLength() {
+		return this.data.length;
+	};
+	AlphanumericData.prototype.getBitsLength = function getBitsLength() {
+		return AlphanumericData.getBitsLength(this.data.length);
+	};
+	AlphanumericData.prototype.write = function write(bitBuffer) {
+		let i = 0;
+		for (; i + 2 <= this.data.length; i += 2) {
+			let value = ALPHA_NUM_CHARS.indexOf(this.data[i]) * 45;
+			value += ALPHA_NUM_CHARS.indexOf(this.data[i + 1]);
+			bitBuffer.put(value, 11);
+		}
+		if (this.data.length % 2) bitBuffer.put(ALPHA_NUM_CHARS.indexOf(this.data[i]), 6);
+	};
+	module.exports = AlphanumericData;
+}));
+// node_modules/qrcode/lib/core/byte-data.js
+var require_byte_data = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	var Mode = require_mode();
+	function ByteData(data) {
+		this.mode = Mode.BYTE;
+		if (typeof data === "string") this.data = new TextEncoder().encode(data);
+		else this.data = new Uint8Array(data);
+	}
+	ByteData.getBitsLength = function getBitsLength(length) {
+		return length * 8;
+	};
+	ByteData.prototype.getLength = function getLength() {
+		return this.data.length;
+	};
+	ByteData.prototype.getBitsLength = function getBitsLength() {
+		return ByteData.getBitsLength(this.data.length);
+	};
+	ByteData.prototype.write = function(bitBuffer) {
+		for (let i = 0, l = this.data.length; i < l; i++) bitBuffer.put(this.data[i], 8);
+	};
+	module.exports = ByteData;
+}));
+// node_modules/qrcode/lib/core/kanji-data.js
+var require_kanji_data = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	var Mode = require_mode();
+	var Utils = require_utils$1();
+	function KanjiData(data) {
+		this.mode = Mode.KANJI;
+		this.data = data;
+	}
+	KanjiData.getBitsLength = function getBitsLength(length) {
+		return length * 13;
+	};
+	KanjiData.prototype.getLength = function getLength() {
+		return this.data.length;
+	};
+	KanjiData.prototype.getBitsLength = function getBitsLength() {
+		return KanjiData.getBitsLength(this.data.length);
+	};
+	KanjiData.prototype.write = function(bitBuffer) {
+		let i = 0;
+		for (; i < this.data.length; i++) {
+			let value = Utils.toSJIS(this.data[i]);
+			if (value >= 33088 && value <= 40956) value -= 33088;
+			else if (value >= 57408 && value <= 60351) value -= 49472;
+			else throw new Error("Invalid SJIS character: " + this.data[i] + "\nMake sure your charset is UTF-8");
+			value = (value >>> 8 & 255) * 192 + (value & 255);
+			bitBuffer.put(value, 13);
+		}
+	};
+	module.exports = KanjiData;
+}));
+// node_modules/dijkstrajs/dijkstra.js
+var require_dijkstra = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	/******************************************************************************
+	* Created 2008-08-19.
+	*
+	* Dijkstra path-finding functions. Adapted from the Dijkstar Python project.
+	*
+	* Copyright (C) 2008
+	*   Wyatt Baldwin <self@wyattbaldwin.com>
+	*   All rights reserved
+	*
+	* Licensed under the MIT license.
+	*
+	*   http://www.opensource.org/licenses/mit-license.php
+	*
+	* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+	* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+	* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+	* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+	* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+	* OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+	* THE SOFTWARE.
+	*****************************************************************************/
+	var dijkstra = {
+		single_source_shortest_paths: function(graph, s, d) {
+			var predecessors = {};
+			var costs = {};
+			costs[s] = 0;
+			var open = dijkstra.PriorityQueue.make();
+			open.push(s, 0);
+			var closest, u, v, cost_of_s_to_u, adjacent_nodes, cost_of_e, cost_of_s_to_u_plus_cost_of_e, cost_of_s_to_v, first_visit;
+			while (!open.empty()) {
+				closest = open.pop();
+				u = closest.value;
+				cost_of_s_to_u = closest.cost;
+				adjacent_nodes = graph[u] || {};
+				for (v in adjacent_nodes) if (adjacent_nodes.hasOwnProperty(v)) {
+					cost_of_e = adjacent_nodes[v];
+					cost_of_s_to_u_plus_cost_of_e = cost_of_s_to_u + cost_of_e;
+					cost_of_s_to_v = costs[v];
+					first_visit = typeof costs[v] === "undefined";
+					if (first_visit || cost_of_s_to_v > cost_of_s_to_u_plus_cost_of_e) {
+						costs[v] = cost_of_s_to_u_plus_cost_of_e;
+						open.push(v, cost_of_s_to_u_plus_cost_of_e);
+						predecessors[v] = u;
+					}
+				}
+			}
+			if (typeof d !== "undefined" && typeof costs[d] === "undefined") {
+				var msg = [
+					"Could not find a path from ",
+					s,
+					" to ",
+					d,
+					"."
+				].join("");
+				throw new Error(msg);
+			}
+			return predecessors;
+		},
+		extract_shortest_path_from_predecessor_list: function(predecessors, d) {
+			var nodes = [];
+			var u = d;
+			while (u) {
+				nodes.push(u);
+				predecessors[u];
+				u = predecessors[u];
+			}
+			nodes.reverse();
+			return nodes;
+		},
+		find_path: function(graph, s, d) {
+			var predecessors = dijkstra.single_source_shortest_paths(graph, s, d);
+			return dijkstra.extract_shortest_path_from_predecessor_list(predecessors, d);
+		},
+		/**
+		* A very naive priority queue implementation.
+		*/
+		PriorityQueue: {
+			make: function(opts) {
+				var T = dijkstra.PriorityQueue, t = {}, key;
+				opts = opts || {};
+				for (key in T) if (T.hasOwnProperty(key)) t[key] = T[key];
+				t.queue = [];
+				t.sorter = opts.sorter || T.default_sorter;
+				return t;
+			},
+			default_sorter: function(a, b) {
+				return a.cost - b.cost;
+			},
+			/**
+			* Add a new item to the queue and ensure the highest priority element
+			* is at the front of the queue.
+			*/
+			push: function(value, cost) {
+				var item = {
+					value,
+					cost
+				};
+				this.queue.push(item);
+				this.queue.sort(this.sorter);
+			},
+			/**
+			* Return the highest priority element in the queue.
+			*/
+			pop: function() {
+				return this.queue.shift();
+			},
+			empty: function() {
+				return this.queue.length === 0;
+			}
+		}
+	};
+	if (typeof module !== "undefined") module.exports = dijkstra;
+}));
+// node_modules/qrcode/lib/core/segments.js
+var require_segments = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var Mode = require_mode();
+	var NumericData = require_numeric_data();
+	var AlphanumericData = require_alphanumeric_data();
+	var ByteData = require_byte_data();
+	var KanjiData = require_kanji_data();
+	var Regex = require_regex();
+	var Utils = require_utils$1();
+	var dijkstra = require_dijkstra();
+	/**
+	* Returns UTF8 byte length
+	*
+	* @param  {String} str Input string
+	* @return {Number}     Number of byte
+	*/
+	function getStringByteLength(str) {
+		return unescape(encodeURIComponent(str)).length;
+	}
+	/**
+	* Get a list of segments of the specified mode
+	* from a string
+	*
+	* @param  {Mode}   mode Segment mode
+	* @param  {String} str  String to process
+	* @return {Array}       Array of object with segments data
+	*/
+	function getSegments(regex, mode, str) {
+		const segments = [];
+		let result;
+		while ((result = regex.exec(str)) !== null) segments.push({
+			data: result[0],
+			index: result.index,
+			mode,
+			length: result[0].length
+		});
+		return segments;
+	}
+	/**
+	* Extracts a series of segments with the appropriate
+	* modes from a string
+	*
+	* @param  {String} dataStr Input string
+	* @return {Array}          Array of object with segments data
+	*/
+	function getSegmentsFromString(dataStr) {
+		const numSegs = getSegments(Regex.NUMERIC, Mode.NUMERIC, dataStr);
+		const alphaNumSegs = getSegments(Regex.ALPHANUMERIC, Mode.ALPHANUMERIC, dataStr);
+		let byteSegs;
+		let kanjiSegs;
+		if (Utils.isKanjiModeEnabled()) {
+			byteSegs = getSegments(Regex.BYTE, Mode.BYTE, dataStr);
+			kanjiSegs = getSegments(Regex.KANJI, Mode.KANJI, dataStr);
+		} else {
+			byteSegs = getSegments(Regex.BYTE_KANJI, Mode.BYTE, dataStr);
+			kanjiSegs = [];
+		}
+		return numSegs.concat(alphaNumSegs, byteSegs, kanjiSegs).sort(function(s1, s2) {
+			return s1.index - s2.index;
+		}).map(function(obj) {
+			return {
+				data: obj.data,
+				mode: obj.mode,
+				length: obj.length
+			};
+		});
+	}
+	/**
+	* Returns how many bits are needed to encode a string of
+	* specified length with the specified mode
+	*
+	* @param  {Number} length String length
+	* @param  {Mode} mode     Segment mode
+	* @return {Number}        Bit length
+	*/
+	function getSegmentBitsLength(length, mode) {
+		switch (mode) {
+			case Mode.NUMERIC: return NumericData.getBitsLength(length);
+			case Mode.ALPHANUMERIC: return AlphanumericData.getBitsLength(length);
+			case Mode.KANJI: return KanjiData.getBitsLength(length);
+			case Mode.BYTE: return ByteData.getBitsLength(length);
+		}
+	}
+	/**
+	* Merges adjacent segments which have the same mode
+	*
+	* @param  {Array} segs Array of object with segments data
+	* @return {Array}      Array of object with segments data
+	*/
+	function mergeSegments(segs) {
+		return segs.reduce(function(acc, curr) {
+			const prevSeg = acc.length - 1 >= 0 ? acc[acc.length - 1] : null;
+			if (prevSeg && prevSeg.mode === curr.mode) {
+				acc[acc.length - 1].data += curr.data;
+				return acc;
+			}
+			acc.push(curr);
+			return acc;
+		}, []);
+	}
+	/**
+	* Generates a list of all possible nodes combination which
+	* will be used to build a segments graph.
+	*
+	* Nodes are divided by groups. Each group will contain a list of all the modes
+	* in which is possible to encode the given text.
+	*
+	* For example the text '12345' can be encoded as Numeric, Alphanumeric or Byte.
+	* The group for '12345' will contain then 3 objects, one for each
+	* possible encoding mode.
+	*
+	* Each node represents a possible segment.
+	*
+	* @param  {Array} segs Array of object with segments data
+	* @return {Array}      Array of object with segments data
+	*/
+	function buildNodes(segs) {
+		const nodes = [];
+		for (let i = 0; i < segs.length; i++) {
+			const seg = segs[i];
+			switch (seg.mode) {
+				case Mode.NUMERIC:
+					nodes.push([
+						seg,
+						{
+							data: seg.data,
+							mode: Mode.ALPHANUMERIC,
+							length: seg.length
+						},
+						{
+							data: seg.data,
+							mode: Mode.BYTE,
+							length: seg.length
+						}
+					]);
+					break;
+				case Mode.ALPHANUMERIC:
+					nodes.push([seg, {
+						data: seg.data,
+						mode: Mode.BYTE,
+						length: seg.length
+					}]);
+					break;
+				case Mode.KANJI:
+					nodes.push([seg, {
+						data: seg.data,
+						mode: Mode.BYTE,
+						length: getStringByteLength(seg.data)
+					}]);
+					break;
+				case Mode.BYTE: nodes.push([{
+					data: seg.data,
+					mode: Mode.BYTE,
+					length: getStringByteLength(seg.data)
+				}]);
+			}
+		}
+		return nodes;
+	}
+	/**
+	* Builds a graph from a list of nodes.
+	* All segments in each node group will be connected with all the segments of
+	* the next group and so on.
+	*
+	* At each connection will be assigned a weight depending on the
+	* segment's byte length.
+	*
+	* @param  {Array} nodes    Array of object with segments data
+	* @param  {Number} version QR Code version
+	* @return {Object}         Graph of all possible segments
+	*/
+	function buildGraph(nodes, version) {
+		const table = {};
+		const graph = { start: {} };
+		let prevNodeIds = ["start"];
+		for (let i = 0; i < nodes.length; i++) {
+			const nodeGroup = nodes[i];
+			const currentNodeIds = [];
+			for (let j = 0; j < nodeGroup.length; j++) {
+				const node = nodeGroup[j];
+				const key = "" + i + j;
+				currentNodeIds.push(key);
+				table[key] = {
+					node,
+					lastCount: 0
+				};
+				graph[key] = {};
+				for (let n = 0; n < prevNodeIds.length; n++) {
+					const prevNodeId = prevNodeIds[n];
+					if (table[prevNodeId] && table[prevNodeId].node.mode === node.mode) {
+						graph[prevNodeId][key] = getSegmentBitsLength(table[prevNodeId].lastCount + node.length, node.mode) - getSegmentBitsLength(table[prevNodeId].lastCount, node.mode);
+						table[prevNodeId].lastCount += node.length;
+					} else {
+						if (table[prevNodeId]) table[prevNodeId].lastCount = node.length;
+						graph[prevNodeId][key] = getSegmentBitsLength(node.length, node.mode) + 4 + Mode.getCharCountIndicator(node.mode, version);
+					}
+				}
+			}
+			prevNodeIds = currentNodeIds;
+		}
+		for (let n = 0; n < prevNodeIds.length; n++) graph[prevNodeIds[n]].end = 0;
+		return {
+			map: graph,
+			table
+		};
+	}
+	/**
+	* Builds a segment from a specified data and mode.
+	* If a mode is not specified, the more suitable will be used.
+	*
+	* @param  {String} data             Input data
+	* @param  {Mode | String} modesHint Data mode
+	* @return {Segment}                 Segment
+	*/
+	function buildSingleSegment(data, modesHint) {
+		let mode;
+		const bestMode = Mode.getBestModeForData(data);
+		mode = Mode.from(modesHint, bestMode);
+		if (mode !== Mode.BYTE && mode.bit < bestMode.bit) throw new Error("\"" + data + "\" cannot be encoded with mode " + Mode.toString(mode) + ".\n Suggested mode is: " + Mode.toString(bestMode));
+		if (mode === Mode.KANJI && !Utils.isKanjiModeEnabled()) mode = Mode.BYTE;
+		switch (mode) {
+			case Mode.NUMERIC: return new NumericData(data);
+			case Mode.ALPHANUMERIC: return new AlphanumericData(data);
+			case Mode.KANJI: return new KanjiData(data);
+			case Mode.BYTE: return new ByteData(data);
+		}
+	}
+	/**
+	* Builds a list of segments from an array.
+	* Array can contain Strings or Objects with segment's info.
+	*
+	* For each item which is a string, will be generated a segment with the given
+	* string and the more appropriate encoding mode.
+	*
+	* For each item which is an object, will be generated a segment with the given
+	* data and mode.
+	* Objects must contain at least the property "data".
+	* If property "mode" is not present, the more suitable mode will be used.
+	*
+	* @param  {Array} array Array of objects with segments data
+	* @return {Array}       Array of Segments
+	*/
+	exports.fromArray = function fromArray(array) {
+		return array.reduce(function(acc, seg) {
+			if (typeof seg === "string") acc.push(buildSingleSegment(seg, null));
+			else if (seg.data) acc.push(buildSingleSegment(seg.data, seg.mode));
+			return acc;
+		}, []);
+	};
+	/**
+	* Builds an optimized sequence of segments from a string,
+	* which will produce the shortest possible bitstream.
+	*
+	* @param  {String} data    Input string
+	* @param  {Number} version QR Code version
+	* @return {Array}          Array of segments
+	*/
+	exports.fromString = function fromString(data, version) {
+		const graph = buildGraph(buildNodes(getSegmentsFromString(data, Utils.isKanjiModeEnabled())), version);
+		const path = dijkstra.find_path(graph.map, "start", "end");
+		const optimizedSegs = [];
+		for (let i = 1; i < path.length - 1; i++) optimizedSegs.push(graph.table[path[i]].node);
+		return exports.fromArray(mergeSegments(optimizedSegs));
+	};
+	/**
+	* Splits a string in various segments with the modes which
+	* best represent their content.
+	* The produced segments are far from being optimized.
+	* The output of this function is only used to estimate a QR Code version
+	* which may contain the data.
+	*
+	* @param  {string} data Input string
+	* @return {Array}       Array of segments
+	*/
+	exports.rawSplit = function rawSplit(data) {
+		return exports.fromArray(getSegmentsFromString(data, Utils.isKanjiModeEnabled()));
+	};
+}));
+// node_modules/qrcode/lib/core/qrcode.js
+var require_qrcode = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var Utils = require_utils$1();
+	var ECLevel = require_error_correction_level();
+	var BitBuffer = require_bit_buffer();
+	var BitMatrix = require_bit_matrix();
+	var AlignmentPattern = require_alignment_pattern();
+	var FinderPattern = require_finder_pattern();
+	var MaskPattern = require_mask_pattern();
+	var ECCode = require_error_correction_code();
+	var ReedSolomonEncoder = require_reed_solomon_encoder();
+	var Version = require_version();
+	var FormatInfo = require_format_info();
+	var Mode = require_mode();
+	var Segments = require_segments();
+	/**
+	* QRCode for JavaScript
+	*
+	* modified by Ryan Day for nodejs support
+	* Copyright (c) 2011 Ryan Day
+	*
+	* Licensed under the MIT license:
+	*   http://www.opensource.org/licenses/mit-license.php
+	*
+	//---------------------------------------------------------------------
+	// QRCode for JavaScript
+	//
+	// Copyright (c) 2009 Kazuhiko Arase
+	//
+	// URL: http://www.d-project.com/
+	//
+	// Licensed under the MIT license:
+	//   http://www.opensource.org/licenses/mit-license.php
+	//
+	// The word "QR Code" is registered trademark of
+	// DENSO WAVE INCORPORATED
+	//   http://www.denso-wave.com/qrcode/faqpatent-e.html
+	//
+	//---------------------------------------------------------------------
+	*/
+	/**
+	* Add finder patterns bits to matrix
+	*
+	* @param  {BitMatrix} matrix  Modules matrix
+	* @param  {Number}    version QR Code version
+	*/
+	function setupFinderPattern(matrix, version) {
+		const size = matrix.size;
+		const pos = FinderPattern.getPositions(version);
+		for (let i = 0; i < pos.length; i++) {
+			const row = pos[i][0];
+			const col = pos[i][1];
+			for (let r = -1; r <= 7; r++) {
+				if (row + r <= -1 || size <= row + r) continue;
+				for (let c = -1; c <= 7; c++) {
+					if (col + c <= -1 || size <= col + c) continue;
+					if (r >= 0 && r <= 6 && (c === 0 || c === 6) || c >= 0 && c <= 6 && (r === 0 || r === 6) || r >= 2 && r <= 4 && c >= 2 && c <= 4) matrix.set(row + r, col + c, true, true);
+					else matrix.set(row + r, col + c, false, true);
+				}
+			}
+		}
+	}
+	/**
+	* Add timing pattern bits to matrix
+	*
+	* Note: this function must be called before {@link setupAlignmentPattern}
+	*
+	* @param  {BitMatrix} matrix Modules matrix
+	*/
+	function setupTimingPattern(matrix) {
+		const size = matrix.size;
+		for (let r = 8; r < size - 8; r++) {
+			const value = r % 2 === 0;
+			matrix.set(r, 6, value, true);
+			matrix.set(6, r, value, true);
+		}
+	}
+	/**
+	* Add alignment patterns bits to matrix
+	*
+	* Note: this function must be called after {@link setupTimingPattern}
+	*
+	* @param  {BitMatrix} matrix  Modules matrix
+	* @param  {Number}    version QR Code version
+	*/
+	function setupAlignmentPattern(matrix, version) {
+		const pos = AlignmentPattern.getPositions(version);
+		for (let i = 0; i < pos.length; i++) {
+			const row = pos[i][0];
+			const col = pos[i][1];
+			for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++) if (r === -2 || r === 2 || c === -2 || c === 2 || r === 0 && c === 0) matrix.set(row + r, col + c, true, true);
+			else matrix.set(row + r, col + c, false, true);
+		}
+	}
+	/**
+	* Add version info bits to matrix
+	*
+	* @param  {BitMatrix} matrix  Modules matrix
+	* @param  {Number}    version QR Code version
+	*/
+	function setupVersionInfo(matrix, version) {
+		const size = matrix.size;
+		const bits = Version.getEncodedBits(version);
+		let row, col, mod;
+		for (let i = 0; i < 18; i++) {
+			row = Math.floor(i / 3);
+			col = i % 3 + size - 8 - 3;
+			mod = (bits >> i & 1) === 1;
+			matrix.set(row, col, mod, true);
+			matrix.set(col, row, mod, true);
+		}
+	}
+	/**
+	* Add format info bits to matrix
+	*
+	* @param  {BitMatrix} matrix               Modules matrix
+	* @param  {ErrorCorrectionLevel}    errorCorrectionLevel Error correction level
+	* @param  {Number}    maskPattern          Mask pattern reference value
+	*/
+	function setupFormatInfo(matrix, errorCorrectionLevel, maskPattern) {
+		const size = matrix.size;
+		const bits = FormatInfo.getEncodedBits(errorCorrectionLevel, maskPattern);
+		let i, mod;
+		for (i = 0; i < 15; i++) {
+			mod = (bits >> i & 1) === 1;
+			if (i < 6) matrix.set(i, 8, mod, true);
+			else if (i < 8) matrix.set(i + 1, 8, mod, true);
+			else matrix.set(size - 15 + i, 8, mod, true);
+			if (i < 8) matrix.set(8, size - i - 1, mod, true);
+			else if (i < 9) matrix.set(8, 15 - i - 1 + 1, mod, true);
+			else matrix.set(8, 15 - i - 1, mod, true);
+		}
+		matrix.set(size - 8, 8, 1, true);
+	}
+	/**
+	* Add encoded data bits to matrix
+	*
+	* @param  {BitMatrix}  matrix Modules matrix
+	* @param  {Uint8Array} data   Data codewords
+	*/
+	function setupData(matrix, data) {
+		const size = matrix.size;
+		let inc = -1;
+		let row = size - 1;
+		let bitIndex = 7;
+		let byteIndex = 0;
+		for (let col = size - 1; col > 0; col -= 2) {
+			if (col === 6) col--;
+			while (true) {
+				for (let c = 0; c < 2; c++) if (!matrix.isReserved(row, col - c)) {
+					let dark = false;
+					if (byteIndex < data.length) dark = (data[byteIndex] >>> bitIndex & 1) === 1;
+					matrix.set(row, col - c, dark);
+					bitIndex--;
+					if (bitIndex === -1) {
+						byteIndex++;
+						bitIndex = 7;
+					}
+				}
+				row += inc;
+				if (row < 0 || size <= row) {
+					row -= inc;
+					inc = -inc;
+					break;
+				}
+			}
+		}
+	}
+	/**
+	* Create encoded codewords from data input
+	*
+	* @param  {Number}   version              QR Code version
+	* @param  {ErrorCorrectionLevel}   errorCorrectionLevel Error correction level
+	* @param  {ByteData} data                 Data input
+	* @return {Uint8Array}                    Buffer containing encoded codewords
+	*/
+	function createData(version, errorCorrectionLevel, segments) {
+		const buffer = new BitBuffer();
+		segments.forEach(function(data) {
+			buffer.put(data.mode.bit, 4);
+			buffer.put(data.getLength(), Mode.getCharCountIndicator(data.mode, version));
+			data.write(buffer);
+		});
+		const dataTotalCodewordsBits = (Utils.getSymbolTotalCodewords(version) - ECCode.getTotalCodewordsCount(version, errorCorrectionLevel)) * 8;
+		if (buffer.getLengthInBits() + 4 <= dataTotalCodewordsBits) buffer.put(0, 4);
+		while (buffer.getLengthInBits() % 8 !== 0) buffer.putBit(0);
+		const remainingByte = (dataTotalCodewordsBits - buffer.getLengthInBits()) / 8;
+		for (let i = 0; i < remainingByte; i++) buffer.put(i % 2 ? 17 : 236, 8);
+		return createCodewords(buffer, version, errorCorrectionLevel);
+	}
+	/**
+	* Encode input data with Reed-Solomon and return codewords with
+	* relative error correction bits
+	*
+	* @param  {BitBuffer} bitBuffer            Data to encode
+	* @param  {Number}    version              QR Code version
+	* @param  {ErrorCorrectionLevel} errorCorrectionLevel Error correction level
+	* @return {Uint8Array}                     Buffer containing encoded codewords
+	*/
+	function createCodewords(bitBuffer, version, errorCorrectionLevel) {
+		const totalCodewords = Utils.getSymbolTotalCodewords(version);
+		const dataTotalCodewords = totalCodewords - ECCode.getTotalCodewordsCount(version, errorCorrectionLevel);
+		const ecTotalBlocks = ECCode.getBlocksCount(version, errorCorrectionLevel);
+		const blocksInGroup1 = ecTotalBlocks - totalCodewords % ecTotalBlocks;
+		const totalCodewordsInGroup1 = Math.floor(totalCodewords / ecTotalBlocks);
+		const dataCodewordsInGroup1 = Math.floor(dataTotalCodewords / ecTotalBlocks);
+		const dataCodewordsInGroup2 = dataCodewordsInGroup1 + 1;
+		const ecCount = totalCodewordsInGroup1 - dataCodewordsInGroup1;
+		const rs = new ReedSolomonEncoder(ecCount);
+		let offset = 0;
+		const dcData = new Array(ecTotalBlocks);
+		const ecData = new Array(ecTotalBlocks);
+		let maxDataSize = 0;
+		const buffer = new Uint8Array(bitBuffer.buffer);
+		for (let b = 0; b < ecTotalBlocks; b++) {
+			const dataSize = b < blocksInGroup1 ? dataCodewordsInGroup1 : dataCodewordsInGroup2;
+			dcData[b] = buffer.slice(offset, offset + dataSize);
+			ecData[b] = rs.encode(dcData[b]);
+			offset += dataSize;
+			maxDataSize = Math.max(maxDataSize, dataSize);
+		}
+		const data = new Uint8Array(totalCodewords);
+		let index = 0;
+		let i, r;
+		for (i = 0; i < maxDataSize; i++) for (r = 0; r < ecTotalBlocks; r++) if (i < dcData[r].length) data[index++] = dcData[r][i];
+		for (i = 0; i < ecCount; i++) for (r = 0; r < ecTotalBlocks; r++) data[index++] = ecData[r][i];
+		return data;
+	}
+	/**
+	* Build QR Code symbol
+	*
+	* @param  {String} data                 Input string
+	* @param  {Number} version              QR Code version
+	* @param  {ErrorCorretionLevel} errorCorrectionLevel Error level
+	* @param  {MaskPattern} maskPattern     Mask pattern
+	* @return {Object}                      Object containing symbol data
+	*/
+	function createSymbol(data, version, errorCorrectionLevel, maskPattern) {
+		let segments;
+		if (Array.isArray(data)) segments = Segments.fromArray(data);
+		else if (typeof data === "string") {
+			let estimatedVersion = version;
+			if (!estimatedVersion) {
+				const rawSegments = Segments.rawSplit(data);
+				estimatedVersion = Version.getBestVersionForData(rawSegments, errorCorrectionLevel);
+			}
+			segments = Segments.fromString(data, estimatedVersion || 40);
+		} else throw new Error("Invalid data");
+		const bestVersion = Version.getBestVersionForData(segments, errorCorrectionLevel);
+		if (!bestVersion) throw new Error("The amount of data is too big to be stored in a QR Code");
+		if (!version) version = bestVersion;
+		else if (version < bestVersion) throw new Error("\nThe chosen QR Code version cannot contain this amount of data.\nMinimum version required to store current data is: " + bestVersion + ".\n");
+		const dataBits = createData(version, errorCorrectionLevel, segments);
+		const modules = new BitMatrix(Utils.getSymbolSize(version));
+		setupFinderPattern(modules, version);
+		setupTimingPattern(modules);
+		setupAlignmentPattern(modules, version);
+		setupFormatInfo(modules, errorCorrectionLevel, 0);
+		if (version >= 7) setupVersionInfo(modules, version);
+		setupData(modules, dataBits);
+		if (isNaN(maskPattern)) maskPattern = MaskPattern.getBestMask(modules, setupFormatInfo.bind(null, modules, errorCorrectionLevel));
+		MaskPattern.applyMask(maskPattern, modules);
+		setupFormatInfo(modules, errorCorrectionLevel, maskPattern);
+		return {
+			modules,
+			version,
+			errorCorrectionLevel,
+			maskPattern,
+			segments
+		};
+	}
+	/**
+	* QR Code
+	*
+	* @param {String | Array} data                 Input data
+	* @param {Object} options                      Optional configurations
+	* @param {Number} options.version              QR Code version
+	* @param {String} options.errorCorrectionLevel Error correction level
+	* @param {Function} options.toSJISFunc         Helper func to convert utf8 to sjis
+	*/
+	exports.create = function create(data, options) {
+		if (typeof data === "undefined" || data === "") throw new Error("No input text");
+		let errorCorrectionLevel = ECLevel.M;
+		let version;
+		let mask;
+		if (typeof options !== "undefined") {
+			errorCorrectionLevel = ECLevel.from(options.errorCorrectionLevel, ECLevel.M);
+			version = Version.from(options.version);
+			mask = MaskPattern.from(options.maskPattern);
+			if (options.toSJISFunc) Utils.setToSJISFunction(options.toSJISFunc);
+		}
+		return createSymbol(data, version, errorCorrectionLevel, mask);
+	};
+}));
+// node_modules/qrcode/lib/renderer/utils.js
+var require_utils = /* @__PURE__ */ __commonJSMin(((exports) => {
+	function hex2rgba(hex) {
+		if (typeof hex === "number") hex = hex.toString();
+		if (typeof hex !== "string") throw new Error("Color should be defined as hex string");
+		let hexCode = hex.slice().replace("#", "").split("");
+		if (hexCode.length < 3 || hexCode.length === 5 || hexCode.length > 8) throw new Error("Invalid hex color: " + hex);
+		if (hexCode.length === 3 || hexCode.length === 4) hexCode = Array.prototype.concat.apply([], hexCode.map(function(c) {
+			return [c, c];
+		}));
+		if (hexCode.length === 6) hexCode.push("F", "F");
+		const hexValue = parseInt(hexCode.join(""), 16);
+		return {
+			r: hexValue >> 24 & 255,
+			g: hexValue >> 16 & 255,
+			b: hexValue >> 8 & 255,
+			a: hexValue & 255,
+			hex: "#" + hexCode.slice(0, 6).join("")
+		};
+	}
+	exports.getOptions = function getOptions(options) {
+		if (!options) options = {};
+		if (!options.color) options.color = {};
+		const margin = typeof options.margin === "undefined" || options.margin === null || options.margin < 0 ? 4 : options.margin;
+		const width = options.width && options.width >= 21 ? options.width : void 0;
+		const scale = options.scale || 4;
+		return {
+			width,
+			scale: width ? 4 : scale,
+			margin,
+			color: {
+				dark: hex2rgba(options.color.dark || "#000000ff"),
+				light: hex2rgba(options.color.light || "#ffffffff")
+			},
+			type: options.type,
+			rendererOpts: options.rendererOpts || {}
+		};
+	};
+	exports.getScale = function getScale(qrSize, opts) {
+		return opts.width && opts.width >= qrSize + opts.margin * 2 ? opts.width / (qrSize + opts.margin * 2) : opts.scale;
+	};
+	exports.getImageWidth = function getImageWidth(qrSize, opts) {
+		const scale = exports.getScale(qrSize, opts);
+		return Math.floor((qrSize + opts.margin * 2) * scale);
+	};
+	exports.qrToImageData = function qrToImageData(imgData, qr, opts) {
+		const size = qr.modules.size;
+		const data = qr.modules.data;
+		const scale = exports.getScale(size, opts);
+		const symbolSize = Math.floor((size + opts.margin * 2) * scale);
+		const scaledMargin = opts.margin * scale;
+		const palette = [opts.color.light, opts.color.dark];
+		for (let i = 0; i < symbolSize; i++) for (let j = 0; j < symbolSize; j++) {
+			let posDst = (i * symbolSize + j) * 4;
+			let pxColor = opts.color.light;
+			if (i >= scaledMargin && j >= scaledMargin && i < symbolSize - scaledMargin && j < symbolSize - scaledMargin) {
+				const iSrc = Math.floor((i - scaledMargin) / scale);
+				const jSrc = Math.floor((j - scaledMargin) / scale);
+				pxColor = palette[data[iSrc * size + jSrc] ? 1 : 0];
+			}
+			imgData[posDst++] = pxColor.r;
+			imgData[posDst++] = pxColor.g;
+			imgData[posDst++] = pxColor.b;
+			imgData[posDst] = pxColor.a;
+		}
+	};
+}));
+// node_modules/qrcode/lib/renderer/canvas.js
+var require_canvas = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var Utils = require_utils();
+	function clearCanvas(ctx, canvas, size) {
+		ctx.clearRect(0, 0, canvas.width, canvas.height);
+		if (!canvas.style) canvas.style = {};
+		canvas.height = size;
+		canvas.width = size;
+		canvas.style.height = size + "px";
+		canvas.style.width = size + "px";
+	}
+	function getCanvasElement() {
+		try {
+			return document.createElement("canvas");
+		} catch (e) {
+			throw new Error("You need to specify a canvas element");
+		}
+	}
+	exports.render = function render(qrData, canvas, options) {
+		let opts = options;
+		let canvasEl = canvas;
+		if (typeof opts === "undefined" && (!canvas || !canvas.getContext)) {
+			opts = canvas;
+			canvas = void 0;
+		}
+		if (!canvas) canvasEl = getCanvasElement();
+		opts = Utils.getOptions(opts);
+		const size = Utils.getImageWidth(qrData.modules.size, opts);
+		const ctx = canvasEl.getContext("2d");
+		const image = ctx.createImageData(size, size);
+		Utils.qrToImageData(image.data, qrData, opts);
+		clearCanvas(ctx, canvasEl, size);
+		ctx.putImageData(image, 0, 0);
+		return canvasEl;
+	};
+	exports.renderToDataURL = function renderToDataURL(qrData, canvas, options) {
+		let opts = options;
+		if (typeof opts === "undefined" && (!canvas || !canvas.getContext)) {
+			opts = canvas;
+			canvas = void 0;
+		}
+		if (!opts) opts = {};
+		const canvasEl = exports.render(qrData, canvas, opts);
+		const type = opts.type || "image/png";
+		const rendererOpts = opts.rendererOpts || {};
+		return canvasEl.toDataURL(type, rendererOpts.quality);
+	};
+}));
+// node_modules/qrcode/lib/renderer/svg-tag.js
+var require_svg_tag = /* @__PURE__ */ __commonJSMin(((exports) => {
+	var Utils = require_utils();
+	function getColorAttrib(color, attrib) {
+		const alpha = color.a / 255;
+		const str = attrib + "=\"" + color.hex + "\"";
+		return alpha < 1 ? str + " " + attrib + "-opacity=\"" + alpha.toFixed(2).slice(1) + "\"" : str;
+	}
+	function svgCmd(cmd, x, y) {
+		let str = cmd + x;
+		if (typeof y !== "undefined") str += " " + y;
+		return str;
+	}
+	function qrToPath(data, size, margin) {
+		let path = "";
+		let moveBy = 0;
+		let newRow = false;
+		let lineLength = 0;
+		for (let i = 0; i < data.length; i++) {
+			const col = Math.floor(i % size);
+			const row = Math.floor(i / size);
+			if (!col && !newRow) newRow = true;
+			if (data[i]) {
+				lineLength++;
+				if (!(i > 0 && col > 0 && data[i - 1])) {
+					path += newRow ? svgCmd("M", col + margin, .5 + row + margin) : svgCmd("m", moveBy, 0);
+					moveBy = 0;
+					newRow = false;
+				}
+				if (!(col + 1 < size && data[i + 1])) {
+					path += svgCmd("h", lineLength);
+					lineLength = 0;
+				}
+			} else moveBy++;
+		}
+		return path;
+	}
+	exports.render = function render(qrData, options, cb) {
+		const opts = Utils.getOptions(options);
+		const size = qrData.modules.size;
+		const data = qrData.modules.data;
+		const qrcodesize = size + opts.margin * 2;
+		const bg = !opts.color.light.a ? "" : "<path " + getColorAttrib(opts.color.light, "fill") + " d=\"M0 0h" + qrcodesize + "v" + qrcodesize + "H0z\"/>";
+		const path = "<path " + getColorAttrib(opts.color.dark, "stroke") + " d=\"" + qrToPath(data, size, opts.margin) + "\"/>";
+		const viewBox = "viewBox=\"0 0 " + qrcodesize + " " + qrcodesize + "\"";
+		const svgTag = "<svg xmlns=\"http://www.w3.org/2000/svg\" " + (!opts.width ? "" : "width=\"" + opts.width + "\" height=\"" + opts.width + "\" ") + viewBox + " shape-rendering=\"crispEdges\">" + bg + path + "</svg>\n";
+		if (typeof cb === "function") cb(null, svgTag);
+		return svgTag;
+	};
+}));
+// src/utils/qrCodeUtils.ts
+var import_browser = /* @__PURE__ */ __toESM((/* @__PURE__ */ __commonJSMin(((exports) => {
+	var canPromise = require_can_promise();
+	var QRCode = require_qrcode();
+	var CanvasRenderer = require_canvas();
+	var SvgRenderer = require_svg_tag();
+	function renderCanvas(renderFunc, canvas, text, opts, cb) {
+		const args = [].slice.call(arguments, 1);
+		const argsNum = args.length;
+		const isLastArgCb = typeof args[argsNum - 1] === "function";
+		if (!isLastArgCb && !canPromise()) throw new Error("Callback required as last argument");
+		if (isLastArgCb) {
+			if (argsNum < 2) throw new Error("Too few arguments provided");
+			if (argsNum === 2) {
+				cb = text;
+				text = canvas;
+				canvas = opts = void 0;
+			} else if (argsNum === 3) {
+				if (canvas.getContext && typeof cb === "undefined") {
+					cb = opts;
+					opts = void 0;
+				} else {
+					cb = opts;
+					opts = text;
+					text = canvas;
+					canvas = void 0;
+				}
+			}
+		} else {
+			if (argsNum < 1) throw new Error("Too few arguments provided");
+			if (argsNum === 1) {
+				text = canvas;
+				canvas = opts = void 0;
+			} else if (argsNum === 2 && !canvas.getContext) {
+				opts = text;
+				text = canvas;
+				canvas = void 0;
+			}
+			return new Promise(function(resolve, reject) {
+				try {
+					resolve(renderFunc(QRCode.create(text, opts), canvas, opts));
+				} catch (e) {
+					reject(e);
+				}
+			});
+		}
+		try {
+			const data = QRCode.create(text, opts);
+			cb(null, renderFunc(data, canvas, opts));
+		} catch (e) {
+			cb(e);
+		}
+	}
+	exports.create = QRCode.create;
+	exports.toCanvas = renderCanvas.bind(null, CanvasRenderer.render);
+	exports.toDataURL = renderCanvas.bind(null, CanvasRenderer.renderToDataURL);
+	exports.toString = renderCanvas.bind(null, function(data, _, opts) {
+		return SvgRenderer.render(data, opts);
+	});
+})))(), 1);
+function utf8ToBase64Url(str) {
+	try {
+		const bytes = new TextEncoder().encode(str);
+		let bin = "";
+		bytes.forEach((b) => {
+			bin += String.fromCharCode(b);
+		});
+		return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+	} catch {
+		return "";
+	}
+}
+function base64UrlToUtf8(b64) {
+	try {
+		const normalized = b64.replace(/-/g, "+").replace(/_/g, "/");
+		const pad = normalized.length % 4 === 0 ? "" : "=".repeat(4 - normalized.length % 4);
+		const bin = atob(normalized + pad);
+		const bytes = new Uint8Array(bin.length);
+		for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+		return new TextDecoder().decode(bytes);
+	} catch {
+		return "";
+	}
+}
+function buildDigitalInvoicePayload(firm, invoice) {
+	const items = invoice.items.slice(0, 12).map((item) => {
+		const afterGen = (Number(item.qty) || 0) * (Number(item.rate) || 0) * (1 - (Number(item.genDiscPercent) || 0) / 100);
+		const spl = Number(item.splDiscPercent) || 0;
+		const afterDisc = spl > 0 ? afterGen * (1 - spl / 100) : afterGen;
+		const gstPct = Number(item.gstPercent) || 0;
+		const gross = invoice.taxMode === "incl" ? afterDisc : afterDisc + afterDisc * (gstPct / 100);
+		return {
+			n: (item.medicineName || "Item").slice(0, 32),
+			q: Number(item.qty) || 0,
+			r: Math.round((Number(item.rate) || 0) * 100) / 100,
+			t: Math.round(gross * 100) / 100
+		};
+	});
+	return {
+		v: 1,
+		fn: (firm.name || "MY INVOICE").slice(0, 50),
+		fg: firm.gstin ? firm.gstin.slice(0, 20) : void 0,
+		fa: firm.address ? firm.address.slice(0, 80) : void 0,
+		fp: firm.phone ? firm.phone.slice(0, 20) : void 0,
+		no: (invoice.invoiceNo || "").slice(0, 30),
+		dt: (invoice.date || "").slice(0, 16),
+		cn: (invoice.customerName || "Walk-in Customer").slice(0, 45),
+		cg: invoice.customerGstin ? invoice.customerGstin.slice(0, 20) : void 0,
+		pm: invoice.paymentMode,
+		sub: Math.round((Number(invoice.taxableValue) || 0) * 100) / 100,
+		tax: Math.round(((Number(invoice.cgstAmt) || 0) + (Number(invoice.sgstAmt) || 0) + (Number(invoice.igstAmt) || 0)) * 100) / 100,
+		fr: invoice.freightCharges ? Math.round(invoice.freightCharges * 100) / 100 : void 0,
+		gt: Math.round((Number(invoice.grandTotal) || 0) * 100) / 100,
+		it: items
+	};
+}
+function buildDigitalInvoiceUrl(firm, invoice) {
+	const payload = buildDigitalInvoicePayload(firm, invoice);
+	const encoded = utf8ToBase64Url(JSON.stringify(payload));
+	const origin = typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null" ? `${window.location.origin}${window.location.pathname || "/"}` : "https://myinvoice.app/";
+	const baseUrl = `${origin}?digitalInvoice=${encoded}`;
+	if (baseUrl.length <= 1650) return baseUrl;
+	const slimPayload = {
+		...payload,
+		fa: void 0,
+		it: payload.it.slice(0, 5)
+	};
+	return `${origin}?digitalInvoice=${utf8ToBase64Url(JSON.stringify(slimPayload))}`;
+}
+function decodeDigitalInvoiceFromUrl() {
+	if (typeof window === "undefined") return null;
+	try {
+		const raw = new URLSearchParams(window.location.search).get("digitalInvoice");
+		if (!raw) return null;
+		const json = base64UrlToUtf8(raw);
+		if (!json) return null;
+		const parsed = JSON.parse(json);
+		if (!parsed || typeof parsed !== "object" || !parsed.no) return null;
+		return parsed;
+	} catch {
+		return null;
+	}
+}
+function buildVCardString(card) {
+	const lines = ["BEGIN:VCARD", "VERSION:3.0"];
+	const fullName = (card.contactPerson || card.businessName || "Business Contact").trim();
+	lines.push(`FN:${fullName}`);
+	lines.push(`N:${fullName};;;;`);
+	if (card.businessName?.trim()) lines.push(`ORG:${card.businessName.trim()}`);
+	if (card.designation?.trim()) lines.push(`TITLE:${card.designation.trim()}`);
+	if (card.primaryPhone?.trim()) lines.push(`TEL;TYPE=CELL,VOICE:${card.primaryPhone.trim()}`);
+	if (card.secondaryPhone?.trim()) lines.push(`TEL;TYPE=WORK,VOICE:${card.secondaryPhone.trim()}`);
+	if (card.email?.trim()) lines.push(`EMAIL;TYPE=WORK:${card.email.trim()}`);
+	if (card.website?.trim()) lines.push(`URL:${card.website.trim()}`);
+	if (card.address?.trim()) lines.push(`ADR;TYPE=WORK:;;${card.address.trim().replace(/\n/g, ", ")};;;;`);
+	const notes = [];
+	if (card.tagline?.trim()) notes.push(card.tagline.trim());
+	if (card.gstin?.trim()) notes.push(`GSTIN: ${card.gstin.trim()}`);
+	if (card.drugLicence?.trim()) notes.push(`DL: ${card.drugLicence.trim()}`);
+	if (notes.length > 0) lines.push(`NOTE:${notes.join(" | ")}`);
+	lines.push("END:VCARD");
+	return lines.join("\n");
+}
+async function generateQrDataUrl(text, width = 220) {
+	if (!text.trim()) return "";
+	try {
+		return await import_browser.toDataURL(text, {
+			width,
+			margin: 1,
+			errorCorrectionLevel: "M",
+			color: {
+				dark: "#0F172A",
+				light: "#FFFFFF"
+			}
+		});
+	} catch {
+		return "";
+	}
+}
+// src/components/DigitalVisitingCardMaker.tsx
+init_jspdf_es_min();
+var INPUT_CLS$3 = "w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14.5px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
+var LABEL_CLS$3 = "text-[12.5px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
+var CARD_THEMES = [
+	{
+		id: "navy",
+		label: "Executive Navy",
+		bgClass: "bg-gradient-to-br from-[#0F2454] via-[#1E3A8A] to-[#172554]",
+		textClass: "text-white",
+		mutedClass: "text-blue-100/85",
+		accentHex: "#38BDF8",
+		bgStartHex: "#0F2454",
+		bgEndHex: "#1E3A8A",
+		textHex: "#FFFFFF",
+		mutedHex: "#CBD5E1",
+		badgeBgClass: "bg-white/15 text-white"
+	},
+	{
+		id: "emerald",
+		label: "Emerald Pharma",
+		bgClass: "bg-gradient-to-br from-[#064E3B] via-[#0F766E] to-[#065F46]",
+		textClass: "text-white",
+		mutedClass: "text-emerald-100/85",
+		accentHex: "#34D399",
+		bgStartHex: "#064E3B",
+		bgEndHex: "#0F766E",
+		textHex: "#FFFFFF",
+		mutedHex: "#D1FAE5",
+		badgeBgClass: "bg-white/15 text-white"
+	},
+	{
+		id: "slate-gold",
+		label: "Royal Slate Gold",
+		bgClass: "bg-gradient-to-br from-[#18181B] via-[#27272A] to-[#111827]",
+		textClass: "text-amber-50",
+		mutedClass: "text-amber-200/80",
+		accentHex: "#F59E0B",
+		bgStartHex: "#18181B",
+		bgEndHex: "#27272A",
+		textHex: "#FFFBEB",
+		mutedHex: "#FDE68A",
+		badgeBgClass: "bg-amber-400/20 text-amber-200"
+	},
+	{
+		id: "minimal-white",
+		label: "Crisp Minimal White",
+		bgClass: "bg-white border-2 border-[#1E3A8A]/20",
+		textClass: "text-slate-900",
+		mutedClass: "text-slate-600",
+		accentHex: "#1E3A8A",
+		bgStartHex: "#FFFFFF",
+		bgEndHex: "#F8FAFC",
+		textHex: "#0F172A",
+		mutedHex: "#475569",
+		badgeBgClass: "bg-[#EEF2FF] text-[#1E3A8A]"
+	}
+];
+function createBlankCard(defaultLogoDataUrl) {
+	return {
+		id: "",
+		businessName: "",
+		contactPerson: "",
+		designation: "",
+		tagline: "",
+		primaryPhone: "",
+		secondaryPhone: "",
+		email: "",
+		website: "",
+		address: "",
+		gstin: "",
+		drugLicence: "",
+		logoDataUrl: defaultLogoDataUrl?.trim() || void 0,
+		showContactQr: false,
+		showPaymentQr: false,
+		paymentQrDataUrl: void 0,
+		themeId: "navy",
+		updatedAt: ""
+	};
+}
+function resizeImageFile(file, maxDim = 420) {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onerror = () => reject(/* @__PURE__ */ new Error("Read failed"));
+		reader.onload = () => {
+			const img = new Image();
+			img.onerror = () => reject(/* @__PURE__ */ new Error("Invalid image"));
+			img.onload = () => {
+				const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+				const w = Math.max(1, Math.round((img.width || 1) * scale));
+				const h = Math.max(1, Math.round((img.height || 1) * scale));
+				const canvas = document.createElement("canvas");
+				canvas.width = w;
+				canvas.height = h;
+				const ctx = canvas.getContext("2d");
+				if (!ctx) {
+					resolve(String(reader.result || ""));
+					return;
+				}
+				ctx.clearRect(0, 0, w, h);
+				ctx.drawImage(img, 0, 0, w, h);
+				resolve(canvas.toDataURL("image/png"));
+			};
+			img.src = String(reader.result || "");
+		};
+		reader.readAsDataURL(file);
+	});
+}
+function loadImageElement(src) {
+	return new Promise((resolve) => {
+		if (!src) {
+			resolve(null);
+			return;
+		}
+		const img = new Image();
+		img.crossOrigin = "anonymous";
+		img.onload = () => resolve(img);
+		img.onerror = () => resolve(null);
+		img.src = src;
+	});
+}
+function wrapCanvasLines(ctx, text, maxWidth, maxLines) {
+	const words = text.split(/\s+/).filter(Boolean);
+	const lines = [];
+	let current = "";
+	for (const word of words) {
+		const candidate = current ? `${current} ${word}` : word;
+		if (ctx.measureText(candidate).width <= maxWidth) current = candidate;
+		else {
+			if (current) lines.push(current);
+			current = word;
+			if (lines.length >= maxLines) break;
+		}
+	}
+	if (current && lines.length < maxLines) lines.push(current);
+	return lines;
+}
+var DigitalVisitingCardMaker = () => {
+	const { activeFirm, isPharmacy, workspace, saveVisitingCard, deleteVisitingCard, showToast } = useApp();
+	const [card, setCard] = (0, import_react.useState)(() => createBlankCard(activeFirm.logoDataUrl));
+	const [logoUserTouched, setLogoUserTouched] = (0, import_react.useState)(false);
+	const [contactQrDataUrl, setContactQrDataUrl] = (0, import_react.useState)("");
+	const [busyExport, setBusyExport] = (0, import_react.useState)(false);
+	const logoInputRef = (0, import_react.useRef)(null);
+	const payQrInputRef = (0, import_react.useRef)(null);
+	(0, import_react.useEffect)(() => {
+		if (card.id || logoUserTouched) return;
+		const firmLogo = activeFirm.logoDataUrl?.trim() || void 0;
+		setCard((prev) => prev.logoDataUrl === firmLogo ? prev : {
+			...prev,
+			logoDataUrl: firmLogo
+		});
+	}, [
+		activeFirm.id,
+		activeFirm.logoDataUrl,
+		card.id,
+		logoUserTouched
+	]);
+	const savedCards = workspace.visitingCards || [];
+	const activeTheme = CARD_THEMES.find((t) => t.id === card.themeId) || CARD_THEMES[0];
+	(0, import_react.useEffect)(() => {
+		let active = true;
+		if (!card.showContactQr) {
+			setContactQrDataUrl("");
+			return;
+		}
+		generateQrDataUrl(buildVCardString(card), 220).then((url) => {
+			if (active) setContactQrDataUrl(url);
+		});
+		return () => {
+			active = false;
+		};
+	}, [
+		card.showContactQr,
+		card.businessName,
+		card.contactPerson,
+		card.designation,
+		card.tagline,
+		card.primaryPhone,
+		card.secondaryPhone,
+		card.email,
+		card.website,
+		card.address,
+		card.gstin,
+		card.drugLicence
+	]);
+	const handleAutoFillFromFirm = () => {
+		setCard((prev) => ({
+			...prev,
+			businessName: activeFirm.name || prev.businessName,
+			contactPerson: activeFirm.owner || prev.contactPerson,
+			designation: prev.designation || "Proprietor",
+			tagline: activeFirm.businessType || prev.tagline,
+			primaryPhone: activeFirm.phone || prev.primaryPhone,
+			email: activeFirm.email || prev.email,
+			address: activeFirm.address || prev.address,
+			gstin: activeFirm.gstin || prev.gstin,
+			drugLicence: isPharmacy ? activeFirm.drugLicence || prev.drugLicence : prev.drugLicence,
+			logoDataUrl: activeFirm.logoDataUrl || prev.logoDataUrl,
+			paymentQrDataUrl: prev.paymentQrDataUrl || activeFirm.paymentQrDataUrl
+		}));
+		showToast(`Auto-filled details from ${activeFirm.name}`);
+	};
+	const handleLogoUpload = async (e) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file) return;
+		try {
+			const dataUrl = await resizeImageFile(file, 320);
+			setLogoUserTouched(true);
+			setCard((prev) => ({
+				...prev,
+				logoDataUrl: dataUrl
+			}));
+		} catch {
+			showToast("Unable to read logo image");
+		}
+	};
+	const handlePaymentQrUpload = async (e) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file) return;
+		try {
+			const dataUrl = await resizeImageFile(file, 420);
+			setCard((prev) => ({
+				...prev,
+				paymentQrDataUrl: dataUrl
+			}));
+		} catch {
+			showToast("Unable to read Payment QR image");
+		}
+	};
+	const handleSaveCard = () => {
+		if (!card.businessName.trim() && !card.contactPerson.trim()) {
+			showToast("Please enter a Business Name or Contact Person Name");
+			return;
+		}
+		const saved = saveVisitingCard(card);
+		setCard(saved);
+	};
+	const renderCardToCanvasBlob = async () => {
+		const W = 1200;
+		const H = 680;
+		const canvas = document.createElement("canvas");
+		canvas.width = W;
+		canvas.height = H;
+		const ctx = canvas.getContext("2d");
+		const grad = ctx.createLinearGradient(0, 0, W, H);
+		grad.addColorStop(0, activeTheme.bgStartHex);
+		grad.addColorStop(1, activeTheme.bgEndHex);
+		ctx.fillStyle = grad;
+		ctx.fillRect(0, 0, W, H);
+		ctx.fillStyle = activeTheme.accentHex;
+		ctx.fillRect(0, 0, W, 14);
+		if (activeTheme.id === "minimal-white") {
+			ctx.strokeStyle = "#CBD5E1";
+			ctx.lineWidth = 4;
+			ctx.strokeRect(2, 2, 1196, 676);
+		}
+		const showContactQrNow = card.showContactQr && Boolean(contactQrDataUrl);
+		const showPaymentQrNow = card.showPaymentQr && Boolean(card.paymentQrDataUrl);
+		const qrPanelWidth = showContactQrNow && showPaymentQrNow ? 390 : showContactQrNow || showPaymentQrNow ? 220 : 0;
+		const contentMaxW = 1104 - qrPanelWidth;
+		let textStartX = 48;
+		if (card.logoDataUrl) {
+			const logoImg = await loadImageElement(card.logoDataUrl);
+			if (logoImg) {
+				ctx.fillStyle = "#FFFFFF";
+				ctx.beginPath();
+				ctx.roundRect(48, 52, 96, 96, 16);
+				ctx.fill();
+				const box = 80;
+				const iw = logoImg.naturalWidth || logoImg.width || 1;
+				const ih = logoImg.naturalHeight || logoImg.height || 1;
+				const scale = Math.min(box / iw, box / ih);
+				const drawW = Math.max(1, iw * scale);
+				const drawH = Math.max(1, ih * scale);
+				ctx.drawImage(logoImg, 56 + (box - drawW) / 2, 60 + (box - drawH) / 2, drawW, drawH);
+				textStartX = 166;
+			}
+		}
+		ctx.fillStyle = activeTheme.textHex;
+		ctx.font = "bold 42px sans-serif";
+		const bizLines = wrapCanvasLines(ctx, card.businessName.trim() || "Your Business Name", W - textStartX - 48 - qrPanelWidth, 2);
+		bizLines.forEach((line, i) => {
+			ctx.fillText(line, textStartX, 98 + i * 48);
+		});
+		const afterBizY = 98 + bizLines.length * 48;
+		if (card.tagline.trim()) {
+			ctx.fillStyle = activeTheme.accentHex;
+			ctx.font = "600 22px sans-serif";
+			ctx.fillText(card.tagline.trim().slice(0, 56), textStartX, afterBizY + 6);
+		}
+		const divY = Math.max(180, afterBizY + 28);
+		ctx.fillStyle = activeTheme.accentHex;
+		ctx.globalAlpha = .45;
+		ctx.fillRect(48, divY, contentMaxW, 3);
+		ctx.globalAlpha = 1;
+		let curY = divY + 46;
+		if (card.contactPerson.trim()) {
+			ctx.fillStyle = activeTheme.textHex;
+			ctx.font = "bold 30px sans-serif";
+			ctx.fillText(card.contactPerson.trim(), 48, curY);
+			curY += 34;
+		}
+		if (card.designation.trim()) {
+			ctx.fillStyle = activeTheme.mutedHex;
+			ctx.font = "600 20px sans-serif";
+			ctx.fillText(card.designation.trim(), 48, curY);
+			curY += 38;
+		} else curY += 12;
+		ctx.fillStyle = activeTheme.textHex;
+		ctx.font = "500 22px sans-serif";
+		const phoneLine = [card.primaryPhone?.trim(), card.secondaryPhone?.trim()].filter(Boolean).join("  |  ");
+		if (phoneLine) {
+			ctx.fillText(`Ph: ${phoneLine}`, 48, curY);
+			curY += 34;
+		}
+		if (card.email?.trim()) {
+			ctx.fillStyle = activeTheme.mutedHex;
+			ctx.fillText(`Email: ${card.email.trim()}`, 48, curY);
+			curY += 34;
+		}
+		if (card.website?.trim()) {
+			ctx.fillStyle = activeTheme.mutedHex;
+			ctx.fillText(`Web: ${card.website.trim()}`, 48, curY);
+			curY += 34;
+		}
+		if (card.address?.trim()) {
+			ctx.fillStyle = activeTheme.mutedHex;
+			ctx.font = "500 20px sans-serif";
+			wrapCanvasLines(ctx, `Address: ${card.address.trim()}`, contentMaxW, 2).forEach((line) => {
+				ctx.fillText(line, 48, curY);
+				curY += 28;
+			});
+		}
+		const statParts = [];
+		if (card.gstin?.trim()) statParts.push(`GSTIN: ${card.gstin.trim().toUpperCase()}`);
+		if (card.drugLicence?.trim()) statParts.push(`DL No: ${card.drugLicence.trim().toUpperCase()}`);
+		if (statParts.length > 0) {
+			ctx.fillStyle = activeTheme.accentHex;
+			ctx.font = "bold 18px monospace";
+			ctx.fillText(statParts.join("   |   "), 48, 644);
+		}
+		const qrItems = [];
+		if (showContactQrNow && contactQrDataUrl) qrItems.push({
+			label: "Save Contact",
+			src: contactQrDataUrl
+		});
+		if (showPaymentQrNow && card.paymentQrDataUrl) qrItems.push({
+			label: "Scan & Pay",
+			src: card.paymentQrDataUrl
+		});
+		if (qrItems.length > 0) {
+			const boxSize = qrItems.length === 2 ? 164 : 186;
+			const gap = 20;
+			let startX = 1156 - (qrItems.length * boxSize + (qrItems.length - 1) * gap);
+			const boxY = H - boxSize - 74;
+			for (const qItem of qrItems) {
+				const qImg = await loadImageElement(qItem.src);
+				ctx.fillStyle = "#FFFFFF";
+				ctx.beginPath();
+				ctx.roundRect(startX, boxY, boxSize, boxSize + 34, 14);
+				ctx.fill();
+				if (qImg) ctx.drawImage(qImg, startX + 10, boxY + 10, boxSize - 20, boxSize - 20);
+				ctx.fillStyle = "#0F172A";
+				ctx.font = "bold 16px sans-serif";
+				ctx.textAlign = "center";
+				ctx.fillText(qItem.label, startX + boxSize / 2, boxY + boxSize + 20);
+				ctx.textAlign = "left";
+				startX += boxSize + gap;
+			}
+		}
+		const dataUrl = canvas.toDataURL("image/png");
+		return {
+			blob: await new Promise((resolve, reject) => {
+				canvas.toBlob((b) => b ? resolve(b) : reject(/* @__PURE__ */ new Error("Canvas export failed")), "image/png");
+			}),
+			dataUrl
+		};
+	};
+	const safeSlug = () => (card.businessName || card.contactPerson || "Visiting_Card").trim().replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32);
+	const handleDownloadPng = async () => {
+		try {
+			setBusyExport(true);
+			const { blob } = await renderCardToCanvasBlob();
+			const filename = `${safeSlug()}_Visiting_Card.png`;
+			triggerBlobDownload(filename, blob);
+			showToast(`Downloaded ${filename}`);
+		} catch {
+			showToast("Unable to export PNG image");
+		} finally {
+			setBusyExport(false);
+		}
+	};
+	const handleDownloadPdf = async () => {
+		try {
+			setBusyExport(true);
+			const { dataUrl } = await renderCardToCanvasBlob();
+			const doc = new E({
+				orientation: "landscape",
+				unit: "mm",
+				format: [150, 88]
+			});
+			doc.addImage(dataUrl, "PNG", 3, 3, 144, 82);
+			const blob = doc.output("blob");
+			const filename = `${safeSlug()}_Visiting_Card.pdf`;
+			await downloadPDFBlob(filename, blob);
+			showToast(`Downloaded ${filename}`);
+		} catch {
+			showToast("Unable to export PDF");
+		} finally {
+			setBusyExport(false);
+		}
+	};
+	const handleShareCard = async () => {
+		try {
+			setBusyExport(true);
+			const { blob } = await renderCardToCanvasBlob();
+			const filename = `${safeSlug()}_Visiting_Card.png`;
+			const result = await shareFileNatively(filename, blob, `${card.businessName || "Digital Visiting Card"}`, [
+				card.contactPerson,
+				card.primaryPhone,
+				card.address
+			].filter(Boolean).join(" · "));
+			showToast(result === "shared" ? "Shared Digital Visiting Card" : `Downloaded ${filename} to share`);
+		} catch {
+			showToast("Unable to share Visiting Card");
+		} finally {
+			setBusyExport(false);
+		}
+	};
+	const showContactQrActive = card.showContactQr && Boolean(contactQrDataUrl);
+	const showPaymentQrActive = card.showPaymentQr && Boolean(card.paymentQrDataUrl);
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "flex flex-col gap-4",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "font-headline text-title-md text-light-primary dark:text-dark-primary",
+							children: "Digital Visiting Card Maker"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+							children: "Live preview updates as you type · Both QR codes are 100% optional"
+						})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-wrap gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleAutoFillFromFirm,
+								className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[12px] font-semibold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[16px]",
+									"aria-hidden": "true",
+									children: "auto_fix_high"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Auto-Fill from Active Business Profile" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									setLogoUserTouched(false);
+									setCard(createBlankCard(activeFirm.logoDataUrl));
+								},
+								className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-[12px] font-semibold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[16px]",
+									"aria-hidden": "true",
+									children: "add"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "New Blank" })]
+							})]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex flex-wrap gap-1.5",
+						children: CARD_THEMES.map((theme) => {
+							const selected = card.themeId === theme.id;
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => setCard((prev) => ({
+									...prev,
+									themeId: theme.id
+								})),
+								className: `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-semibold border transition-all ${selected ? "bg-light-primary text-light-on-primary border-light-primary shadow-sm" : "bg-light-surface-container dark:bg-dark-surface-container border-light-outline-variant text-light-on-surface-variant"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "w-3 h-3 rounded-full border border-white/50",
+									style: { backgroundColor: theme.bgEndHex }
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: theme.label })]
+							}, theme.id);
+						})
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "print-only-sheet w-full max-w-[560px] mx-auto",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `relative rounded-2xl overflow-hidden shadow-lg p-5 sm:p-6 flex flex-col justify-between gap-4 min-h-[260px] ${activeTheme.bgClass} ${activeTheme.textClass}`,
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "absolute top-0 left-0 right-0 h-1.5",
+									style: { backgroundColor: activeTheme.accentHex }
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-start gap-3.5 pt-1",
+									children: [card.logoDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "w-14 h-14 rounded-xl bg-white p-1.5 shrink-0 flex items-center justify-center shadow-sm overflow-hidden",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+											src: card.logoDataUrl,
+											alt: "Card Logo",
+											className: "w-full h-full object-contain"
+										})
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "min-w-0 flex-1",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+											className: "font-headline text-[19px] sm:text-[21px] font-bold leading-tight break-words",
+											children: card.businessName.trim() || "Your Business / Firm Name"
+										}), card.tagline.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-[12px] font-semibold mt-0.5",
+											style: { color: activeTheme.accentHex },
+											children: card.tagline
+										})]
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex flex-col sm:flex-row items-start sm:items-end justify-between gap-4 pt-2 border-t border-white/15",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex flex-col gap-1 min-w-0 flex-1",
+										children: [
+											card.contactPerson.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+												className: "text-[15px] font-bold leading-snug",
+												children: [card.contactPerson, card.designation.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: `font-normal text-[12px] ml-1.5 ${activeTheme.mutedClass}`,
+													children: ["· ", card.designation]
+												})]
+											}),
+											(card.primaryPhone.trim() || card.secondaryPhone?.trim()) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+												className: "text-[12.5px] font-mono flex items-center gap-1.5 flex-wrap",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "material-symbols-outlined text-[15px]",
+													"aria-hidden": "true",
+													children: "call"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: [card.primaryPhone.trim(), card.secondaryPhone?.trim()].filter(Boolean).join(" · ") })]
+											}),
+											card.email?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+												className: `text-[12px] flex items-center gap-1.5 truncate ${activeTheme.mutedClass}`,
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "material-symbols-outlined text-[15px]",
+													"aria-hidden": "true",
+													children: "mail"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "truncate",
+													children: card.email
+												})]
+											}),
+											card.website?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+												className: `text-[12px] flex items-center gap-1.5 truncate ${activeTheme.mutedClass}`,
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "material-symbols-outlined text-[15px]",
+													"aria-hidden": "true",
+													children: "language"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "truncate",
+													children: card.website
+												})]
+											}),
+											card.address.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: `text-[11.5px] leading-snug mt-0.5 ${activeTheme.mutedClass}`,
+												children: card.address
+											}),
+											(card.gstin?.trim() || card.drugLicence?.trim()) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex flex-wrap gap-1.5 pt-1.5",
+												children: [card.gstin?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: `px-2 py-0.5 rounded text-[10px] font-mono font-bold ${activeTheme.badgeBgClass}`,
+													children: ["GSTIN: ", card.gstin.toUpperCase()]
+												}), card.drugLicence?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: `px-2 py-0.5 rounded text-[10px] font-mono font-bold ${activeTheme.badgeBgClass}`,
+													children: ["DL: ", card.drugLicence.toUpperCase()]
+												})]
+											})
+										]
+									}), (showContactQrActive || showPaymentQrActive) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-end gap-2 shrink-0",
+										children: [showContactQrActive && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "bg-white rounded-xl p-1.5 text-center shadow-sm w-[82px]",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												src: contactQrDataUrl,
+												alt: "Contact vCard QR",
+												className: "w-[70px] h-[70px] object-contain mx-auto"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-[9px] font-bold text-slate-900 mt-0.5",
+												children: "Save Contact"
+											})]
+										}), showPaymentQrActive && card.paymentQrDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "bg-white rounded-xl p-1.5 text-center shadow-sm w-[82px]",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												src: card.paymentQrDataUrl,
+												alt: "Payment QR",
+												className: "w-[70px] h-[70px] object-contain mx-auto"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-[9px] font-bold text-slate-900 mt-0.5",
+												children: "Scan & Pay"
+											})]
+										})]
+									})]
+								})
+							]
+						})
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									handleSaveCard();
+								},
+								className: "min-h-[44px] px-3 rounded-xl bg-light-primary text-light-on-primary text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "save"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save Card" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: busyExport,
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									handleDownloadPng();
+								},
+								className: "min-h-[44px] px-3 rounded-xl bg-emerald-600 text-white text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "image"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Download PNG" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: busyExport,
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									handleDownloadPdf();
+								},
+								className: "min-h-[44px] px-3 rounded-xl bg-light-secondary text-light-on-secondary text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "picture_as_pdf"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Download PDF" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									window.print();
+								},
+								className: "min-h-[44px] px-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "print"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Print" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: busyExport,
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									handleShareCard();
+								},
+								className: "col-span-2 sm:col-span-1 min-h-[44px] px-3 rounded-xl bg-[#16A34A] text-white text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "share"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share" })]
+							})
+						]
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3.5",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						className: "font-body text-title-sm font-bold text-light-primary dark:text-dark-primary",
+						children: "Visiting Card Details (Freely Editable)"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-1 sm:grid-cols-2 gap-3",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1 sm:col-span-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Business / Firm Name"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: card.businessName,
+									onChange: (e) => setCard((p) => ({
+										...p,
+										businessName: e.target.value
+									})),
+									placeholder: "e.g. MedCore Pharma Distributors",
+									className: `${INPUT_CLS$3} font-semibold`
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Contact Person Name"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: card.contactPerson,
+									onChange: (e) => setCard((p) => ({
+										...p,
+										contactPerson: e.target.value
+									})),
+									placeholder: "e.g. Rajesh Deshmukh",
+									className: INPUT_CLS$3
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Designation / Title"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: card.designation,
+									onChange: (e) => setCard((p) => ({
+										...p,
+										designation: e.target.value
+									})),
+									placeholder: "e.g. Managing Director / Proprietor",
+									className: INPUT_CLS$3
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1 sm:col-span-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Tagline / Business Category"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: card.tagline,
+									onChange: (e) => setCard((p) => ({
+										...p,
+										tagline: e.target.value
+									})),
+									placeholder: "e.g. Wholesale Pharmaceutical & Surgical Distributors",
+									className: INPUT_CLS$3
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Primary Mobile / WhatsApp"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "tel",
+									value: card.primaryPhone,
+									onChange: (e) => setCard((p) => ({
+										...p,
+										primaryPhone: e.target.value
+									})),
+									placeholder: "+91 98XXXXXXXX",
+									className: `${INPUT_CLS$3} font-mono`
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Secondary Phone (Optional)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "tel",
+									value: card.secondaryPhone || "",
+									onChange: (e) => setCard((p) => ({
+										...p,
+										secondaryPhone: e.target.value
+									})),
+									placeholder: "Optional alternate phone",
+									className: `${INPUT_CLS$3} font-mono`
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Email (Optional)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "email",
+									value: card.email || "",
+									onChange: (e) => setCard((p) => ({
+										...p,
+										email: e.target.value
+									})),
+									placeholder: "e.g. sales@yourfirm.com",
+									className: INPUT_CLS$3
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Website (Optional)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: card.website || "",
+									onChange: (e) => setCard((p) => ({
+										...p,
+										website: e.target.value
+									})),
+									placeholder: "e.g. www.yourfirm.com",
+									className: INPUT_CLS$3
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1 sm:col-span-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Full Shop / Office Address"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", {
+									rows: 2,
+									value: card.address,
+									onChange: (e) => setCard((p) => ({
+										...p,
+										address: e.target.value
+									})),
+									placeholder: "Shop / Building, Street, City, PIN",
+									className: INPUT_CLS$3
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "GSTIN (Optional)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: card.gstin || "",
+									onChange: (e) => setCard((p) => ({
+										...p,
+										gstin: e.target.value.toUpperCase()
+									})),
+									placeholder: "Optional GSTIN",
+									className: `${INPUT_CLS$3} font-mono uppercase`
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: LABEL_CLS$3,
+									children: "Drug License No. (Optional)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "text",
+									value: card.drugLicence || "",
+									onChange: (e) => setCard((p) => ({
+										...p,
+										drugLicence: e.target.value.toUpperCase()
+									})),
+									placeholder: "Optional DL No.",
+									className: `${INPUT_CLS$3} font-mono uppercase`
+								})]
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 flex flex-wrap items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-light-primary dark:text-dark-primary",
+								"aria-hidden": "true",
+								children: "add_photo_alternate"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block text-[13px] font-bold",
+								children: "Logo / Image (Optional)"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block text-[11px] text-light-on-surface-variant",
+								children: "Upload a custom logo or reuse active firm logo"
+							})] })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-wrap gap-1.5",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									ref: logoInputRef,
+									type: "file",
+									accept: "image/png,image/jpeg,image/webp",
+									onChange: handleLogoUpload,
+									className: "hidden"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => logoInputRef.current?.click(),
+									className: "px-3 py-1.5 rounded-lg bg-light-primary text-light-on-primary text-[12px] font-semibold",
+									children: card.logoDataUrl ? "Change Logo" : "Upload Logo"
+								}),
+								activeFirm.logoDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => {
+										setLogoUserTouched(false);
+										setCard((p) => ({
+											...p,
+											logoDataUrl: activeFirm.logoDataUrl
+										}));
+									},
+									className: "px-3 py-1.5 rounded-lg bg-light-secondary-container text-light-on-secondary-container text-[12px] font-semibold",
+									children: "Use Firm Logo"
+								}),
+								card.logoDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => {
+										setLogoUserTouched(true);
+										setCard((p) => ({
+											...p,
+											logoDataUrl: void 0
+										}));
+									},
+									className: "px-2.5 py-1.5 rounded-lg border border-light-error/40 text-light-error text-[12px] font-semibold",
+									children: "Remove"
+								})
+							]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-1 md:grid-cols-2 gap-3 pt-1",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/80 flex flex-col gap-2",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex items-center justify-between gap-2 cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "block text-[13px] font-bold text-light-on-surface dark:text-dark-on-surface",
+									children: ["Show Contact QR ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-normal opacity-75",
+										children: "(Optional)"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[11px] text-light-on-surface-variant",
+									children: "Scannable vCard QR to save phone & business directly"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "checkbox",
+									checked: card.showContactQr,
+									onChange: (e) => setCard((p) => ({
+										...p,
+										showContactQr: e.target.checked
+									})),
+									className: "w-5 h-5 rounded accent-light-primary shrink-0"
+								})]
+							})
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/80 flex flex-col gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex items-center justify-between gap-2 cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "block text-[13px] font-bold text-light-on-surface dark:text-dark-on-surface",
+									children: ["Show Payment QR ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "font-normal opacity-75",
+										children: "(Optional)"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[11px] text-light-on-surface-variant",
+									children: "Display UPI / Payment QR on the visiting card"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "checkbox",
+									checked: card.showPaymentQr,
+									onChange: (e) => setCard((p) => ({
+										...p,
+										showPaymentQr: e.target.checked
+									})),
+									className: "w-5 h-5 rounded accent-light-primary shrink-0"
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-wrap gap-1.5",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										ref: payQrInputRef,
+										type: "file",
+										accept: "image/png,image/jpeg,image/webp",
+										onChange: handlePaymentQrUpload,
+										className: "hidden"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => payQrInputRef.current?.click(),
+										className: "px-2.5 py-1 rounded-lg bg-light-primary text-light-on-primary text-[11.5px] font-semibold",
+										children: card.paymentQrDataUrl ? "Change Payment QR" : "Upload Payment QR"
+									}),
+									activeFirm.paymentQrDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setCard((p) => ({
+											...p,
+											paymentQrDataUrl: activeFirm.paymentQrDataUrl,
+											showPaymentQr: true
+										})),
+										className: "px-2.5 py-1 rounded-lg bg-light-secondary-container text-light-on-secondary-container text-[11.5px] font-semibold",
+										children: "Use Business Profile QR"
+									}),
+									card.paymentQrDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setCard((p) => ({
+											...p,
+											paymentQrDataUrl: void 0
+										})),
+										className: "px-2.5 py-1 rounded-lg border border-light-error/40 text-light-error text-[11.5px] font-semibold",
+										children: "Remove QR"
+									})
+								]
+							})]
+						})]
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+						className: "font-body text-title-sm font-bold text-light-primary dark:text-dark-primary",
+						children: [
+							"Saved Visiting Cards (",
+							savedCards.length,
+							")"
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "text-[11px] text-light-on-surface-variant",
+						children: ["Saved separately for ", activeFirm.name]
+					})]
+				}), savedCards.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+					className: "text-[12.5px] text-light-on-surface-variant p-3 rounded-xl border border-dashed border-light-outline-variant text-center",
+					children: [
+						"No saved visiting cards yet. Design your card above and tap ",
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: "Save Card" }),
+						"."
+					]
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
+					children: savedCards.map((saved) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container flex items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-bold text-[13.5px] truncate",
+								children: saved.businessName || saved.contactPerson
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[11.5px] text-light-on-surface-variant truncate",
+								children: [saved.contactPerson, saved.primaryPhone].filter(Boolean).join(" · ")
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-1.5 shrink-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									setCard(saved);
+									showToast(`Loaded ${saved.businessName || saved.contactPerson}`);
+								},
+								className: "px-2.5 py-1.5 rounded-lg bg-light-primary text-light-on-primary text-[11.5px] font-semibold",
+								children: "Open"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => deleteVisitingCard(saved.id),
+								"aria-label": "Delete saved visiting card",
+								className: "w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-error hover:bg-light-error-container/30",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[18px]",
+									"aria-hidden": "true",
+									children: "delete"
+								})
+							})]
+						})]
+					}, saved.id))
+				})]
+			})
+		]
+	});
+};
 // src/views/BillingDocsView.tsx
 var INPUT_CLS$2 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS$2 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
@@ -79994,8 +84178,8 @@ var BillingDocsView = () => {
 	const [genChallanOpen, setGenChallanOpen] = (0, import_react.useState)(false);
 	const [genChallanForm, setGenChallanForm] = (0, import_react.useState)({
 		challanNo: "",
-		date: "05/12/2026",
-		vehicleNo: "MH-04-DK-4412",
+		date: (/* @__PURE__ */ new Date()).toLocaleDateString("en-GB"),
+		vehicleNo: "",
 		receiverName: ""
 	});
 	const [quoteItemModalOpen, setQuoteItemModalOpen] = (0, import_react.useState)(false);
@@ -80048,18 +84232,18 @@ var BillingDocsView = () => {
 		partyName: "",
 		medicineName: "",
 		batchNo: "",
-		qty: "5",
+		qty: "",
 		reason: "Near Expiry",
-		amount: "750"
+		amount: ""
 	});
 	const openNoteModal = (type) => {
 		setNoteForm({
-			partyName: type === "credit" ? workspace.customers[0]?.name || "" : workspace.suppliers[0]?.name || "",
-			medicineName: workspace.batches[0]?.medicineName || "",
-			batchNo: workspace.batches[0]?.batchNo || "",
-			qty: "5",
+			partyName: "",
+			medicineName: "",
+			batchNo: "",
+			qty: "",
 			reason: "Near Expiry",
-			amount: "750"
+			amount: ""
 		});
 		setNoteModalType(type);
 	};
@@ -80120,26 +84304,26 @@ var BillingDocsView = () => {
 			title: "Letter Pad",
 			sub: "Official Letterhead",
 			icon: "description"
+		},
+		{
+			id: "visiting-card",
+			title: "Digital Visiting Card",
+			sub: `${(workspace.visitingCards || []).length} Saved · Dual Optional QR`,
+			icon: "badge"
 		}
 	];
 	const createNewQuotationDraft = () => {
 		const num = 104 + workspace.quotations.length + 1;
+		const validDate = new Date(Date.now() + 1296e6).toLocaleDateString("en-GB");
 		const fresh = {
 			id: `qt-${Date.now()}`,
 			quoteNo: `QTN-${num}`,
-			customerName: workspace.customers[0]?.name || "New Customer",
-			validTill: "20/12/2026",
+			customerName: "",
+			validTill: validDate,
 			fy: activeFy === "ALL" ? "FY 2026-27" : activeFy,
-			items: [{
-				id: `qi-${Date.now()}`,
-				name: "",
-				pack: "1x10",
-				qty: 1,
-				rate: 0,
-				discPercent: 0,
-				total: 0
-			}],
-			totalAmount: 0
+			items: [],
+			totalAmount: 0,
+			showTermsAndConditions: Boolean(activeFirm.defaultShowTermsOnQuotation)
 		};
 		setQuoteDraft(fresh);
 	};
@@ -80163,8 +84347,8 @@ var BillingDocsView = () => {
 		setQuoteItemDraft({
 			id: `qi-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
 			name: "",
-			pack: isPharmacy ? "1x10" : "1 Pc",
-			qty: 1,
+			pack: "",
+			qty: 0,
 			rate: 0,
 			discPercent: 0,
 			total: 0
@@ -80211,10 +84395,11 @@ var BillingDocsView = () => {
 			const base = prev || {
 				id: `qt-${Date.now()}`,
 				quoteNo: `QTN-${105 + workspace.quotations.length}`,
-				customerName: workspace.customers[0]?.name || "Customer",
-				validTill: "20/12/2026",
+				customerName: "",
+				validTill: new Date(Date.now() + 1296e6).toLocaleDateString("en-GB"),
 				items: [],
-				totalAmount: 0
+				totalAmount: 0,
+				showTermsAndConditions: Boolean(activeFirm.defaultShowTermsOnQuotation)
 			};
 			const nextItems = editingQuoteItemId ? base.items.map((x) => x.id === editingQuoteItemId ? cleaned : x) : [...base.items, cleaned];
 			return recalcQuote({
@@ -80237,19 +84422,12 @@ var BillingDocsView = () => {
 		const fresh = {
 			id: `dc-${Date.now()}`,
 			challanNo: `DC-2026-${String(num).padStart(3, "0")}`,
-			date: "05/12/2026",
-			vehicleNo: "MH-04-DK-4412",
-			receiverName: workspace.customers[0]?.name || "Receiver Name",
+			date: (/* @__PURE__ */ new Date()).toLocaleDateString("en-GB"),
+			vehicleNo: "",
+			receiverName: "",
 			status: "In Transit",
 			fy: activeFy === "ALL" ? "FY 2026-27" : activeFy,
-			items: [{
-				id: `dci-${Date.now()}`,
-				name: "",
-				batchNo: "",
-				pack: "1x10",
-				qty: 1,
-				status: "Packed"
-			}]
+			items: []
 		};
 		setChallanDraft(fresh);
 	};
@@ -80258,9 +84436,9 @@ var BillingDocsView = () => {
 		setChallanItemDraft({
 			id: `dci-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
 			name: "",
-			batchNo: isPharmacy ? "STD" : "",
-			pack: isPharmacy ? "1x10" : "1 Pc",
-			qty: 1,
+			batchNo: "",
+			pack: "",
+			qty: 0,
 			status: "Packed"
 		});
 		setChallanItemModalOpen(true);
@@ -80307,9 +84485,9 @@ var BillingDocsView = () => {
 			const base = prev || {
 				id: `dc-${Date.now()}`,
 				challanNo: `DC-2026-${String(89 + workspace.challans.length).padStart(3, "0")}`,
-				date: "05/12/2026",
-				vehicleNo: "MH-04-DK-4412",
-				receiverName: workspace.customers[0]?.name || "Receiver",
+				date: (/* @__PURE__ */ new Date()).toLocaleDateString("en-GB"),
+				vehicleNo: "",
+				receiverName: "",
 				status: "In Transit",
 				items: []
 			};
@@ -80336,18 +84514,24 @@ var BillingDocsView = () => {
 		setSelectedChallanId(saved.id);
 		setChallanDraft(structuredClone(saved));
 	};
-	const buildCurrentTabPDF = () => {
+	const buildCurrentTabPDF = async () => {
 		if (docHubTab === "invoice" && activeInvoice) {
 			const colProfile = workspace.columnProfiles[activeInvoice.formMode] || workspace.columnProfiles.pharma;
+			let digitalInvoiceQrDataUrl;
+			if (activeInvoice.showDigitalInvoiceQr ?? Boolean(activeFirm.defaultShowDigitalInvoiceQr)) try {
+				digitalInvoiceQrDataUrl = await generateQrDataUrl(buildDigitalInvoiceUrl(activeFirm, activeInvoice), 180);
+			} catch {
+				digitalInvoiceQrDataUrl = void 0;
+			}
 			return {
 				filename: `${activeInvoice.invoiceNo.replace(/[^\w-]/g, "_")}.pdf`,
-				blob: generateInvoicePDFBlob(activeFirm, activeInvoice, colProfile),
+				blob: generateInvoicePDFBlob(activeFirm, activeInvoice, colProfile, { digitalInvoiceQrDataUrl }),
 				title: `Tax Invoice ${activeInvoice.invoiceNo}`
 			};
 		}
 		if (docHubTab === "quotation" && quoteDraft) return {
 			filename: `${quoteDraft.quoteNo.replace(/[^\w-]/g, "_")}.pdf`,
-			blob: generateQuotationPDFBlob(activeFirm, recalcQuote(quoteDraft)),
+			blob: generateQuotationPDFBlob(activeFirm, recalcQuote(quoteDraft), { showTermsAndConditions: quoteDraft.showTermsAndConditions }),
 			title: `Quotation ${quoteDraft.quoteNo}`
 		};
 		if (docHubTab === "challan" && challanDraft) return {
@@ -80404,7 +84588,7 @@ var BillingDocsView = () => {
 	};
 	const handleDownloadPDF = async () => {
 		try {
-			const built = buildCurrentTabPDF();
+			const built = await buildCurrentTabPDF();
 			if (!built) {
 				showToast("No document available to export as PDF");
 				return;
@@ -80417,7 +84601,7 @@ var BillingDocsView = () => {
 	};
 	const handleShare = async () => {
 		try {
-			const built = buildCurrentTabPDF();
+			const built = await buildCurrentTabPDF();
 			if (!built) {
 				showToast("No document available to share");
 				return;
@@ -80432,8 +84616,8 @@ var BillingDocsView = () => {
 		if (!activeInvoice) return;
 		setGenChallanForm({
 			challanNo: `DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, "0")}`,
-			date: activeInvoice.date || "05/12/2026",
-			vehicleNo: "MH-04-DK-4412",
+			date: activeInvoice.date || (/* @__PURE__ */ new Date()).toLocaleDateString("en-GB"),
+			vehicleNo: "",
 			receiverName: activeInvoice.customerName
 		});
 		setGenChallanOpen(true);
@@ -80484,7 +84668,7 @@ var BillingDocsView = () => {
 		title: t("Billing & Dispatch Docs", "बिलिंग और डिस्पैच दस्तावेज़"),
 		subtitle: `${activeFirm.name} · ${activeFy === "ALL" ? "All FYs" : activeFy}`,
 		backTo: "dashboard",
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		headerRight: docHubTab === "visiting-card" ? void 0 : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "flex items-center gap-1.5",
 			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 				type: "button",
@@ -80512,7 +84696,7 @@ var BillingDocsView = () => {
 				})]
 			})]
 		}),
-		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		stickyFooter: docHubTab === "visiting-card" ? void 0 : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "grid grid-cols-4 gap-2",
 			children: [
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -80626,24 +84810,31 @@ var BillingDocsView = () => {
 				className: "flex flex-col gap-3",
 				children: activeInvoice ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-2",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "px-2 py-0.5 rounded-sm bg-light-primary text-light-on-primary text-[10px] font-semibold",
-							children: "TAX INVOICE"
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "font-body text-title-md mt-1",
-							children: activeInvoice.customerName
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-							className: "font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-							children: [
-								activeInvoice.invoiceNo,
-								" · ",
-								activeInvoice.date
-							]
-						})
-					] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-start gap-2.5",
+						children: [activeFirm.logoDataUrl?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+							src: activeFirm.logoDataUrl,
+							alt: `${activeFirm.name} logo`,
+							className: "h-12 max-h-[52px] w-12 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "px-2 py-0.5 rounded-sm bg-light-primary text-light-on-primary text-[10px] font-semibold",
+								children: "TAX INVOICE"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-body text-title-md mt-1",
+								children: activeInvoice.customerName
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+								children: [
+									activeInvoice.invoiceNo,
+									" · ",
+									activeInvoice.date
+								]
+							})
+						] })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-wrap items-center gap-2",
 						children: [
 							fyInvoices.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
@@ -80808,23 +84999,30 @@ var BillingDocsView = () => {
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-wrap items-center justify-between gap-2",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "px-2 py-0.5 rounded-sm bg-light-secondary text-light-on-secondary text-[10px] font-semibold",
-								children: "QUOTATION / ESTIMATE"
-							}), workspace.quotations.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
-								value: quoteDraft?.id ?? "",
-								onChange: (e) => setSelectedQuoteId(e.target.value),
-								className: "px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]",
-								children: workspace.quotations.map((q) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
-									value: q.id,
-									children: [
-										q.quoteNo,
-										" (",
-										q.customerName,
-										")"
-									]
-								}, q.id))
+							className: "flex items-center gap-2.5",
+							children: [activeFirm.logoDataUrl?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+								src: activeFirm.logoDataUrl,
+								alt: `${activeFirm.name} logo`,
+								className: "h-11 max-h-[48px] w-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-wrap items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "px-2 py-0.5 rounded-sm bg-light-secondary text-light-on-secondary text-[10px] font-semibold",
+									children: "QUOTATION / ESTIMATE"
+								}), workspace.quotations.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
+									value: quoteDraft?.id ?? "",
+									onChange: (e) => setSelectedQuoteId(e.target.value),
+									className: "px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]",
+									children: workspace.quotations.map((q) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
+										value: q.id,
+										children: [
+											q.quoteNo,
+											" (",
+											q.customerName,
+											")"
+										]
+									}, q.id))
+								})]
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-wrap items-center gap-1.5",
@@ -80870,53 +85068,77 @@ var BillingDocsView = () => {
 						})]
 					}), quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-col gap-3.5 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							className: "flex flex-col gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: LABEL_CLS$2,
-								children: "Customer / Party"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								list: "docs-party-suggestions",
-								value: quoteDraft.customerName,
-								onChange: (e) => setQuoteDraft({
-									...quoteDraft,
-									customerName: e.target.value
-								}),
-								className: `${INPUT_CLS$2} font-semibold`
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-3.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 								className: "flex flex-col gap-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: LABEL_CLS$2,
-									children: "Quote No"
+									children: "Customer / Party"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "text",
-									value: quoteDraft.quoteNo,
+									list: "docs-party-suggestions",
+									value: quoteDraft.customerName,
 									onChange: (e) => setQuoteDraft({
 										...quoteDraft,
-										quoteNo: e.target.value
+										customerName: e.target.value
 									}),
-									className: `${INPUT_CLS$2} font-mono`
+									className: `${INPUT_CLS$2} font-semibold`
 								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-								className: "flex flex-col gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: LABEL_CLS$2,
-									children: "Valid Till"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: quoteDraft.validTill,
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-2 gap-3.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "flex flex-col gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: LABEL_CLS$2,
+										children: "Quote No"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										value: quoteDraft.quoteNo,
+										onChange: (e) => setQuoteDraft({
+											...quoteDraft,
+											quoteNo: e.target.value
+										}),
+										className: `${INPUT_CLS$2} font-mono`
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "flex flex-col gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: LABEL_CLS$2,
+										children: "Valid Till"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										value: quoteDraft.validTill,
+										onChange: (e) => setQuoteDraft({
+											...quoteDraft,
+											validTill: e.target.value
+										}),
+										className: INPUT_CLS$2
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex items-start gap-2.5 p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 dark:border-dark-outline-variant/70 cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "checkbox",
+									checked: Boolean(quoteDraft.showTermsAndConditions),
 									onChange: (e) => setQuoteDraft({
 										...quoteDraft,
-										validTill: e.target.value
+										showTermsAndConditions: e.target.checked
 									}),
-									className: INPUT_CLS$2
+									className: "mt-0.5 w-4 h-4 accent-light-primary rounded"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-[12.5px] leading-snug",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+										className: "block text-light-on-surface dark:text-dark-on-surface",
+										children: "Show Terms & Conditions"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+										children: activeFirm.termsAndConditions?.trim() ? "Prints your Business Profile Terms & Conditions in the quotation footer." : "Add Terms & Conditions in Edit Business Profile to print them here."
+									})]
 								})]
-							})]
-						})]
+							})
+						]
 					})]
 				}), quoteDraft ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -81048,31 +85270,38 @@ var BillingDocsView = () => {
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-wrap items-center justify-between gap-2",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-wrap items-center gap-2",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "px-2 py-0.5 rounded-sm bg-light-tertiary text-light-on-tertiary text-[10px] font-semibold",
-									children: "DELIVERY CHALLAN"
-								}),
-								workspace.challans.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
-									value: challanDraft?.id ?? "",
-									onChange: (e) => setSelectedChallanId(e.target.value),
-									className: "px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]",
-									children: workspace.challans.map((c) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
-										value: c.id,
-										children: [
-											c.challanNo,
-											" (",
-											c.receiverName,
-											")"
-										]
-									}, c.id))
-								}),
-								challanDraft?.sourceInvoiceNo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container text-[10px] font-mono",
-									children: ["From Invoice: ", challanDraft.sourceInvoiceNo]
-								})
-							]
+							className: "flex items-center gap-2.5",
+							children: [activeFirm.logoDataUrl?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+								src: activeFirm.logoDataUrl,
+								alt: `${activeFirm.name} logo`,
+								className: "h-11 max-h-[48px] w-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-wrap items-center gap-2",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "px-2 py-0.5 rounded-sm bg-light-tertiary text-light-on-tertiary text-[10px] font-semibold",
+										children: "DELIVERY CHALLAN"
+									}),
+									workspace.challans.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", {
+										value: challanDraft?.id ?? "",
+										onChange: (e) => setSelectedChallanId(e.target.value),
+										className: "px-2 py-1 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-transparent font-mono text-[11px]",
+										children: workspace.challans.map((c) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("option", {
+											value: c.id,
+											children: [
+												c.challanNo,
+												" (",
+												c.receiverName,
+												")"
+											]
+										}, c.id))
+									}),
+									challanDraft?.sourceInvoiceNo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container text-[10px] font-mono",
+										children: ["From Invoice: ", challanDraft.sourceInvoiceNo]
+									})
+								]
+							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-wrap items-center gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -81280,13 +85509,20 @@ var BillingDocsView = () => {
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "px-2 py-0.5 rounded-sm bg-success-container text-on-success-container text-[10px] font-semibold",
-							children: "CREDIT NOTE (SALES RETURN)"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "font-body text-title-md mt-1",
-							children: creditNotes[0]?.partyName || workspace.customers[0]?.name || "No Sales Returns Yet"
-						})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-start gap-2.5",
+							children: [activeFirm.logoDataUrl?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+								src: activeFirm.logoDataUrl,
+								alt: `${activeFirm.name} logo`,
+								className: "h-11 max-h-[48px] w-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "px-2 py-0.5 rounded-sm bg-success-container text-on-success-container text-[10px] font-semibold",
+								children: "CREDIT NOTE (SALES RETURN)"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-body text-title-md mt-1",
+								children: creditNotes[0]?.partyName || workspace.customers[0]?.name || "No Sales Returns Yet"
+							})] })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
@@ -81382,13 +85618,20 @@ var BillingDocsView = () => {
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "p-3.5 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "px-2 py-0.5 rounded-sm bg-warning-container text-on-warning-container text-[10px] font-semibold",
-							children: "DEBIT NOTE (PURCHASE RETURN)"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "font-body text-title-md mt-1",
-							children: debitNotes[0]?.partyName || workspace.suppliers[0]?.name || "No Purchase Returns Yet"
-						})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-start gap-2.5",
+							children: [activeFirm.logoDataUrl?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+								src: activeFirm.logoDataUrl,
+								alt: `${activeFirm.name} logo`,
+								className: "h-11 max-h-[48px] w-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "px-2 py-0.5 rounded-sm bg-warning-container text-on-warning-container text-[10px] font-semibold",
+								children: "DEBIT NOTE (PURCHASE RETURN)"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-body text-title-md mt-1",
+								children: debitNotes[0]?.partyName || workspace.suppliers[0]?.name || "No Purchase Returns Yet"
+							})] })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center gap-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
@@ -81486,10 +85729,10 @@ var BillingDocsView = () => {
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-start gap-3 pb-3 border-b-2 border-light-primary dark:border-dark-primary",
-							children: [activeFirm.logoDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+							children: [activeFirm.logoDataUrl?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 								src: activeFirm.logoDataUrl,
 								alt: `${activeFirm.name} logo`,
-								className: "w-11 h-11 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
+								className: "h-12 max-h-[54px] w-12 rounded-md object-contain bg-white border border-light-outline-variant p-0.5 shrink-0"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
 									className: "font-headline text-title-md text-light-primary dark:text-dark-primary leading-tight uppercase",
@@ -81522,6 +85765,7 @@ var BillingDocsView = () => {
 								type: "text",
 								value: letterTo,
 								onChange: (e) => setLetterTo(e.target.value),
+								placeholder: "Enter recipient / subject...",
 								className: `${INPUT_CLS$2} font-medium`
 							})]
 						}),
@@ -81534,38 +85778,51 @@ var BillingDocsView = () => {
 								rows: 6,
 								value: letterBody,
 								onChange: (e) => setLetterBody(e.target.value),
+								placeholder: "Type official letter content here...",
 								className: "w-full px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-light-primary/35"
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-2 no-print",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: (e) => {
-										triggerActionFeedback(e);
-										setDocPreviewOpen(true);
-									},
-									className: "min-h-[42px] px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-bold inline-flex items-center gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-[18px]",
-										"aria-hidden": "true",
-										children: "visibility"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: (e) => {
-										triggerActionFeedback(e);
-										saveLetterPad({
-											...workspace.letterPad,
-											toSubject: letterTo,
-											body: letterBody
-										});
-									},
-									className: "min-h-[42px] px-4 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold",
-									children: "Save Draft"
-								})]
+								className: "flex flex-wrap items-center gap-2 no-print",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => {
+											setLetterTo("");
+											setLetterBody("");
+										},
+										className: "min-h-[42px] px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-semibold text-light-on-surface dark:text-dark-on-surface",
+										children: "New Blank Letter"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: (e) => {
+											triggerActionFeedback(e);
+											setDocPreviewOpen(true);
+										},
+										className: "min-h-[42px] px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-bold inline-flex items-center gap-1.5",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-[18px]",
+											"aria-hidden": "true",
+											children: "visibility"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: (e) => {
+											triggerActionFeedback(e);
+											saveLetterPad({
+												...workspace.letterPad,
+												toSubject: letterTo,
+												body: letterBody
+											});
+										},
+										className: "min-h-[42px] px-4 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold",
+										children: "Save Draft"
+									})
+								]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "text-right text-[11px]",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
@@ -81580,6 +85837,7 @@ var BillingDocsView = () => {
 					]
 				})
 			}),
+			docHubTab === "visiting-card" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DigitalVisitingCardMaker, {}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
 				open: quoteItemModalOpen && Boolean(quoteItemDraft),
 				title: editingQuoteItemId ? "Edit Quotation Item" : "Add Quotation Item",
@@ -81657,7 +85915,7 @@ var BillingDocsView = () => {
 										...quoteItemDraft,
 										qty: Math.max(0, Number(e.target.value) || 0)
 									}),
-									placeholder: "1",
+									placeholder: "0",
 									className: `${INPUT_CLS$2} font-bold tabular-nums`
 								})]
 							})]
@@ -81803,7 +86061,7 @@ var BillingDocsView = () => {
 										...challanItemDraft,
 										qty: Math.max(0, Number(e.target.value) || 0)
 									}),
-									placeholder: "1",
+									placeholder: "0",
 									className: `${INPUT_CLS$2} font-bold tabular-nums`
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
@@ -81870,6 +86128,7 @@ var BillingDocsView = () => {
 									...f,
 									partyName: e.target.value
 								})),
+								placeholder: "Enter or select party name...",
 								className: `${INPUT_CLS$2} font-semibold`
 							})]
 						}),
@@ -81887,6 +86146,7 @@ var BillingDocsView = () => {
 									...f,
 									medicineName: e.target.value
 								})),
+								placeholder: `Enter or select ${itemLabel.toLowerCase()}...`,
 								className: INPUT_CLS$2
 							})]
 						}),
@@ -81906,6 +86166,7 @@ var BillingDocsView = () => {
 										...f,
 										batchNo: e.target.value
 									})),
+									placeholder: "Batch No",
 									className: `${INPUT_CLS$2} font-mono uppercase`
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
@@ -81922,6 +86183,7 @@ var BillingDocsView = () => {
 										...f,
 										qty: e.target.value
 									})),
+									placeholder: "0",
 									className: `${INPUT_CLS$2} font-bold tabular-nums`
 								})]
 							})]
@@ -81974,6 +86236,7 @@ var BillingDocsView = () => {
 										...f,
 										amount: e.target.value
 									})),
+									placeholder: "0.00",
 									className: `${INPUT_CLS$2} font-bold tabular-nums`
 								})]
 							})]
@@ -82167,10 +86430,10 @@ var BillingDocsView = () => {
 								className: "flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex items-start gap-2.5 min-w-0",
-									children: [activeFirm.logoDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+									children: [activeFirm.logoDataUrl?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 										src: activeFirm.logoDataUrl,
 										alt: `${activeFirm.name} logo`,
-										className: "w-11 h-11 rounded object-contain bg-white border border-slate-200 p-0.5 shrink-0"
+										className: "h-12 max-h-[54px] w-12 rounded object-contain bg-white border border-slate-200 p-0.5 shrink-0"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "min-w-0",
 										children: [
@@ -82214,109 +86477,122 @@ var BillingDocsView = () => {
 									]
 								})]
 							}),
-							docHubTab === "quotation" && quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "grid grid-cols-2 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
-									children: "Party / Customer"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "font-bold text-slate-900",
-									children: quoteDraft.customerName
-								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "text-right",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							docHubTab === "quotation" && quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "grid grid-cols-2 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
-										children: "Valid Till"
+										children: "Party / Customer"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-semibold text-slate-900",
-										children: quoteDraft.validTill
+										className: "font-bold text-slate-900",
+										children: quoteDraft.customerName
+									})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "text-right",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[10.5px] font-semibold text-slate-500 uppercase block",
+											children: "Valid Till"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-semibold text-slate-900",
+											children: quoteDraft.validTill
+										})]
 									})]
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "overflow-x-auto",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
-									className: "w-full text-left border-collapse text-[12px] tabular-nums",
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
-											className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
-											children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-													className: "py-2 px-2",
-													children: "#"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-													className: "py-2 px-2",
-													children: itemNameLabel
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-													className: "py-2 px-2",
-													children: "Pack"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "overflow-x-auto",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
+										className: "w-full text-left border-collapse text-[12px] tabular-nums",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+												className: "bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30",
+												children: [
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+														className: "py-2 px-2",
+														children: "#"
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+														className: "py-2 px-2",
+														children: itemNameLabel
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+														className: "py-2 px-2",
+														children: "Pack"
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+														className: "py-2 px-2 text-right",
+														children: "Qty"
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+														className: "py-2 px-2 text-right",
+														children: "Rate"
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+														className: "py-2 px-2 text-right",
+														children: "Disc%"
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+														className: "py-2 px-2 text-right",
+														children: "Total"
+													})
+												]
+											}) }),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
+												className: "divide-y divide-slate-200",
+												children: quoteDraft.items.map((it, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+														className: "py-2 px-2",
+														children: idx + 1
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+														className: "py-2 px-2 font-medium",
+														children: it.name
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+														className: "py-2 px-2",
+														children: it.pack
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+														className: "py-2 px-2 text-right",
+														children: it.qty
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+														className: "py-2 px-2 text-right",
+														children: formatINR(it.rate)
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
+														className: "py-2 px-2 text-right",
+														children: [it.discPercent, "%"]
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+														className: "py-2 px-2 text-right font-semibold",
+														children: formatINR(it.total)
+													})
+												] }, it.id))
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tfoot", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
+												className: "bg-slate-100 font-bold border-t-2 border-slate-300",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													colSpan: 6,
 													className: "py-2 px-2 text-right",
-													children: "Qty"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-													className: "py-2 px-2 text-right",
-													children: "Rate"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-													className: "py-2 px-2 text-right",
-													children: "Disc%"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
-													className: "py-2 px-2 text-right",
-													children: "Total"
-												})
-											]
-										}) }),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
-											className: "divide-y divide-slate-200",
-											children: quoteDraft.items.map((it, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-													className: "py-2 px-2",
-													children: idx + 1
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-													className: "py-2 px-2 font-medium",
-													children: it.name
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-													className: "py-2 px-2",
-													children: it.pack
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-													className: "py-2 px-2 text-right",
-													children: it.qty
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-													className: "py-2 px-2 text-right",
-													children: formatINR(it.rate)
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", {
-													className: "py-2 px-2 text-right",
-													children: [it.discPercent, "%"]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-													className: "py-2 px-2 text-right font-semibold",
-													children: formatINR(it.total)
-												})
-											] }, it.id))
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("tfoot", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", {
-											className: "bg-slate-100 font-bold border-t-2 border-slate-300",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												colSpan: 6,
-												className: "py-2 px-2 text-right",
-												children: "Estimated Total"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
-												className: "py-2 px-2 text-right text-[#1E3A8A]",
-												children: formatINR(quoteDraft.totalAmount)
-											})]
-										}) })
-									]
+													children: "Estimated Total"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+													className: "py-2 px-2 text-right text-[#1E3A8A]",
+													children: formatINR(quoteDraft.totalAmount)
+												})]
+											}) })
+										]
+									})
+								}),
+								quoteDraft.showTermsAndConditions && activeFirm.termsAndConditions?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "pt-2.5 border-t border-slate-200 text-[11px] text-slate-700",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "font-bold text-slate-900 mb-0.5",
+										children: "Terms & Conditions:"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "whitespace-pre-line leading-relaxed",
+										children: activeFirm.termsAndConditions.trim()
+									})]
 								})
-							})] }),
+							] }),
 							docHubTab === "challan" && challanDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "grid grid-cols-2 sm:grid-cols-3 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200",
 								children: [
@@ -83196,14 +87472,18 @@ var InvoicePrintPreviewView = () => {
 	const [challanModalOpen, setChallanModalOpen] = (0, import_react.useState)(false);
 	const [challanForm, setChallanForm] = (0, import_react.useState)({
 		challanNo: "",
-		date: "05/12/2026",
-		vehicleNo: "MH-04-DK-4412",
+		date: (/* @__PURE__ */ new Date()).toLocaleDateString("en-GB"),
+		vehicleNo: "",
 		receiverName: ""
 	});
 	const [showLogo, setShowLogo] = (0, import_react.useState)(true);
 	const [showBank, setShowBank] = (0, import_react.useState)(activeFirm.printBankDetails !== false);
 	const [showSignatory, setShowSignatory] = (0, import_react.useState)(true);
 	const [showDrugLicence, setShowDrugLicence] = (0, import_react.useState)(isPharmacy);
+	const [showPaymentQr, setShowPaymentQr] = (0, import_react.useState)(Boolean(activeFirm.defaultShowPaymentQr));
+	const [showDigitalInvoiceQr, setShowDigitalInvoiceQr] = (0, import_react.useState)(Boolean(activeFirm.defaultShowDigitalInvoiceQr));
+	const [showTerms, setShowTerms] = (0, import_react.useState)(Boolean(activeFirm.defaultShowTermsOnInvoice));
+	const [digitalInvoiceQrDataUrl, setDigitalInvoiceQrDataUrl] = (0, import_react.useState)("");
 	(0, import_react.useEffect)(() => {
 		setShowDrugLicence(isPharmacy);
 	}, [isPharmacy]);
@@ -83211,6 +87491,8 @@ var InvoicePrintPreviewView = () => {
 		setShowBank(activeFirm.printBankDetails !== false);
 	}, [activeFirm.id, activeFirm.printBankDetails]);
 	const firmHasLogo = Boolean(activeFirm.logoDataUrl?.trim());
+	const firmHasPaymentQr = Boolean(activeFirm.paymentQrDataUrl?.trim());
+	const firmHasTerms = Boolean(activeFirm.termsAndConditions?.trim());
 	const canShowLogo = showLogo && firmHasLogo;
 	const firmHasBank = hasAnyBankDetails(activeFirm);
 	const canShowBank = shouldPrintBankDetails(activeFirm, showBank);
@@ -83270,12 +87552,56 @@ var InvoicePrintPreviewView = () => {
 	}, [invoice, workspace.columnProfiles]);
 	const activeQuote = workspace.quotations[0];
 	const activeChallan = workspace.challans[0];
+	(0, import_react.useEffect)(() => {
+		if (docType === "invoice") {
+			setShowPaymentQr(invoice?.showPaymentQr ?? Boolean(activeFirm.defaultShowPaymentQr));
+			setShowDigitalInvoiceQr(invoice?.showDigitalInvoiceQr ?? Boolean(activeFirm.defaultShowDigitalInvoiceQr));
+			setShowTerms(invoice?.showTermsAndConditions ?? Boolean(activeFirm.defaultShowTermsOnInvoice));
+		} else if (docType === "quotation") setShowTerms(activeQuote?.showTermsAndConditions ?? Boolean(activeFirm.defaultShowTermsOnQuotation));
+	}, [
+		docType,
+		invoice?.id,
+		invoice?.showPaymentQr,
+		invoice?.showDigitalInvoiceQr,
+		invoice?.showTermsAndConditions,
+		activeQuote?.id,
+		activeQuote?.showTermsAndConditions,
+		activeFirm.id,
+		activeFirm.defaultShowPaymentQr,
+		activeFirm.defaultShowDigitalInvoiceQr,
+		activeFirm.defaultShowTermsOnInvoice,
+		activeFirm.defaultShowTermsOnQuotation
+	]);
+	(0, import_react.useEffect)(() => {
+		let cancelled = false;
+		if (docType !== "invoice" || !showDigitalInvoiceQr || !invoice) {
+			setDigitalInvoiceQrDataUrl("");
+			return;
+		}
+		generateQrDataUrl(buildDigitalInvoiceUrl(activeFirm, invoice), 180).then((dataUrl) => {
+			if (!cancelled) setDigitalInvoiceQrDataUrl(dataUrl);
+		}).catch(() => {
+			if (!cancelled) setDigitalInvoiceQrDataUrl("");
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [
+		docType,
+		showDigitalInvoiceQr,
+		activeFirm,
+		invoice
+	]);
+	const canShowPaymentQr = docType === "invoice" && showPaymentQr && firmHasPaymentQr;
+	const canShowDigitalQr = docType === "invoice" && showDigitalInvoiceQr && Boolean(digitalInvoiceQrDataUrl);
+	const canShowTerms = (docType === "invoice" || docType === "quotation") && showTerms && firmHasTerms;
 	const buildCurrentDocPDF = () => {
 		if (docType === "quotation" && activeQuote) return {
 			filename: `${activeQuote.quoteNo.replace(/[^\w-]/g, "_")}.pdf`,
 			blob: generateQuotationPDFBlob(activeFirm, activeQuote, {
 				showLogo: canShowLogo,
 				showDrugLicence,
+				showTermsAndConditions: canShowTerms,
 				accentRgb: activeAccent.rgb
 			}),
 			title: `Quotation ${activeQuote.quoteNo}`
@@ -83296,6 +87622,10 @@ var InvoicePrintPreviewView = () => {
 				showSignatory,
 				showDrugLicence,
 				showLogo: canShowLogo,
+				showPaymentQr: canShowPaymentQr,
+				showDigitalInvoiceQr: canShowDigitalQr,
+				digitalInvoiceQrDataUrl: canShowDigitalQr ? digitalInvoiceQrDataUrl : void 0,
+				showTermsAndConditions: canShowTerms,
 				accentRgb: activeAccent.rgb,
 				tableStyle: activeTemplate.tableStyle,
 				headerLayout: activeTemplate.headerLayout,
@@ -83338,8 +87668,8 @@ var InvoicePrintPreviewView = () => {
 		if (!invoice) return;
 		setChallanForm({
 			challanNo: `DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, "0")}`,
-			date: invoice.date || "05/12/2026",
-			vehicleNo: "MH-04-DK-4412",
+			date: invoice.date || (/* @__PURE__ */ new Date()).toLocaleDateString("en-GB"),
+			vehicleNo: "",
 			receiverName: invoice.customerName
 		});
 		setChallanModalOpen(true);
@@ -83358,7 +87688,12 @@ var InvoicePrintPreviewView = () => {
 	const handleSaveFromPreview = () => {
 		if (isUnsavedPreview && previewInvoiceDraft) {
 			const { id: _draftId, ...payload } = previewInvoiceDraft;
-			const saved = saveSalesInvoice(payload, editingInvoiceId);
+			const saved = saveSalesInvoice({
+				...payload,
+				showPaymentQr,
+				showDigitalInvoiceQr,
+				showTermsAndConditions: showTerms
+			}, editingInvoiceId);
 			if (!saved) return;
 			setPreviewInvoiceDraft(null);
 			setEditingInvoiceId(saved.id);
@@ -83387,6 +87722,27 @@ var InvoicePrintPreviewView = () => {
 			label: "Drug Licence",
 			val: showDrugLicence,
 			set: setShowDrugLicence
+		}] : [],
+		...docType === "invoice" ? [
+			{
+				label: firmHasPaymentQr ? "Show Payment QR Code on Invoice" : "Payment QR (Not Uploaded)",
+				val: showPaymentQr,
+				set: setShowPaymentQr
+			},
+			{
+				label: "Show Digital Invoice QR Code",
+				val: showDigitalInvoiceQr,
+				set: setShowDigitalInvoiceQr
+			},
+			{
+				label: firmHasTerms ? "Show Terms & Conditions" : "Terms & Conditions (Not Set)",
+				val: showTerms,
+				set: setShowTerms
+			}
+		] : docType === "quotation" ? [{
+			label: firmHasTerms ? "Show Terms & Conditions" : "Terms & Conditions (Not Set)",
+			val: showTerms,
+			set: setShowTerms
 		}] : []
 	];
 	const visibleCountSummary = toggleItems.filter((el) => el.val).length;
@@ -83426,6 +87782,17 @@ var InvoicePrintPreviewView = () => {
 			alt: `${activeFirm.name} logo`,
 			className: "w-11 h-11 rounded-sm object-contain bg-white border border-black/10 p-0.5 shrink-0"
 		}) : null;
+		const digitalQrBlock = canShowDigitalQr ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex flex-col items-center bg-white border border-slate-300 rounded-md p-1 shadow-xs shrink-0 text-slate-900",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+				src: digitalInvoiceQrDataUrl,
+				alt: "Digital Invoice QR",
+				className: "w-14 h-14 object-contain"
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				className: "text-[7px] font-bold leading-tight mt-0.5 whitespace-nowrap text-slate-800",
+				children: "Digital Invoice QR"
+			})]
+		}) : null;
 		const customFieldsLine = filledFirmCustomFields.map((cf) => `${cf.label.trim()}: ${cf.value.trim()}`).join(" · ");
 		if (activeTemplate.headerLayout === "banner-solid") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "-mx-4 -mt-4 px-4 py-3.5 text-white flex items-start justify-between gap-3",
@@ -83462,31 +87829,38 @@ var InvoicePrintPreviewView = () => {
 					]
 				})]
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "text-right shrink-0",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "px-2 py-0.5 rounded-sm text-[10px] font-bold bg-white/15 border border-white/25 inline-block",
-						children: docTitleText
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "font-mono text-[11px] font-semibold mt-1",
-						children: docNoText
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-						className: "text-[10px] text-white/80",
-						children: [
-							docDateText,
-							" · ",
-							paperSize
-						]
-					})
-				]
+				className: "flex items-start gap-2 shrink-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "text-right",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "px-2 py-0.5 rounded-sm text-[10px] font-bold bg-white/15 border border-white/25 inline-block",
+							children: docTitleText
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-mono text-[11px] font-semibold mt-1",
+							children: docNoText
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[10px] text-white/80",
+							children: [
+								docDateText,
+								" · ",
+								paperSize
+							]
+						})
+					]
+				}), digitalQrBlock]
 			})]
 		});
 		if (activeTemplate.headerLayout === "centered-crest") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex flex-col items-center text-center gap-1 pb-2.5 border-b-2",
+			className: "relative flex flex-col items-center text-center gap-1 pb-2.5 border-b-2",
 			style: { borderColor: activeAccent.primary },
 			children: [
+				digitalQrBlock && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "self-end sm:absolute sm:top-0 sm:right-0",
+					children: digitalQrBlock
+				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 					className: "text-[10px] font-bold tracking-[0.2em] uppercase px-2.5 py-0.5 rounded-sm",
 					style: {
@@ -83541,7 +87915,7 @@ var InvoicePrintPreviewView = () => {
 			className: "grid grid-cols-12 border text-[11px]",
 			style: { borderColor: activeAccent.border },
 			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "col-span-8 p-2.5 border-r flex items-start gap-2",
+				className: "col-span-7 p-2.5 border-r flex items-start gap-2",
 				style: { borderColor: activeAccent.border },
 				children: [logoImg, /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "min-w-0",
@@ -83570,19 +87944,22 @@ var InvoicePrintPreviewView = () => {
 					]
 				})]
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "col-span-4 flex flex-col justify-between",
+				className: "col-span-5 flex flex-col justify-between",
 				style: { backgroundColor: activeAccent.softBg },
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: "px-2 py-1 text-center font-bold text-[10px] text-white",
 					style: { backgroundColor: activeAccent.primary },
 					children: docTitleText
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "p-2 font-mono text-[10px] flex flex-col gap-0.5",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["No: ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: docNoText })] }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Date: ", docDateText] }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Size: ", paperSize] })
-					]
+					className: "p-2 flex items-start justify-between gap-1.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "font-mono text-[10px] flex flex-col gap-0.5 min-w-0",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["No: ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: docNoText })] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Date: ", docDateText] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Size: ", paperSize] })
+						]
+					}), digitalQrBlock]
 				})]
 			})]
 		});
@@ -83624,27 +88001,34 @@ var InvoicePrintPreviewView = () => {
 						})
 					] })]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "text-right font-mono text-[10px] shrink-0",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "font-bold text-[11px]",
-							children: docNoText
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-							className: "text-slate-600",
-							children: ["Dt: ", docDateText]
-						}),
-						activeFirm.phone && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-slate-600",
-							children: activeFirm.phone
-						})
-					]
+					className: "flex items-start gap-2 shrink-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "text-right font-mono text-[10px]",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-bold text-[11px]",
+								children: docNoText
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-slate-600",
+								children: ["Dt: ", docDateText]
+							}),
+							activeFirm.phone && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-slate-600",
+								children: activeFirm.phone
+							})
+						]
+					}), digitalQrBlock]
 				})]
 			})]
 		});
 		if (activeTemplate.headerLayout === "thermal-compact") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "text-center pb-2 border-b border-dashed border-slate-500 flex flex-col items-center gap-0.5",
+			className: "relative text-center pb-2 border-b border-dashed border-slate-500 flex flex-col items-center gap-0.5",
 			children: [
+				digitalQrBlock && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "self-end sm:absolute sm:top-0 sm:right-0",
+					children: digitalQrBlock
+				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
 					className: "text-title-sm font-bold uppercase tracking-wider text-slate-900",
 					children: activeFirm.name
@@ -83704,26 +88088,29 @@ var InvoicePrintPreviewView = () => {
 					})
 				] })]
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "text-right shrink-0",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "px-3 py-1 rounded-full text-[10px] font-bold inline-block text-white shadow-sm",
-						style: { backgroundColor: activeAccent.primary },
-						children: docTitleText
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "font-mono text-[11px] font-bold mt-1",
-						children: docNoText
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-						className: "text-[10px] text-slate-500",
-						children: [
-							docDateText,
-							" · ",
-							paperSize
-						]
-					})
-				]
+				className: "flex items-start gap-2 shrink-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "text-right",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "px-3 py-1 rounded-full text-[10px] font-bold inline-block text-white shadow-sm",
+							style: { backgroundColor: activeAccent.primary },
+							children: docTitleText
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-mono text-[11px] font-bold mt-1",
+							children: docNoText
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[10px] text-slate-500",
+							children: [
+								docDateText,
+								" · ",
+								paperSize
+							]
+						})
+					]
+				}), digitalQrBlock]
 			})]
 		});
 		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -83759,26 +88146,29 @@ var InvoicePrintPreviewView = () => {
 					})
 				] })]
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "text-right shrink-0",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-[11px] font-bold uppercase tracking-wider",
-						style: { color: activeAccent.primary },
-						children: docTitleText
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "font-mono text-[10px] font-semibold mt-0.5 text-slate-800",
-						children: docNoText
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-						className: "text-[10px] text-slate-500",
-						children: [
-							docDateText,
-							" · ",
-							paperSize
-						]
-					})
-				]
+				className: "flex items-start gap-2 shrink-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "text-right",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[11px] font-bold uppercase tracking-wider",
+							style: { color: activeAccent.primary },
+							children: docTitleText
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-mono text-[10px] font-semibold mt-0.5 text-slate-800",
+							children: docNoText
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[10px] text-slate-500",
+							children: [
+								docDateText,
+								" · ",
+								paperSize
+							]
+						})
+					]
+				}), digitalQrBlock]
 			})]
 		});
 	};
@@ -84075,7 +88465,7 @@ var InvoicePrintPreviewView = () => {
 						borderColor: activeTemplate.frameStyle === "borderless-clean" ? "#CBD5E1" : activeAccent.border
 					},
 					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						!canShowDigitalQr && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							"aria-hidden": "true",
 							className: "no-print animate-stamp-pop pointer-events-none absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border-2 border-emerald-600/80 bg-emerald-50/95 text-emerald-800 shadow-sm",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -84483,14 +88873,31 @@ var InvoicePrintPreviewView = () => {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: `pt-2.5 flex items-end justify-between gap-2 text-[10px] ${activeTemplate.headerLayout === "thermal-compact" ? "border-t border-dashed border-slate-500" : activeTemplate.headerLayout === "boxed-grid" || activeTemplate.frameStyle === "double-frame" ? "border p-2" : "border-t"}`,
 							style: { borderColor: activeAccent.border },
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [canShowBank && bankParts.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "font-bold",
-								style: { color: activeAccent.primary },
-								children: bankParts.join(" · ")
-							}), Boolean(activeFirm.jurisdiction?.trim()) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-slate-600",
-								children: activeFirm.jurisdiction.trim()
-							})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+								canShowBank && bankParts.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "font-bold",
+									style: { color: activeAccent.primary },
+									children: bankParts.join(" · ")
+								}),
+								Boolean(activeFirm.jurisdiction?.trim()) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-slate-600",
+									children: activeFirm.jurisdiction.trim()
+								}),
+								canShowPaymentQr && activeFirm.paymentQrDataUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "mt-2 inline-flex flex-col items-start gap-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[9.5px] font-bold text-slate-900",
+										children: "Scan & Pay using this QR Code here"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "p-1 bg-white border border-slate-300 rounded-md inline-block",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+											src: activeFirm.paymentQrDataUrl,
+											alt: "Payment QR Code",
+											className: "w-20 h-20 object-contain"
+										})
+									})]
+								})
+							] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "text-right",
 								children: [
 									docType === "invoice" && invoice && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -84533,6 +88940,16 @@ var InvoicePrintPreviewView = () => {
 									})
 								]
 							})]
+						}),
+						canShowTerms && activeFirm.termsAndConditions?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "pt-2 mt-0.5 border-t border-slate-200 text-[9.5px] text-slate-700",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-bold text-slate-900 mb-0.5",
+								children: "Terms & Conditions:"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "whitespace-pre-line leading-relaxed",
+								children: activeFirm.termsAndConditions.trim()
+							})]
 						})
 					]
 				}, `${activeTemplate.id}-${activeAccent.id}-${docType}`)
@@ -84544,7 +88961,7 @@ var InvoicePrintPreviewView = () => {
 						className: "flex items-center justify-between",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "font-body text-label-md font-semibold text-light-on-surface dark:text-dark-on-surface",
-							children: isPharmacy ? "Header Logo · Bank · Signature · DL" : "Header Logo · Bank · Signature"
+							children: "Print Elements · QR Codes · Terms"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "font-body text-label-sm text-light-secondary dark:text-dark-secondary font-semibold",
 							children: visibleCountSummary === toggleItems.length ? "All Visible" : `${visibleCountSummary}/${toggleItems.length} Visible`
@@ -84563,9 +88980,14 @@ var InvoicePrintPreviewView = () => {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: el.label })]
 						}, el.label))
 					}),
-					(!firmHasBank || !firmHasLogo) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					(!firmHasBank || !firmHasLogo || !firmHasPaymentQr || !firmHasTerms) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-col gap-1 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
-						children: [!firmHasLogo && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "No business logo uploaded for this firm. Upload a logo in Edit Business Profile to print it in the document header." }), !firmHasBank && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "No bank details saved for this business. Add Bank Name, Account No, IFSC, or Branch in Edit Business Profile to print them on invoices." })]
+						children: [
+							!firmHasLogo && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "No business logo uploaded for this firm. Upload a logo in Edit Business Profile to print it in the document header." }),
+							!firmHasBank && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "No bank details saved for this business. Add Bank Name, Account No, IFSC, or Branch in Edit Business Profile to print them on invoices." }),
+							docType === "invoice" && !firmHasPaymentQr && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "No Payment QR uploaded yet. Upload your optional UPI/Payment QR in Edit Business Profile to show it in the invoice footer." }),
+							(docType === "invoice" || docType === "quotation") && !firmHasTerms && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "No Terms & Conditions saved yet. Add optional Terms & Conditions in Edit Business Profile to print them on invoices or quotations." })
+						]
 					})
 				]
 			}),
@@ -99417,7 +103839,13 @@ var MoreReportsView = () => {
 	const handleDownloadInvoiceModalPDF = async (inv) => {
 		try {
 			const colProfile = workspace.columnProfiles[inv.formMode] || workspace.columnProfiles.pharma;
-			const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile);
+			let digitalInvoiceQrDataUrl;
+			if (inv.showDigitalInvoiceQr ?? Boolean(activeFirm.defaultShowDigitalInvoiceQr)) try {
+				digitalInvoiceQrDataUrl = await generateQrDataUrl(buildDigitalInvoiceUrl(activeFirm, inv), 180);
+			} catch {
+				digitalInvoiceQrDataUrl = void 0;
+			}
+			const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile, { digitalInvoiceQrDataUrl });
 			await downloadPDFBlob(`${inv.invoiceNo.replace(/[^\w-]/g, "_")}.pdf`, blob);
 			showToast(`Downloaded Invoice PDF ${inv.invoiceNo}`);
 		} catch {
@@ -99427,7 +103855,13 @@ var MoreReportsView = () => {
 	const handleShareInvoiceModalPDF = async (inv) => {
 		try {
 			const colProfile = workspace.columnProfiles[inv.formMode] || workspace.columnProfiles.pharma;
-			const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile);
+			let digitalInvoiceQrDataUrl;
+			if (inv.showDigitalInvoiceQr ?? Boolean(activeFirm.defaultShowDigitalInvoiceQr)) try {
+				digitalInvoiceQrDataUrl = await generateQrDataUrl(buildDigitalInvoiceUrl(activeFirm, inv), 180);
+			} catch {
+				digitalInvoiceQrDataUrl = void 0;
+			}
+			const blob = generateInvoicePDFBlob(activeFirm, inv, colProfile, { digitalInvoiceQrDataUrl });
 			const filename = `${inv.invoiceNo.replace(/[^\w-]/g, "_")}.pdf`;
 			const res = await shareFileNatively(filename, blob, `Tax Invoice ${inv.invoiceNo}`, `${activeFirm.name} · Invoice ${inv.invoiceNo} · ${inv.customerName} · ${formatINR(inv.grandTotal)}`);
 			showToast(res === "shared" ? `Shared Invoice ${inv.invoiceNo}` : `Downloaded ${filename} to share`);
@@ -102370,6 +106804,309 @@ var SaveSuccessOverlay = () => {
 	if (typeof document !== "undefined") return (0, import_react_dom.createPortal)(overlayContent, document.body);
 	return overlayContent;
 };
+// src/components/DigitalInvoicePublicView.tsx
+init_jspdf_es_min();
+var DigitalInvoicePublicView = ({ payload, onOpenApp }) => {
+	const handleDownloadPdf = async () => {
+		const doc = new E({
+			orientation: "portrait",
+			unit: "mm",
+			format: "a4"
+		});
+		const pageW = doc.internal.pageSize.getWidth();
+		const margin = 12;
+		doc.setFillColor(30, 58, 138);
+		doc.rect(margin, margin, pageW - 24, 24, "F");
+		doc.setTextColor(255, 255, 255);
+		doc.setFont("helvetica", "bold");
+		doc.setFontSize(14);
+		doc.text(payload.fn.toUpperCase(), 16, 20);
+		doc.setFont("helvetica", "normal");
+		doc.setFontSize(8.5);
+		if (payload.fa) doc.text(payload.fa, 16, 26);
+		const metaParts = [];
+		if (payload.fg) metaParts.push(`GSTIN: ${payload.fg}`);
+		if (payload.fp) metaParts.push(`Ph: ${payload.fp}`);
+		if (metaParts.length) doc.text(metaParts.join("  |  "), 16, 31.5);
+		doc.setFont("helvetica", "bold");
+		doc.setFontSize(11);
+		doc.text("DIGITAL TAX INVOICE", pageW - margin - 4, 21, { align: "right" });
+		doc.setFont("helvetica", "normal");
+		doc.setFontSize(9);
+		doc.text(`Invoice: ${payload.no}`, pageW - margin - 4, 27, { align: "right" });
+		doc.text(`Date: ${payload.dt}`, pageW - margin - 4, 32, { align: "right" });
+		doc.setTextColor(15, 23, 42);
+		doc.setFont("helvetica", "bold");
+		doc.setFontSize(10);
+		doc.text(`Billed To: ${payload.cn}`, margin, 45);
+		doc.setFont("helvetica", "normal");
+		doc.setFontSize(8.5);
+		const buyerMeta = [payload.cg ? `GSTIN: ${payload.cg}` : null, payload.pm ? `Mode: ${payload.pm}` : null].filter(Boolean).join("  |  ");
+		if (buyerMeta) doc.text(buyerMeta, margin, 50);
+		(0, import_jspdf_plugin_autotable.default)(doc, {
+			startY: 55,
+			margin: {
+				left: margin,
+				right: margin
+			},
+			head: [[
+				"#",
+				"Item Description",
+				"Qty",
+				"Rate",
+				"Amount"
+			]],
+			body: payload.it.map((item, idx) => [
+				String(idx + 1),
+				item.n,
+				String(item.q),
+				item.r.toFixed(2),
+				item.t.toFixed(2)
+			]),
+			styles: {
+				fontSize: 8.5,
+				cellPadding: 2.5
+			},
+			headStyles: {
+				fillColor: [
+					30,
+					58,
+					138
+				],
+				textColor: [
+					255,
+					255,
+					255
+				],
+				fontStyle: "bold"
+			},
+			columnStyles: {
+				0: {
+					halign: "center",
+					cellWidth: 10
+				},
+				2: {
+					halign: "right",
+					cellWidth: 18
+				},
+				3: {
+					halign: "right",
+					cellWidth: 26
+				},
+				4: {
+					halign: "right",
+					cellWidth: 30,
+					fontStyle: "bold"
+				}
+			}
+		});
+		const finalY = (doc.lastAutoTable?.finalY || 120) + 8;
+		const rightX = pageW - margin;
+		doc.setFontSize(9.5);
+		doc.setFont("helvetica", "normal");
+		doc.text(`Taxable Value: Rs. ${payload.sub.toFixed(2)}`, rightX, finalY, { align: "right" });
+		doc.text(`Total GST: Rs. ${payload.tax.toFixed(2)}`, rightX, finalY + 5.5, { align: "right" });
+		let nextY = finalY + 11;
+		if (payload.fr && payload.fr > 0) {
+			doc.text(`Freight / Transport: Rs. ${payload.fr.toFixed(2)}`, rightX, nextY, { align: "right" });
+			nextY += 5.5;
+		}
+		doc.setFont("helvetica", "bold");
+		doc.setFontSize(12);
+		doc.setTextColor(30, 58, 138);
+		doc.text(`Grand Total: Rs. ${payload.gt.toFixed(2)}`, rightX, nextY + 2, { align: "right" });
+		const blob = doc.output("blob");
+		await downloadPDFBlob(`Digital_Invoice_${payload.no.replace(/[^a-zA-Z0-9_-]/g, "_")}.pdf`, blob);
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "min-h-screen bg-slate-100 text-slate-900 py-6 px-4 flex flex-col items-center",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-lg overflow-hidden",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
+				className: "bg-[#1E3A8A] text-white p-5 flex items-start justify-between gap-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "inline-block px-2 py-0.5 rounded bg-white/15 text-[10px] font-bold uppercase tracking-wider mb-1.5",
+							children: "Verified Digital Invoice"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+							className: "font-headline text-lg font-bold leading-snug",
+							children: payload.fn
+						}),
+						payload.fa && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-xs text-white/80 mt-0.5",
+							children: payload.fa
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-mono text-[11px] text-white/90 mt-1",
+							children: [payload.fg ? `GSTIN: ${payload.fg}` : null, payload.fp ? `Ph: ${payload.fp}` : null].filter(Boolean).join(" · ")
+						})
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "text-right shrink-0",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-[11px] text-white/75",
+							children: "Invoice No"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block font-mono font-bold text-sm",
+							children: payload.no
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-[11px] text-white/80 mt-1",
+							children: payload.dt
+						})
+					]
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "p-5 flex flex-col gap-4",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block text-[11px] font-semibold uppercase text-slate-500",
+								children: "Billed To"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block font-bold text-slate-900",
+								children: payload.cn
+							}),
+							payload.cg && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "block font-mono text-[11px] text-slate-600",
+								children: ["GSTIN: ", payload.cg]
+							})
+						] }), payload.pm && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "px-2.5 py-1 rounded-full bg-indigo-50 text-[#1E3A8A] text-xs font-bold",
+							children: payload.pm
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "overflow-x-auto rounded-xl border border-slate-200",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", {
+							className: "w-full text-left border-collapse text-xs tabular-nums",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", {
+								className: "bg-slate-100 text-slate-700",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2 px-2.5",
+										children: "#"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2 px-2.5",
+										children: "Item"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2 px-2.5 text-right",
+										children: "Qty"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2 px-2.5 text-right",
+										children: "Rate"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", {
+										className: "py-2 px-2.5 text-right",
+										children: "Total"
+									})
+								] })
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", {
+								className: "divide-y divide-slate-200",
+								children: payload.it.map((item, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+										className: "py-2 px-2.5 text-slate-500",
+										children: idx + 1
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+										className: "py-2 px-2.5 font-semibold text-slate-900",
+										children: item.n
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+										className: "py-2 px-2.5 text-right",
+										children: item.q
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+										className: "py-2 px-2.5 text-right",
+										children: formatINR(item.r)
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", {
+										className: "py-2 px-2.5 text-right font-bold",
+										children: formatINR(item.t)
+									})
+								] }, `${item.n}-${idx}`))
+							})]
+						})
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col gap-1.5 text-sm tabular-nums",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex justify-between text-slate-600",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Taxable Value" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-semibold text-slate-900",
+									children: formatINR(payload.sub)
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex justify-between text-slate-600",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Total GST" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-semibold text-slate-900",
+									children: formatINR(payload.tax)
+								})]
+							}),
+							payload.fr && payload.fr > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex justify-between text-slate-600",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Freight / Transport" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-semibold text-slate-900",
+									children: formatINR(payload.fr)
+								})]
+							}) : null,
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex justify-between items-center pt-2 mt-1 border-t border-slate-300",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-bold text-slate-900",
+									children: "Grand Total"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-headline text-xl font-bold text-[#1E3A8A]",
+									children: formatINR(payload.gt)
+								})]
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: handleDownloadPdf,
+							className: "min-h-[48px] px-4 py-2.5 rounded-xl bg-[#1E3A8A] text-white font-bold text-sm inline-flex items-center justify-center gap-2 shadow-sm hover:opacity-95",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[20px]",
+								"aria-hidden": "true",
+								children: "picture_as_pdf"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Download PDF" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => window.print(),
+							className: "min-h-[48px] px-4 py-2.5 rounded-xl border border-slate-300 text-slate-800 font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-slate-50",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[20px]",
+								"aria-hidden": "true",
+								children: "print"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Print Receipt" })]
+						})]
+					})
+				]
+			})]
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+			type: "button",
+			onClick: onOpenApp,
+			className: "mt-5 text-xs font-semibold text-[#1E3A8A] underline hover:opacity-80",
+			children: "Open Full MY INVOICE App"
+		})]
+	});
+};
 // src/App.tsx
 /**
 * @license
@@ -102400,6 +107137,17 @@ var ActiveScreenRouter = () => {
 	}
 };
 function App() {
+	const [sharedInvoice, setSharedInvoice] = import_react.useState(() => decodeDigitalInvoiceFromUrl());
+	if (sharedInvoice) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DigitalInvoicePublicView, {
+		payload: sharedInvoice,
+		onOpenApp: () => {
+			try {
+				const cleanUrl = `${window.location.origin}${window.location.pathname}`;
+				window.history.replaceState({}, "", cleanUrl);
+			} catch {}
+			setSharedInvoice(null);
+		}
+	});
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(AppProvider, { children: [
 		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SplashScreen, {}),
 		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaveSuccessOverlay, {}),

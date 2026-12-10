@@ -20,6 +20,7 @@ import {
   shareFileNatively,
 } from '../utils/pdfShareUtils';
 import { triggerActionFeedback, triggerHaptic } from '../utils/haptics';
+import { buildDigitalInvoiceUrl, generateQrDataUrl } from '../utils/qrCodeUtils';
 
 const TEMPLATE_CATEGORIES: Array<'All' | InvoiceTemplateSpec['category']> = [
   'All',
@@ -173,8 +174,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
   const [challanModalOpen, setChallanModalOpen] = useState(false);
   const [challanForm, setChallanForm] = useState({
     challanNo: '',
-    date: '05/12/2026',
-    vehicleNo: 'MH-04-DK-4412',
+    date: new Date().toLocaleDateString('en-GB'),
+    vehicleNo: '',
     receiverName: '',
   });
 
@@ -182,6 +183,16 @@ export const InvoicePrintPreviewView: React.FC = () => {
   const [showBank, setShowBank] = useState(activeFirm.printBankDetails !== false);
   const [showSignatory, setShowSignatory] = useState(true);
   const [showDrugLicence, setShowDrugLicence] = useState(isPharmacy);
+  const [showPaymentQr, setShowPaymentQr] = useState<boolean>(
+    Boolean(activeFirm.defaultShowPaymentQr)
+  );
+  const [showDigitalInvoiceQr, setShowDigitalInvoiceQr] = useState<boolean>(
+    Boolean(activeFirm.defaultShowDigitalInvoiceQr)
+  );
+  const [showTerms, setShowTerms] = useState<boolean>(
+    Boolean(activeFirm.defaultShowTermsOnInvoice)
+  );
+  const [digitalInvoiceQrDataUrl, setDigitalInvoiceQrDataUrl] = useState<string>('');
 
   useEffect(() => {
     setShowDrugLicence(isPharmacy);
@@ -192,6 +203,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
   }, [activeFirm.id, activeFirm.printBankDetails]);
 
   const firmHasLogo = Boolean(activeFirm.logoDataUrl?.trim());
+  const firmHasPaymentQr = Boolean(activeFirm.paymentQrDataUrl?.trim());
+  const firmHasTerms = Boolean(activeFirm.termsAndConditions?.trim());
   const canShowLogo = showLogo && firmHasLogo;
   const firmHasBank = hasAnyBankDetails(activeFirm);
   const canShowBank = shouldPrintBankDetails(activeFirm, showBank);
@@ -271,6 +284,59 @@ export const InvoicePrintPreviewView: React.FC = () => {
   const activeQuote = workspace.quotations[0];
   const activeChallan = workspace.challans[0];
 
+  // Sync QR & Terms toggles when switching document / invoice / firm
+  useEffect(() => {
+    if (docType === 'invoice') {
+      setShowPaymentQr(invoice?.showPaymentQr ?? Boolean(activeFirm.defaultShowPaymentQr));
+      setShowDigitalInvoiceQr(
+        invoice?.showDigitalInvoiceQr ?? Boolean(activeFirm.defaultShowDigitalInvoiceQr)
+      );
+      setShowTerms(invoice?.showTermsAndConditions ?? Boolean(activeFirm.defaultShowTermsOnInvoice));
+    } else if (docType === 'quotation') {
+      setShowTerms(
+        activeQuote?.showTermsAndConditions ?? Boolean(activeFirm.defaultShowTermsOnQuotation)
+      );
+    }
+  }, [
+    docType,
+    invoice?.id,
+    invoice?.showPaymentQr,
+    invoice?.showDigitalInvoiceQr,
+    invoice?.showTermsAndConditions,
+    activeQuote?.id,
+    activeQuote?.showTermsAndConditions,
+    activeFirm.id,
+    activeFirm.defaultShowPaymentQr,
+    activeFirm.defaultShowDigitalInvoiceQr,
+    activeFirm.defaultShowTermsOnInvoice,
+    activeFirm.defaultShowTermsOnQuotation,
+  ]);
+
+  // Auto-generate client-side Digital Invoice QR code when enabled
+  useEffect(() => {
+    let cancelled = false;
+    if (docType !== 'invoice' || !showDigitalInvoiceQr || !invoice) {
+      setDigitalInvoiceQrDataUrl('');
+      return;
+    }
+    const url = buildDigitalInvoiceUrl(activeFirm, invoice);
+    generateQrDataUrl(url, 180)
+      .then((dataUrl) => {
+        if (!cancelled) setDigitalInvoiceQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setDigitalInvoiceQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [docType, showDigitalInvoiceQr, activeFirm, invoice]);
+
+  const canShowPaymentQr = docType === 'invoice' && showPaymentQr && firmHasPaymentQr;
+  const canShowDigitalQr =
+    docType === 'invoice' && showDigitalInvoiceQr && Boolean(digitalInvoiceQrDataUrl);
+  const canShowTerms = (docType === 'invoice' || docType === 'quotation') && showTerms && firmHasTerms;
+
   const buildCurrentDocPDF = (): { filename: string; blob: Blob; title: string } | null => {
     if (docType === 'quotation' && activeQuote) {
       return {
@@ -278,6 +344,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
         blob: generateQuotationPDFBlob(activeFirm, activeQuote, {
           showLogo: canShowLogo,
           showDrugLicence,
+          showTermsAndConditions: canShowTerms,
           accentRgb: activeAccent.rgb,
         }),
         title: `Quotation ${activeQuote.quoteNo}`,
@@ -302,6 +369,10 @@ export const InvoicePrintPreviewView: React.FC = () => {
           showSignatory,
           showDrugLicence,
           showLogo: canShowLogo,
+          showPaymentQr: canShowPaymentQr,
+          showDigitalInvoiceQr: canShowDigitalQr,
+          digitalInvoiceQrDataUrl: canShowDigitalQr ? digitalInvoiceQrDataUrl : undefined,
+          showTermsAndConditions: canShowTerms,
           accentRgb: activeAccent.rgb,
           tableStyle: activeTemplate.tableStyle,
           headerLayout: activeTemplate.headerLayout,
@@ -354,8 +425,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
     if (!invoice) return;
     setChallanForm({
       challanNo: `DC-2026-${String(88 + workspace.challans.length + 1).padStart(3, '0')}`,
-      date: invoice.date || '05/12/2026',
-      vehicleNo: 'MH-04-DK-4412',
+      date: invoice.date || new Date().toLocaleDateString('en-GB'),
+      vehicleNo: '',
       receiverName: invoice.customerName,
     });
     setChallanModalOpen(true);
@@ -377,7 +448,15 @@ export const InvoicePrintPreviewView: React.FC = () => {
   const handleSaveFromPreview = () => {
     if (isUnsavedPreview && previewInvoiceDraft) {
       const { id: _draftId, ...payload } = previewInvoiceDraft;
-      const saved = saveSalesInvoice(payload, editingInvoiceId);
+      const saved = saveSalesInvoice(
+        {
+          ...payload,
+          showPaymentQr,
+          showDigitalInvoiceQr,
+          showTermsAndConditions: showTerms,
+        },
+        editingInvoiceId
+      );
       if (!saved) return;
       setPreviewInvoiceDraft(null);
       setEditingInvoiceId(saved.id);
@@ -392,6 +471,35 @@ export const InvoicePrintPreviewView: React.FC = () => {
     { label: firmHasBank ? 'Bank Details' : 'Bank Details (Not Set)', val: showBank, set: setShowBank },
     { label: 'Signatory', val: showSignatory, set: setShowSignatory },
     ...(isPharmacy ? [{ label: 'Drug Licence', val: showDrugLicence, set: setShowDrugLicence }] : []),
+    ...(docType === 'invoice'
+      ? [
+          {
+            label: firmHasPaymentQr
+              ? 'Show Payment QR Code on Invoice'
+              : 'Payment QR (Not Uploaded)',
+            val: showPaymentQr,
+            set: setShowPaymentQr,
+          },
+          {
+            label: 'Show Digital Invoice QR Code',
+            val: showDigitalInvoiceQr,
+            set: setShowDigitalInvoiceQr,
+          },
+          {
+            label: firmHasTerms ? 'Show Terms & Conditions' : 'Terms & Conditions (Not Set)',
+            val: showTerms,
+            set: setShowTerms,
+          },
+        ]
+      : docType === 'quotation'
+        ? [
+            {
+              label: firmHasTerms ? 'Show Terms & Conditions' : 'Terms & Conditions (Not Set)',
+              val: showTerms,
+              set: setShowTerms,
+            },
+          ]
+        : []),
   ];
   const visibleCountSummary = toggleItems.filter((el) => el.val).length;
 
@@ -473,6 +581,19 @@ export const InvoicePrintPreviewView: React.FC = () => {
         />
       ) : null;
 
+    const digitalQrBlock = canShowDigitalQr ? (
+      <div className="flex flex-col items-center bg-white border border-slate-300 rounded-md p-1 shadow-xs shrink-0 text-slate-900">
+        <img
+          src={digitalInvoiceQrDataUrl}
+          alt="Digital Invoice QR"
+          className="w-14 h-14 object-contain"
+        />
+        <span className="text-[7px] font-bold leading-tight mt-0.5 whitespace-nowrap text-slate-800">
+          Digital Invoice QR
+        </span>
+      </div>
+    ) : null;
+
     const customFieldsLine = filledFirmCustomFields
       .map((cf) => `${cf.label.trim()}: ${cf.value.trim()}`)
       .join(' · ');
@@ -504,14 +625,17 @@ export const InvoicePrintPreviewView: React.FC = () => {
               )}
             </div>
           </div>
-          <div className="text-right shrink-0">
-            <span className="px-2 py-0.5 rounded-sm text-[10px] font-bold bg-white/15 border border-white/25 inline-block">
-              {docTitleText}
-            </span>
-            <p className="font-mono text-[11px] font-semibold mt-1">{docNoText}</p>
-            <p className="text-[10px] text-white/80">
-              {docDateText} · {paperSize}
-            </p>
+          <div className="flex items-start gap-2 shrink-0">
+            <div className="text-right">
+              <span className="px-2 py-0.5 rounded-sm text-[10px] font-bold bg-white/15 border border-white/25 inline-block">
+                {docTitleText}
+              </span>
+              <p className="font-mono text-[11px] font-semibold mt-1">{docNoText}</p>
+              <p className="text-[10px] text-white/80">
+                {docDateText} · {paperSize}
+              </p>
+            </div>
+            {digitalQrBlock}
           </div>
         </div>
       );
@@ -520,9 +644,10 @@ export const InvoicePrintPreviewView: React.FC = () => {
     if (activeTemplate.headerLayout === 'centered-crest') {
       return (
         <div
-          className="flex flex-col items-center text-center gap-1 pb-2.5 border-b-2"
+          className="relative flex flex-col items-center text-center gap-1 pb-2.5 border-b-2"
           style={{ borderColor: activeAccent.primary }}
         >
+          {digitalQrBlock && <div className="self-end sm:absolute sm:top-0 sm:right-0">{digitalQrBlock}</div>}
           <span
             className="text-[10px] font-bold tracking-[0.2em] uppercase px-2.5 py-0.5 rounded-sm"
             style={{ backgroundColor: activeAccent.softBg, color: activeAccent.primary }}
@@ -563,7 +688,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
           style={{ borderColor: activeAccent.border }}
         >
           <div
-            className="col-span-8 p-2.5 border-r flex items-start gap-2"
+            className="col-span-7 p-2.5 border-r flex items-start gap-2"
             style={{ borderColor: activeAccent.border }}
           >
             {logoImg}
@@ -581,17 +706,20 @@ export const InvoicePrintPreviewView: React.FC = () => {
               )}
             </div>
           </div>
-          <div className="col-span-4 flex flex-col justify-between" style={{ backgroundColor: activeAccent.softBg }}>
+          <div className="col-span-5 flex flex-col justify-between" style={{ backgroundColor: activeAccent.softBg }}>
             <div
               className="px-2 py-1 text-center font-bold text-[10px] text-white"
               style={{ backgroundColor: activeAccent.primary }}
             >
               {docTitleText}
             </div>
-            <div className="p-2 font-mono text-[10px] flex flex-col gap-0.5">
-              <span>No: <strong>{docNoText}</strong></span>
-              <span>Date: {docDateText}</span>
-              <span>Size: {paperSize}</span>
+            <div className="p-2 flex items-start justify-between gap-1.5">
+              <div className="font-mono text-[10px] flex flex-col gap-0.5 min-w-0">
+                <span>No: <strong>{docNoText}</strong></span>
+                <span>Date: {docDateText}</span>
+                <span>Size: {paperSize}</span>
+              </div>
+              {digitalQrBlock}
             </div>
           </div>
         </div>
@@ -624,10 +752,13 @@ export const InvoicePrintPreviewView: React.FC = () => {
                 )}
               </div>
             </div>
-            <div className="text-right font-mono text-[10px] shrink-0">
-              <p className="font-bold text-[11px]">{docNoText}</p>
-              <p className="text-slate-600">Dt: {docDateText}</p>
-              {activeFirm.phone && <p className="text-slate-600">{activeFirm.phone}</p>}
+            <div className="flex items-start gap-2 shrink-0">
+              <div className="text-right font-mono text-[10px]">
+                <p className="font-bold text-[11px]">{docNoText}</p>
+                <p className="text-slate-600">Dt: {docDateText}</p>
+                {activeFirm.phone && <p className="text-slate-600">{activeFirm.phone}</p>}
+              </div>
+              {digitalQrBlock}
             </div>
           </div>
         </div>
@@ -636,7 +767,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
 
     if (activeTemplate.headerLayout === 'thermal-compact') {
       return (
-        <div className="text-center pb-2 border-b border-dashed border-slate-500 flex flex-col items-center gap-0.5">
+        <div className="relative text-center pb-2 border-b border-dashed border-slate-500 flex flex-col items-center gap-0.5">
+          {digitalQrBlock && <div className="self-end sm:absolute sm:top-0 sm:right-0">{digitalQrBlock}</div>}
           <h3 className="text-title-sm font-bold uppercase tracking-wider text-slate-900">
             {activeFirm.name}
           </h3>
@@ -678,17 +810,20 @@ export const InvoicePrintPreviewView: React.FC = () => {
               )}
             </div>
           </div>
-          <div className="text-right shrink-0">
-            <span
-              className="px-3 py-1 rounded-full text-[10px] font-bold inline-block text-white shadow-sm"
-              style={{ backgroundColor: activeAccent.primary }}
-            >
-              {docTitleText}
-            </span>
-            <p className="font-mono text-[11px] font-bold mt-1">{docNoText}</p>
-            <p className="text-[10px] text-slate-500">
-              {docDateText} · {paperSize}
-            </p>
+          <div className="flex items-start gap-2 shrink-0">
+            <div className="text-right">
+              <span
+                className="px-3 py-1 rounded-full text-[10px] font-bold inline-block text-white shadow-sm"
+                style={{ backgroundColor: activeAccent.primary }}
+              >
+                {docTitleText}
+              </span>
+              <p className="font-mono text-[11px] font-bold mt-1">{docNoText}</p>
+              <p className="text-[10px] text-slate-500">
+                {docDateText} · {paperSize}
+              </p>
+            </div>
+            {digitalQrBlock}
           </div>
         </div>
       );
@@ -727,17 +862,20 @@ export const InvoicePrintPreviewView: React.FC = () => {
             )}
           </div>
         </div>
-        <div className="text-right shrink-0">
-          <span
-            className="text-[11px] font-bold uppercase tracking-wider"
-            style={{ color: activeAccent.primary }}
-          >
-            {docTitleText}
-          </span>
-          <p className="font-mono text-[10px] font-semibold mt-0.5 text-slate-800">{docNoText}</p>
-          <p className="text-[10px] text-slate-500">
-            {docDateText} · {paperSize}
-          </p>
+        <div className="flex items-start gap-2 shrink-0">
+          <div className="text-right">
+            <span
+              className="text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: activeAccent.primary }}
+            >
+              {docTitleText}
+            </span>
+            <p className="font-mono text-[10px] font-semibold mt-0.5 text-slate-800">{docNoText}</p>
+            <p className="text-[10px] text-slate-500">
+              {docDateText} · {paperSize}
+            </p>
+          </div>
+          {digitalQrBlock}
         </div>
       </div>
     );
@@ -1056,13 +1194,15 @@ export const InvoicePrintPreviewView: React.FC = () => {
           }}
         >
           {/* On-screen PDF Ready / Verified Stamp Badge (auto-hidden when printing) */}
-          <div
-            aria-hidden="true"
-            className="no-print animate-stamp-pop pointer-events-none absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border-2 border-emerald-600/80 bg-emerald-50/95 text-emerald-800 shadow-sm"
-          >
-            <span className="material-symbols-outlined text-[15px] text-emerald-600">verified</span>
-            <span className="text-[10px] font-extrabold tracking-wider uppercase">PDF Ready</span>
-          </div>
+          {!canShowDigitalQr && (
+            <div
+              aria-hidden="true"
+              className="no-print animate-stamp-pop pointer-events-none absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border-2 border-emerald-600/80 bg-emerald-50/95 text-emerald-800 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[15px] text-emerald-600">verified</span>
+              <span className="text-[10px] font-extrabold tracking-wider uppercase">PDF Ready</span>
+            </div>
+          )}
 
           {/* Distinct Structural Header */}
           {renderFirmHeader()}
@@ -1360,6 +1500,21 @@ export const InvoicePrintPreviewView: React.FC = () => {
               {Boolean(activeFirm.jurisdiction?.trim()) && (
                 <p className="text-slate-600">{activeFirm.jurisdiction.trim()}</p>
               )}
+              {/* Optional Payment QR Code in Invoice Footer (100% Independent of Bank Details) */}
+              {canShowPaymentQr && activeFirm.paymentQrDataUrl && (
+                <div className="mt-2 inline-flex flex-col items-start gap-1">
+                  <span className="text-[9.5px] font-bold text-slate-900">
+                    Scan &amp; Pay using this QR Code here
+                  </span>
+                  <div className="p-1 bg-white border border-slate-300 rounded-md inline-block">
+                    <img
+                      src={activeFirm.paymentQrDataUrl}
+                      alt="Payment QR Code"
+                      className="w-20 h-20 object-contain"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
             <div className="text-right">
               {docType === 'invoice' && invoice && (
@@ -1419,6 +1574,16 @@ export const InvoicePrintPreviewView: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Optional Terms & Conditions Footer (Invoice & Quotation) */}
+          {canShowTerms && activeFirm.termsAndConditions?.trim() && (
+            <div className="pt-2 mt-0.5 border-t border-slate-200 text-[9.5px] text-slate-700">
+              <p className="font-bold text-slate-900 mb-0.5">Terms &amp; Conditions:</p>
+              <p className="whitespace-pre-line leading-relaxed">
+                {activeFirm.termsAndConditions.trim()}
+              </p>
+            </div>
+          )}
         </article>
       </div>
 
@@ -1426,7 +1591,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
       <section className="no-print p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
           <span className="font-body text-label-md font-semibold text-light-on-surface dark:text-dark-on-surface">
-            {isPharmacy ? 'Header Logo · Bank · Signature · DL' : 'Header Logo · Bank · Signature'}
+            Print Elements · QR Codes · Terms
           </span>
           <span className="font-body text-label-sm text-light-secondary dark:text-dark-secondary font-semibold">
             {visibleCountSummary === toggleItems.length
@@ -1453,7 +1618,7 @@ export const InvoicePrintPreviewView: React.FC = () => {
             </button>
           ))}
         </div>
-        {(!firmHasBank || !firmHasLogo) && (
+        {(!firmHasBank || !firmHasLogo || !firmHasPaymentQr || !firmHasTerms) && (
           <div className="flex flex-col gap-1 text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
             {!firmHasLogo && (
               <p>
@@ -1463,6 +1628,16 @@ export const InvoicePrintPreviewView: React.FC = () => {
             {!firmHasBank && (
               <p>
                 No bank details saved for this business. Add Bank Name, Account No, IFSC, or Branch in Edit Business Profile to print them on invoices.
+              </p>
+            )}
+            {docType === 'invoice' && !firmHasPaymentQr && (
+              <p>
+                No Payment QR uploaded yet. Upload your optional UPI/Payment QR in Edit Business Profile to show it in the invoice footer.
+              </p>
+            )}
+            {(docType === 'invoice' || docType === 'quotation') && !firmHasTerms && (
+              <p>
+                No Terms &amp; Conditions saved yet. Add optional Terms &amp; Conditions in Edit Business Profile to print them on invoices or quotations.
               </p>
             )}
           </div>

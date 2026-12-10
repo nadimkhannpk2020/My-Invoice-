@@ -94,6 +94,9 @@ export function syncMedicinesWithBatches(
     const totalStock = matchingBatches.reduce((sum, b) => sum + Math.max(0, b.avail), 0);
     const primaryBatch =
       matchingBatches.find((b) => b.avail > 0) || matchingBatches[0];
+    const batchWithRack =
+      matchingBatches.find((b) => b.avail > 0 && Boolean(b.rackLocation?.trim())) ||
+      matchingBatches.find((b) => Boolean(b.rackLocation?.trim()));
 
     return {
       ...med,
@@ -101,6 +104,7 @@ export function syncMedicinesWithBatches(
       latestBatch: primaryBatch?.batchNo || med.latestBatch || '',
       latestExpiry: primaryBatch?.expiry || med.latestExpiry || '',
       supplierName: primaryBatch?.supplierName || med.supplierName || '',
+      rackLocation: med.rackLocation?.trim() || batchWithRack?.rackLocation?.trim() || '',
     };
   });
 }

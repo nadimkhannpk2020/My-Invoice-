@@ -95,7 +95,8 @@ function addFirmHeader(
   showDrugLicence = true,
   showLogo = true,
   accentRgb: [number, number, number] = [0, 21, 57],
-  headerLayout?: string
+  headerLayout?: string,
+  digitalInvoiceQrDataUrl?: string
 ): number {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pharmacy = isPharmacyFirm(firm);
@@ -117,8 +118,79 @@ function addFirmHeader(
   const logoFmt =
     logoUrl.startsWith('data:image/jpeg') || logoUrl.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
 
+  const hasDigitalQr = Boolean(
+    digitalInvoiceQrDataUrl && digitalInvoiceQrDataUrl.startsWith('data:image/')
+  );
+
+  const drawHeaderDigitalQr = (x: number, yPos: number, size: number, darkBorder = true) => {
+    if (!hasDigitalQr || !digitalInvoiceQrDataUrl) return;
+    try {
+      doc.setFillColor(255, 255, 255);
+      if (darkBorder) {
+        doc.setDrawColor(195, 203, 216);
+        doc.setLineWidth(0.25);
+        doc.roundedRect(x - 1, yPos - 1, size + 2, size + 5.2, 1.2, 1.2, 'FD');
+      } else {
+        doc.roundedRect(x - 1, yPos - 1, size + 2, size + 5.2, 1.2, 1.2, 'F');
+      }
+      doc.addImage(digitalInvoiceQrDataUrl, 'PNG', x, yPos, size, size);
+      doc.setTextColor(27, 27, 31);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.2);
+      doc.text('Digital Invoice QR', x + size / 2, yPos + size + 3, { align: 'center' });
+    } catch {
+      // Ignore QR image failure safely
+    }
+  };
+
+  const drawFirmLogo = (
+    boxX: number,
+    boxY: number,
+    boxSize: number,
+    withWhiteTile = false
+  ): boolean => {
+    if (!hasValidLogo) return false;
+    try {
+      if (withWhiteTile) {
+        doc.setFillColor(255, 255, 255);
+        doc.roundedRect(boxX, boxY, boxSize, boxSize, 1.5, 1.5, 'F');
+      }
+      const pad = withWhiteTile ? 0.9 : 0.3;
+      const inner = Math.max(4, boxSize - pad * 2);
+      let drawW = inner;
+      let drawH = inner;
+      try {
+        const props = doc.getImageProperties(logoUrl);
+        if (props?.width > 0 && props?.height > 0) {
+          const ratio = props.width / props.height;
+          if (ratio >= 1) {
+            drawW = inner;
+            drawH = inner / ratio;
+          } else {
+            drawH = inner;
+            drawW = inner * ratio;
+          }
+        }
+      } catch {
+        // Fallback to square fit if image metadata unavailable
+      }
+      const dx = boxX + (boxSize - drawW) / 2;
+      const dy = boxY + (boxSize - drawH) / 2;
+      doc.addImage(logoUrl, logoFmt, dx, dy, drawW, drawH);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // Centered Crest / Formal Institutional Header
   if (headerLayout === 'centered-crest') {
+    if (hasValidLogo) {
+      drawFirmLogo(12, 7.5, 16, false);
+    }
+    if (hasDigitalQr) {
+      drawHeaderDigitalQr(pageWidth - 29, 7, 16, true);
+    }
     doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
@@ -136,6 +208,9 @@ function addFirmHeader(
       curY += 4.3;
       doc.text(customFieldLine, pageWidth / 2, curY, { align: 'center' });
     }
+    if ((hasDigitalQr || hasValidLogo) && curY < 28) {
+      curY = 28;
+    }
     curY += 3.5;
     doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
     doc.setLineWidth(0.7);
@@ -151,8 +226,8 @@ function addFirmHeader(
 
   // Tally / ERP Boxed Grid Header
   if (headerLayout === 'boxed-grid') {
-    const boxH = customFieldLine ? 28 : 24;
-    const splitX = pageWidth - 72;
+    const boxH = Math.max(customFieldLine ? 28 : 24, hasDigitalQr ? 31 : 24);
+    const splitX = hasDigitalQr ? pageWidth - 90 : pageWidth - 72;
     doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
     doc.setLineWidth(0.4);
     doc.rect(12, 8, pageWidth - 24, boxH);
@@ -172,15 +247,13 @@ function addFirmHeader(
     rightLines.forEach((line, idx) => {
       doc.text(line, splitX + 3, 19.5 + idx * 4.5);
     });
+    if (hasDigitalQr) {
+      drawHeaderDigitalQr(pageWidth - 30, 17, 15.5, true);
+    }
 
     let tx = 15;
-    if (hasValidLogo) {
-      try {
-        doc.addImage(logoUrl, logoFmt, 14.5, 10.5, 15, 15);
-        tx = 32;
-      } catch {
-        tx = 15;
-      }
+    if (drawFirmLogo(14.5, 10.5, 15, false)) {
+      tx = 32;
     }
     doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
     doc.setFont('helvetica', 'bold');
@@ -201,7 +274,7 @@ function addFirmHeader(
 
   // Left Accent Stripe / Minimal Split White Header
   if (headerLayout === 'left-stripe' || headerLayout === 'split-minimal' || headerLayout === 'double-border' || headerLayout === 'thermal-compact') {
-    const headerH = customFieldLine ? 25 : 21;
+    const headerH = Math.max(customFieldLine ? 25 : 21, hasDigitalQr ? 25 : 21);
     if (headerLayout === 'left-stripe') {
       doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
       doc.rect(12, 8, 2.2, headerH, 'F');
@@ -213,13 +286,8 @@ function addFirmHeader(
     }
 
     let tx = headerLayout === 'left-stripe' ? 17 : 12;
-    if (hasValidLogo && headerLayout !== 'thermal-compact') {
-      try {
-        doc.addImage(logoUrl, logoFmt, tx, 10, 15, 15);
-        tx += 18;
-      } catch {
-        // ignore logo failure
-      }
+    if (headerLayout !== 'thermal-compact' && drawFirmLogo(tx, 10, 15, false)) {
+      tx += 18;
     }
 
     doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
@@ -236,16 +304,20 @@ function addFirmHeader(
       doc.text(customFieldLine, tx, 28.5);
     }
 
+    const rightTextX = hasDigitalQr ? pageWidth - 34 : pageWidth - 12;
     doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);
-    doc.text(docTitle, pageWidth - 12, 14.5, { align: 'right' });
+    doc.text(docTitle, rightTextX, 14.5, { align: 'right' });
     doc.setTextColor(55, 62, 74);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     rightLines.forEach((line, idx) => {
-      doc.text(line, pageWidth - 12, 19.5 + idx * 4.3, { align: 'right' });
+      doc.text(line, rightTextX, 19.5 + idx * 4.3, { align: 'right' });
     });
+    if (hasDigitalQr) {
+      drawHeaderDigitalQr(pageWidth - 29, 11, 16, true);
+    }
 
     const bottomLineY = 10 + headerH;
     doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
@@ -260,20 +332,13 @@ function addFirmHeader(
   }
 
   // Default: Solid Banner Header ('banner-solid', 'corner-badge')
-  const bannerHeight = customFieldLine ? 31 : 27;
+  const bannerHeight = Math.max(customFieldLine ? 31 : 27, hasDigitalQr ? 30 : 27);
   doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
   doc.rect(0, 0, pageWidth, bannerHeight, 'F');
 
   let textX = 12;
-  if (hasValidLogo) {
-    try {
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(12, 4.5, 18, 18, 1.5, 1.5, 'F');
-      doc.addImage(logoUrl, logoFmt, 12.8, 5.3, 16.4, 16.4);
-      textX = 33.5;
-    } catch {
-      textX = 12;
-    }
+  if (drawFirmLogo(12, 4.5, 18, true)) {
+    textX = 33.5;
   }
 
   doc.setTextColor(255, 255, 255);
@@ -291,15 +356,20 @@ function addFirmHeader(
   }
 
   // Right document badge & metadata
+  const bannerRightX = hasDigitalQr ? pageWidth - 34 : pageWidth - 12;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.text(docTitle, pageWidth - 12, 9.5, { align: 'right' });
+  doc.text(docTitle, bannerRightX, 9.5, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   rightLines.forEach((line, idx) => {
-    doc.text(line, pageWidth - 12, 15 + idx * 4.4, { align: 'right' });
+    doc.text(line, bannerRightX, 15 + idx * 4.4, { align: 'right' });
   });
+
+  if (hasDigitalQr) {
+    drawHeaderDigitalQr(pageWidth - 29, 4.5, 16.5, false);
+  }
 
   doc.setTextColor(27, 27, 31);
   return bannerHeight + 6;
@@ -314,6 +384,10 @@ export function generateInvoicePDFBlob(
     showSignatory?: boolean;
     showDrugLicence?: boolean;
     showLogo?: boolean;
+    showPaymentQr?: boolean;
+    showDigitalInvoiceQr?: boolean;
+    digitalInvoiceQrDataUrl?: string;
+    showTermsAndConditions?: boolean;
     accentRgb?: [number, number, number];
     tableStyle?: string;
     headerLayout?: string;
@@ -324,6 +398,16 @@ export function generateInvoicePDFBlob(
   const showDl = options?.showDrugLicence !== false;
   const showLogo = options?.showLogo !== false;
   const accentRgb: [number, number, number] = options?.accentRgb || [0, 21, 57];
+  const effectiveShowDigitalQr =
+    options?.showDigitalInvoiceQr ?? inv.showDigitalInvoiceQr ?? Boolean(firm.defaultShowDigitalInvoiceQr);
+  const effectiveDigitalQrUrl =
+    effectiveShowDigitalQr && options?.digitalInvoiceQrDataUrl?.startsWith('data:image/')
+      ? options.digitalInvoiceQrDataUrl
+      : undefined;
+  const effectiveShowPaymentQr =
+    options?.showPaymentQr ?? inv.showPaymentQr ?? Boolean(firm.defaultShowPaymentQr);
+  const effectiveShowTerms =
+    options?.showTermsAndConditions ?? inv.showTermsAndConditions ?? Boolean(firm.defaultShowTermsOnInvoice);
   const visibleCustomCols = (customColumns || []).filter((c) => c.visible && c.isCustom);
   const showBatchExp =
     pharmacy || inv.items.some((item) => Boolean(item.batchNo?.trim() || item.expiry?.trim()));
@@ -371,7 +455,8 @@ export function generateInvoicePDFBlob(
     showDl,
     showLogo,
     accentRgb,
-    options?.headerLayout
+    options?.headerLayout,
+    effectiveDigitalQrUrl
   );
 
   // Buyer & Tax Mode block
@@ -537,7 +622,34 @@ export function generateInvoicePDFBlob(
     doc.setFontSize(8);
     doc.setTextColor(90, 95, 110);
     doc.text(firm.jurisdiction.trim(), 12, leftFooterY);
+    leftFooterY += 5;
     doc.setTextColor(27, 27, 31);
+  }
+
+  // Optional Payment QR Code in Footer (100% independent of Bank Details)
+  const paymentQrUrl = firm.paymentQrDataUrl?.trim() || '';
+  if (effectiveShowPaymentQr && paymentQrUrl.startsWith('data:image/')) {
+    try {
+      if (leftFooterY + 34 > pageHeight - 10) {
+        doc.addPage();
+        leftFooterY = 16;
+      }
+      const qrFmt =
+        paymentQrUrl.startsWith('data:image/jpeg') || paymentQrUrl.startsWith('data:image/jpg')
+          ? 'JPEG'
+          : 'PNG';
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(27, 27, 31);
+      doc.text('Scan & Pay using this QR Code here', 12, leftFooterY + 2);
+      doc.setDrawColor(195, 203, 216);
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(12, leftFooterY + 4, 26, 26, 1.5, 1.5, 'FD');
+      doc.addImage(paymentQrUrl, qrFmt, 13, leftFooterY + 5, 24, 24);
+      leftFooterY += 33;
+    } catch {
+      // Ignore unsupported QR image format safely
+    }
   }
 
   const summaryX = pageWidth - 78;
@@ -578,6 +690,7 @@ export function generateInvoicePDFBlob(
   doc.text('GRAND TOTAL', summaryX, sy + 4.5);
   doc.text(fmtRs(inv.grandTotal), pageWidth - 14, sy + 4.5, { align: 'right' });
 
+  let rightEndY = sy + 10;
   if (options?.showSignatory !== false) {
     doc.setTextColor(27, 27, 31);
     doc.setFont('helvetica', 'bold');
@@ -586,6 +699,39 @@ export function generateInvoicePDFBlob(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.text('Authorized Signatory', pageWidth - 12, sy + 23, { align: 'right' });
+    rightEndY = sy + 27;
+  }
+
+  // Optional Terms & Conditions in Footer
+  const termsText = effectiveShowTerms ? firm.termsAndConditions?.trim() || '' : '';
+  if (termsText) {
+    let termsY = Math.max(leftFooterY, rightEndY) + 2;
+    const rawLines = termsText.split(/\r?\n/);
+    const wrappedTerms: string[] = [];
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    rawLines.forEach((line) => {
+      const chunks = doc.splitTextToSize(line.trim() || ' ', pageWidth - 26) as string[];
+      wrappedTerms.push(...chunks);
+    });
+    const neededH = 8 + wrappedTerms.length * 3.8;
+    if (termsY + neededH > pageHeight - 10) {
+      doc.addPage();
+      termsY = 16;
+    }
+    doc.setDrawColor(215, 222, 234);
+    doc.line(12, termsY, pageWidth - 12, termsY);
+    doc.setTextColor(27, 27, 31);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text('Terms & Conditions:', 12, termsY + 4.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(60, 66, 78);
+    wrappedTerms.forEach((tLine, idx) => {
+      doc.text(tLine, 12, termsY + 9 + idx * 3.8);
+    });
+    doc.setTextColor(27, 27, 31);
   }
 
   return doc.output('blob');
@@ -881,12 +1027,18 @@ export function generateLedgerPDFBlob(opts: {
 export function generateQuotationPDFBlob(
   firm: FirmProfile,
   quote: QuotationRecord,
-  options?: { showLogo?: boolean; showDrugLicence?: boolean; accentRgb?: [number, number, number] }
+  options?: {
+    showLogo?: boolean;
+    showDrugLicence?: boolean;
+    showTermsAndConditions?: boolean;
+    accentRgb?: [number, number, number];
+  }
 ): Blob {
   const pharmacy = isPharmacyFirm(firm);
   const accentRgb: [number, number, number] = options?.accentRgb || [0, 21, 57];
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
   let y = addFirmHeader(
     doc,
     firm,
@@ -928,6 +1080,42 @@ export function generateQuotationPDFBlob(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.text('Note: Proforma quotation only (does not deduct inventory until converted to Tax Invoice).', 12, finalY + 8);
+
+  const effectiveShowTerms =
+    options?.showTermsAndConditions ??
+    quote.showTermsAndConditions ??
+    Boolean(firm.defaultShowTermsOnQuotation);
+  const termsText = effectiveShowTerms ? firm.termsAndConditions?.trim() || '' : '';
+  if (termsText) {
+    let termsY = finalY + 14;
+    const rawLines = termsText.split(/\r?\n/);
+    const wrappedTerms: string[] = [];
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    rawLines.forEach((line) => {
+      const chunks = doc.splitTextToSize(line.trim() || ' ', pageWidth - 26) as string[];
+      wrappedTerms.push(...chunks);
+    });
+    const neededH = 9 + wrappedTerms.length * 4;
+    if (termsY + neededH > pageHeight - 10) {
+      doc.addPage();
+      termsY = 16;
+    }
+    doc.setDrawColor(215, 222, 234);
+    doc.line(12, termsY, pageWidth - 12, termsY);
+    doc.setTextColor(27, 27, 31);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.text('Terms & Conditions:', 12, termsY + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(60, 66, 78);
+    wrappedTerms.forEach((tLine, idx) => {
+      doc.text(tLine, 12, termsY + 9.5 + idx * 4);
+    });
+    doc.setTextColor(27, 27, 31);
+  }
+
   return doc.output('blob');
 }
 

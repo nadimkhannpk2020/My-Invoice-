@@ -8,7 +8,8 @@ import {
   VoiceItemFieldKey,
   VoiceParsedUpdate,
 } from '../components/InlineModalVoiceBar';
-import { DrugSchedule, FormMode, PurchaseEntryRecord, PurchaseLineItem, TaxMode } from '../types';
+import { ItemStockLiveStrip } from '../components/ItemStockLiveStrip';
+import { BatchStockItem, DrugSchedule, FormMode, PurchaseEntryRecord, PurchaseLineItem, TaxMode } from '../types';
 import { formatINR } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parsePurchaseVoiceItems } from '../utils/voiceCommandUtils';
@@ -87,9 +88,7 @@ export const PurchaseEntryView: React.FC = () => {
 
   const formMode: FormMode = isPharmacy ? 'pharma' : 'general';
   const [taxMode, setTaxMode] = useState<TaxMode>('excl');
-  const [supplierId, setSupplierId] = useState<string>(
-    selectedSupplierId || workspace.suppliers[0]?.id || ''
-  );
+  const [supplierId, setSupplierId] = useState<string>('');
   const [purchaseNo, setPurchaseNo] = useState<string>(`PUR-${2092 + workspace.purchaseEntries.length}`);
   const [supplierInvNo, setSupplierInvNo] = useState<string>(() =>
     getNextUniqueSupplierInvNo(activeFirm.initials, workspace.purchaseEntries)
@@ -110,12 +109,8 @@ export const PurchaseEntryView: React.FC = () => {
   const [orderDate, setOrderDate] = useState<string>('');
   const [remarks, setRemarks] = useState<string>('');
 
-  const [items, setItems] = useState<PurchaseLineItem[]>(() => {
-    const seed = workspace.purchaseEntries[0];
-    return seed
-      ? structuredClone(seed.items).map((x) => ({ ...x, specialDiscPercent: 0 }))
-      : [];
-  });
+  // Clean & Blank State: never pre-fill demo line items on a new Purchase Entry
+  const [items, setItems] = useState<PurchaseLineItem[]>([]);
 
   // Spacious Add / Edit Item Bottom-Sheet Modal state
   const [itemModalOpen, setItemModalOpen] = useState<boolean>(false);
@@ -146,16 +141,13 @@ export const PurchaseEntryView: React.FC = () => {
   // Sync firm-isolated state whenever user switches active firm (unless hydrating an edit)
   useEffect(() => {
     if (editingPurchaseId) return;
-    setSupplierId(workspace.suppliers[0]?.id || '');
+    setSupplierId('');
     setPurchaseNo(`PUR-${2092 + workspace.purchaseEntries.length}`);
     setSupplierInvNo(getNextUniqueSupplierInvNo(activeFirm.initials, workspace.purchaseEntries));
     setOrderNo('');
     setOrderDate('');
     setRemarks('');
-    const seed = workspace.purchaseEntries[0];
-    setItems(
-      seed ? structuredClone(seed.items).map((x) => ({ ...x, specialDiscPercent: 0 })) : []
-    );
+    setItems([]);
     setItemModalOpen(false);
     setEditingItemId(null);
     setDraftItem(null);
@@ -223,7 +215,7 @@ export const PurchaseEntryView: React.FC = () => {
   }, [scannedDraft]);
 
   const supplier = useMemo(
-    () => workspace.suppliers.find((s) => s.id === supplierId) || workspace.suppliers[0],
+    () => (supplierId ? workspace.suppliers.find((s) => s.id === supplierId) || null : null),
     [workspace.suppliers, supplierId]
   );
 
@@ -269,6 +261,9 @@ export const PurchaseEntryView: React.FC = () => {
 
   const openAddItemModal = (medId?: string) => {
     const med = medId ? workspace.medicines.find((m) => m.id === medId) : undefined;
+    const latestBatch = med
+      ? workspace.batches.find((b) => b.medicineId === med.id)
+      : undefined;
     const newId = `pli-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     const nextDraft: PurchaseLineItem = med
       ? {
@@ -277,19 +272,19 @@ export const PurchaseEntryView: React.FC = () => {
           medicineName: med.name,
           mfg: med.manufacturer,
           pack: med.pack,
-          batchNo: '',
-          expiry: '',
+          batchNo: latestBatch?.batchNo || '',
+          expiry: latestBatch?.expiry || '',
           hsn: med.hsn,
-          oldMrp: med.oldMrp || 0,
-          mrp: med.mrp,
-          purRate: med.purRate,
+          oldMrp: latestBatch?.oldMrp ?? med.oldMrp ?? 0,
+          mrp: latestBatch?.mrp ?? med.mrp,
+          purRate: latestBatch?.ptr ?? med.purRate,
           discountPercent: 0,
           specialDiscPercent: 0,
-          qty: 50,
+          qty: 0,
           freeQty: 0,
-          gstPercent: med.gstPercent,
+          gstPercent: latestBatch?.gstPercent ?? med.gstPercent,
           schedule: isPharmacy ? med.schedule || 'None' : 'None',
-          rackLocation: med.rackLocation || '',
+          rackLocation: latestBatch?.rackLocation || med.rackLocation || '',
           customValues: {},
         }
       : {
@@ -297,16 +292,16 @@ export const PurchaseEntryView: React.FC = () => {
           medicineId: `med-manual-${Date.now()}`,
           medicineName: '',
           mfg: '',
-          pack: isPharmacy ? '1x10' : '1 Pc',
+          pack: '',
           batchNo: '',
           expiry: '',
-          hsn: isPharmacy ? '30049099' : '',
+          hsn: '',
           oldMrp: 0,
           mrp: 0,
           purRate: 0,
           discountPercent: 0,
           specialDiscPercent: 0,
-          qty: 1,
+          qty: 0,
           freeQty: 0,
           gstPercent: isPharmacy ? 5 : 18,
           schedule: 'None',
@@ -346,23 +341,49 @@ export const PurchaseEntryView: React.FC = () => {
     setDraftItem((prev) => {
       if (!prev) return prev;
       if (matched) {
+        const matchedBatch = workspace.batches.find((b) => b.medicineId === matched.id);
         return {
           ...prev,
           medicineId: matched.id,
           medicineName: matched.name,
           mfg: matched.manufacturer,
           pack: matched.pack,
+          batchNo: matchedBatch?.batchNo || prev.batchNo || '',
+          expiry: matchedBatch?.expiry || prev.expiry || '',
           hsn: matched.hsn,
-          oldMrp: matched.oldMrp || prev.oldMrp || 0,
-          mrp: matched.mrp,
-          purRate: matched.purRate,
-          gstPercent: matched.gstPercent,
+          oldMrp: matchedBatch?.oldMrp ?? matched.oldMrp ?? prev.oldMrp ?? 0,
+          mrp: matchedBatch?.mrp ?? matched.mrp,
+          purRate: matchedBatch?.ptr ?? matched.purRate,
+          gstPercent: matchedBatch?.gstPercent ?? matched.gstPercent,
           schedule: isPharmacy ? matched.schedule : prev.schedule,
-          rackLocation: prev.rackLocation || matched.rackLocation || '',
+          rackLocation: prev.rackLocation || matchedBatch?.rackLocation || matched.rackLocation || '',
         };
       }
       return { ...prev, medicineName: rawName };
     });
+  };
+
+  const handleSelectBatchForPurchaseDraft = (batch: BatchStockItem) => {
+    const matchedMed = workspace.medicines.find(
+      (m) => m.id === batch.medicineId || m.name.toLowerCase() === batch.medicineName.toLowerCase()
+    );
+    updateDraft({
+      medicineId: batch.medicineId || matchedMed?.id || draftItem?.medicineId || '',
+      medicineName: batch.medicineName,
+      mfg: batch.manufacturer || matchedMed?.manufacturer || draftItem?.mfg || '',
+      pack: batch.pack || matchedMed?.pack || draftItem?.pack || '',
+      batchNo: batch.batchNo || '',
+      expiry: batch.expiry || '',
+      hsn: batch.hsn || matchedMed?.hsn || draftItem?.hsn || '',
+      mrp: batch.mrp ?? matchedMed?.mrp ?? 0,
+      oldMrp: batch.oldMrp ?? matchedMed?.oldMrp ?? 0,
+      purRate: batch.ptr ?? matchedMed?.purRate ?? 0,
+      gstPercent: batch.gstPercent ?? matchedMed?.gstPercent ?? draftItem?.gstPercent ?? (isPharmacy ? 5 : 18),
+      schedule: isPharmacy ? batch.schedule || matchedMed?.schedule || 'None' : 'None',
+      rackLocation: batch.rackLocation || matchedMed?.rackLocation || draftItem?.rackLocation || '',
+    });
+    triggerHaptic('tap');
+    showToast(`Auto-filled Batch ${batch.batchNo || 'N/A'} (${batch.avail} avail)`);
   };
 
   const handleInModalVoiceApply = (updates: VoiceParsedUpdate[]) => {
@@ -766,12 +787,18 @@ export const PurchaseEntryView: React.FC = () => {
           <div className="min-w-0">
             <span className={LABEL_CLS}>Supplier / Stockist</span>
             <p className="font-body text-title-md font-semibold text-light-on-surface dark:text-dark-on-surface truncate mt-0.5">
-              {supplier?.name || 'Select Supplier'}
+              {supplier?.name || 'Select Supplier / Stockist...'}
             </p>
-            <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-              GSTIN: {supplier?.gstin || 'URP'}
-              {isPharmacy && supplier?.drugLicence ? ` · DL: ${supplier.drugLicence}` : ''}
-            </p>
+            {supplier ? (
+              <p className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                GSTIN: {supplier.gstin || 'URP'}
+                {isPharmacy && supplier.drugLicence ? ` · DL: ${supplier.drugLicence}` : ''}
+              </p>
+            ) : (
+              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Tap to choose a supplier / stockist
+              </p>
+            )}
           </div>
           <span className="material-symbols-outlined text-light-on-surface-variant shrink-0" aria-hidden="true">
             expand_more
@@ -1204,6 +1231,16 @@ export const PurchaseEntryView: React.FC = () => {
               />
             </label>
 
+            {/* Live Total Available Stock + FEFO Batch-Wise Breakdown (One-Tap Select) */}
+            <ItemStockLiveStrip
+              itemName={draftItem.medicineName}
+              medicineId={draftItem.medicineId}
+              selectedBatchNo={draftItem.batchNo}
+              batches={workspace.batches}
+              isPharmacy={isPharmacy}
+              onSelectBatch={handleSelectBatchForPurchaseDraft}
+            />
+
             {/* Full-Width Manufacturer / Brand */}
             <label className="flex flex-col gap-1.5">
               <span className={LABEL_CLS}>Manufacturer / Brand</span>
@@ -1331,7 +1368,7 @@ export const PurchaseEntryView: React.FC = () => {
                   min={0}
                   value={draftItem.qty || ''}
                   onChange={(e) => updateDraft({ qty: Math.max(0, Number(e.target.value) || 0) })}
-                  placeholder="1"
+                  placeholder="0"
                   className={fieldCls('qty', 'font-bold tabular-nums')}
                 />
               </label>

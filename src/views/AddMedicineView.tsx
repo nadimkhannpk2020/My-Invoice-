@@ -28,32 +28,39 @@ export const AddMedicineView: React.FC = () => {
     [workspace.medicines, editingMedicineId]
   );
 
-  const [name, setName] = useState(existing?.name ?? (isPharmacy ? 'Telma 40mg Tablet' : ''));
-  const [genericSalt, setGenericSalt] = useState(
-    existing?.genericSalt ?? (isPharmacy ? 'Telmisartan IP 40mg' : '')
-  );
+  const [name, setName] = useState(existing?.name ?? '');
+  const [genericSalt, setGenericSalt] = useState(existing?.genericSalt ?? '');
   const [code, setCode] = useState(
     existing?.code ?? `${isPharmacy ? 'MED' : 'PRD'}${149 + workspace.medicines.length}`
   );
-  const [pack, setPack] = useState(existing?.pack ?? (isPharmacy ? '1x15 Tab' : '1 Pc'));
+  const [pack, setPack] = useState(existing?.pack ?? '');
   const [manufacturer, setManufacturer] = useState(existing?.manufacturer ?? '');
   const [category, setCategory] = useState(
     existing?.category ?? (isPharmacy ? 'Tablet / Cardiac' : 'General Supply')
   );
-  const [hsn, setHsn] = useState(existing?.hsn ?? (isPharmacy ? '30049099' : ''));
-  const [gstPercent, setGstPercent] = useState<number>(
-    existing?.gstPercent ?? (isPharmacy ? 12 : 18)
+  const [hsn, setHsn] = useState(existing?.hsn ?? '');
+  const [gstPercent, setGstPercent] = useState<string>(
+    existing ? String(existing.gstPercent) : ''
   );
-  const [mrp, setMrp] = useState<number>(existing?.mrp ?? (isPharmacy ? 224.0 : 0));
-  const [purRate, setPurRate] = useState<number>(existing?.purRate ?? (isPharmacy ? 152.0 : 0));
-  const [saleRate, setSaleRate] = useState<number>(existing?.saleRate ?? (isPharmacy ? 168.0 : 0));
-  const [schedule, setSchedule] = useState<DrugSchedule>(
-    existing?.schedule ?? 'None'
+  const [oldMrp, setOldMrp] = useState<string>(
+    existing && existing.oldMrp > 0 ? String(existing.oldMrp) : ''
   );
+  const [mrp, setMrp] = useState<string>(existing && existing.mrp > 0 ? String(existing.mrp) : '');
+  const [purRate, setPurRate] = useState<string>(
+    existing && existing.purRate > 0 ? String(existing.purRate) : ''
+  );
+  const [saleRate, setSaleRate] = useState<string>(
+    existing && existing.saleRate > 0 ? String(existing.saleRate) : ''
+  );
+  const [schedule, setSchedule] = useState<DrugSchedule>(existing?.schedule ?? 'None');
   const [barcode, setBarcode] = useState(existing?.barcode ?? '');
   const [rackLocation, setRackLocation] = useState(existing?.rackLocation ?? '');
-  const [minStock, setMinStock] = useState<number>(existing?.minStock ?? 20);
-  const [reorderLevel, setReorderLevel] = useState<number>(existing?.reorderLevel ?? 50);
+  const [minStock, setMinStock] = useState<string>(
+    existing && existing.minStock > 0 ? String(existing.minStock) : ''
+  );
+  const [reorderLevel, setReorderLevel] = useState<string>(
+    existing && existing.reorderLevel > 0 ? String(existing.reorderLevel) : ''
+  );
   const [rxRequired, setRxRequired] = useState<boolean>(existing?.rxRequired ?? false);
   const [active, setActive] = useState<boolean>(existing?.active ?? true);
 
@@ -62,18 +69,18 @@ export const AddMedicineView: React.FC = () => {
     if (parsed.name) setName(parsed.name);
     if (parsed.pack) setPack(parsed.pack);
     if (parsed.hsn) setHsn(parsed.hsn);
-    if (parsed.gstPercent !== undefined) setGstPercent(parsed.gstPercent);
+    if (parsed.gstPercent !== undefined) setGstPercent(String(parsed.gstPercent));
     if (parsed.mrp !== undefined) {
-      setMrp(parsed.mrp);
-      if (parsed.purRate === undefined && purRate === 0) {
-        setPurRate(Math.round(parsed.mrp * 0.72 * 100) / 100);
+      setMrp(String(parsed.mrp));
+      if (parsed.purRate === undefined && !(Number(purRate) > 0)) {
+        setPurRate(String(Math.round(parsed.mrp * 0.72 * 100) / 100));
       }
-      if (parsed.saleRate === undefined && saleRate === 0) {
-        setSaleRate(Math.round(parsed.mrp * 0.85 * 100) / 100);
+      if (parsed.saleRate === undefined && !(Number(saleRate) > 0)) {
+        setSaleRate(String(Math.round(parsed.mrp * 0.85 * 100) / 100));
       }
     }
-    if (parsed.purRate !== undefined) setPurRate(parsed.purRate);
-    if (parsed.saleRate !== undefined) setSaleRate(parsed.saleRate);
+    if (parsed.purRate !== undefined) setPurRate(String(parsed.purRate));
+    if (parsed.saleRate !== undefined) setSaleRate(String(parsed.saleRate));
     if (parsed.rackLocation) setRackLocation(parsed.rackLocation);
     if (parsed.manufacturer) setManufacturer(parsed.manufacturer);
     setVoiceModalOpen(false);
@@ -83,6 +90,14 @@ export const AddMedicineView: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const numericMrp = Math.max(0, Number(mrp) || 0);
+    const numericOldMrp = Math.max(0, Number(oldMrp) || 0);
+    const numericPurRate = Math.max(0, Number(purRate) || 0);
+    const numericSaleRate = Math.max(0, Number(saleRate) || 0);
+    const numericGst = Math.max(0, Number(gstPercent) || 0);
+    const numericMinStock = Math.max(0, Number(minStock) || 0);
+    const numericReorder = Math.max(0, Number(reorderLevel) || 0);
+
     saveMedicine(
       {
         name: name.trim(),
@@ -92,16 +107,16 @@ export const AddMedicineView: React.FC = () => {
         manufacturer: manufacturer.trim(),
         category,
         hsn: hsn.trim(),
-        gstPercent,
-        oldMrp: existing?.oldMrp ?? mrp,
-        mrp,
-        purRate,
-        saleRate,
+        gstPercent: numericGst,
+        oldMrp: numericOldMrp || existing?.oldMrp || numericMrp,
+        mrp: numericMrp,
+        purRate: numericPurRate,
+        saleRate: numericSaleRate,
         schedule: isPharmacy ? schedule : 'None',
         barcode: barcode.trim(),
         rackLocation: rackLocation.trim().toUpperCase(),
-        minStock,
-        reorderLevel,
+        minStock: numericMinStock,
+        reorderLevel: numericReorder,
         rxRequired: isPharmacy ? rxRequired : false,
         active,
         formType: isPharmacy ? 'pharma' : 'general',
@@ -181,6 +196,7 @@ export const AddMedicineView: React.FC = () => {
               type="text"
               value={genericSalt}
               onChange={(e) => setGenericSalt(e.target.value)}
+              placeholder={isPharmacy ? 'e.g. Azithromycin IP 500mg' : 'Optional description'}
               className={INPUT_CLS}
             />
           </label>
@@ -200,6 +216,7 @@ export const AddMedicineView: React.FC = () => {
                 type="text"
                 value={pack}
                 onChange={(e) => setPack(e.target.value)}
+                placeholder={isPharmacy ? 'e.g. 1x10 Tab' : 'e.g. 1 Pc'}
                 className={INPUT_CLS}
               />
             </label>
@@ -213,6 +230,7 @@ export const AddMedicineView: React.FC = () => {
                 type="text"
                 value={manufacturer}
                 onChange={(e) => setManufacturer(e.target.value)}
+                placeholder={isPharmacy ? 'e.g. Cipla / Micro Labs' : 'e.g. Bosch / Stanley'}
                 className={INPUT_CLS}
               />
             </label>
@@ -261,6 +279,7 @@ export const AddMedicineView: React.FC = () => {
                   type="text"
                   value={hsn}
                   onChange={(e) => setHsn(e.target.value)}
+                  placeholder={isPharmacy ? 'e.g. 30049099' : 'HSN / SAC'}
                   className={`${INPUT_CLS} font-mono`}
                 />
               </label>
@@ -268,35 +287,54 @@ export const AddMedicineView: React.FC = () => {
                 <span className={LABEL_CLS}>GST %</span>
                 <select
                   value={gstPercent}
-                  onChange={(e) => setGstPercent(Number(e.target.value))}
+                  onChange={(e) => setGstPercent(e.target.value)}
                   className={`${INPUT_CLS} font-semibold`}
                 >
-                  <option value={12}>12%</option>
-                  <option value={5}>5%</option>
-                  <option value={18}>18%</option>
-                  <option value={28}>28%</option>
-                  <option value={0}>0% (Exempt)</option>
+                  <option value="">Select GST %</option>
+                  <option value="0">0% (Exempt)</option>
+                  <option value="5">5%</option>
+                  <option value="12">12%</option>
+                  <option value="18">18%</option>
+                  <option value="28">28%</option>
                 </select>
               </label>
             </div>
-            <label className="flex flex-col gap-1.5">
-              <span className={LABEL_CLS}>MRP (₹)</span>
-              <input
-                type="number"
-                step="0.01"
-                value={mrp}
-                onChange={(e) => setMrp(Number(e.target.value))}
-                className={`${INPUT_CLS} font-semibold tabular-nums`}
-              />
-            </label>
+            <div className="grid grid-cols-2 gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>MRP (₹)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={mrp}
+                  onChange={(e) => setMrp(e.target.value)}
+                  placeholder="0.00"
+                  className={`${INPUT_CLS} font-semibold tabular-nums`}
+                />
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className={LABEL_CLS}>Old MRP (₹)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={oldMrp}
+                  onChange={(e) => setOldMrp(e.target.value)}
+                  placeholder="0.00"
+                  className={`${INPUT_CLS} tabular-nums`}
+                />
+              </label>
+            </div>
             <div className="grid grid-cols-2 gap-3.5">
               <label className="flex flex-col gap-1.5">
                 <span className={LABEL_CLS}>Purchase Rate (₹)</span>
                 <input
                   type="number"
                   step="0.01"
+                  min={0}
                   value={purRate}
-                  onChange={(e) => setPurRate(Number(e.target.value))}
+                  onChange={(e) => setPurRate(e.target.value)}
+                  placeholder="0.00"
                   className={`${INPUT_CLS} tabular-nums`}
                 />
               </label>
@@ -305,8 +343,10 @@ export const AddMedicineView: React.FC = () => {
                 <input
                   type="number"
                   step="0.01"
+                  min={0}
                   value={saleRate}
-                  onChange={(e) => setSaleRate(Number(e.target.value))}
+                  onChange={(e) => setSaleRate(e.target.value)}
+                  placeholder="0.00"
                   className={`${INPUT_CLS} font-semibold tabular-nums`}
                 />
               </label>
@@ -341,6 +381,7 @@ export const AddMedicineView: React.FC = () => {
                   type="text"
                   value={barcode}
                   onChange={(e) => setBarcode(e.target.value)}
+                  placeholder="Scan or type barcode"
                   className={`${INPUT_CLS} font-mono`}
                 />
               </label>
@@ -363,8 +404,10 @@ export const AddMedicineView: React.FC = () => {
                 <span className={LABEL_CLS}>Min Stock Level</span>
                 <input
                   type="number"
+                  min={0}
                   value={minStock}
-                  onChange={(e) => setMinStock(Number(e.target.value))}
+                  onChange={(e) => setMinStock(e.target.value)}
+                  placeholder="0"
                   className={`${INPUT_CLS} tabular-nums`}
                 />
               </label>
@@ -372,8 +415,10 @@ export const AddMedicineView: React.FC = () => {
                 <span className={LABEL_CLS}>Reorder Level</span>
                 <input
                   type="number"
+                  min={0}
                   value={reorderLevel}
-                  onChange={(e) => setReorderLevel(Number(e.target.value))}
+                  onChange={(e) => setReorderLevel(e.target.value)}
+                  placeholder="0"
                   className={`${INPUT_CLS} tabular-nums`}
                 />
               </label>
@@ -436,7 +481,7 @@ export const AddMedicineView: React.FC = () => {
             id: 'pack',
             label: 'Pack / Unit',
             hint: isPharmacy ? 'e.g. "1x10" or "100 ml"' : 'e.g. "1 Pc" or "1 Box"',
-            currentValue: pack,
+            currentValue: pack || 'Empty',
             onValue: (spoken) => setPack(spoken.trim()),
           },
           {
@@ -453,20 +498,20 @@ export const AddMedicineView: React.FC = () => {
             id: 'mrp',
             label: 'MRP (₹)',
             hint: 'Speak MRP number',
-            currentValue: mrp ? `₹${mrp}` : '0',
+            currentValue: mrp ? `₹${mrp}` : 'Blank',
             onValue: (spoken) => {
               const num = parseFloat(spoken.replace(/[^0-9.]/g, ''));
-              if (Number.isFinite(num) && num >= 0) setMrp(num);
+              if (Number.isFinite(num) && num >= 0) setMrp(String(num));
             },
           },
           {
             id: 'saleRate',
             label: 'Selling Rate (₹)',
             hint: 'Speak selling rate',
-            currentValue: saleRate ? `₹${saleRate}` : '0',
+            currentValue: saleRate ? `₹${saleRate}` : 'Blank',
             onValue: (spoken) => {
               const num = parseFloat(spoken.replace(/[^0-9.]/g, ''));
-              if (Number.isFinite(num) && num >= 0) setSaleRate(num);
+              if (Number.isFinite(num) && num >= 0) setSaleRate(String(num));
             },
           },
           {
