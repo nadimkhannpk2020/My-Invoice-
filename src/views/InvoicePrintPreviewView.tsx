@@ -19,7 +19,7 @@ import {
   generateQuotationPDFBlob,
   shareFileNatively,
 } from '../utils/pdfShareUtils';
-import { triggerHaptic } from '../utils/haptics';
+import { triggerActionFeedback, triggerHaptic } from '../utils/haptics';
 
 const TEMPLATE_CATEGORIES: Array<'All' | InvoiceTemplateSpec['category']> = [
   'All',
@@ -152,6 +152,8 @@ export const InvoicePrintPreviewView: React.FC = () => {
     printColorId,
     setPrintColorId,
     createChallanFromInvoice,
+    saveStateNow,
+    triggerSaveSuccess,
     navigate,
     showToast,
     t,
@@ -745,36 +747,59 @@ export const InvoicePrintPreviewView: React.FC = () => {
         </div>
       }
       stickyFooter={
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-4 gap-2">
           <button
             type="button"
-            onClick={handleShare}
-            className="inline-flex items-center justify-center gap-1 min-h-[46px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-label-md font-semibold"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              saveStateNow();
+              triggerSaveSuccess('Document Saved!', docNoText);
+            }}
+            className="inline-flex items-center justify-center gap-1 min-h-[46px] px-2 rounded-xl bg-emerald-600 text-white text-[12.5px] font-bold shadow-sm hover:bg-emerald-700"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              share
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              save
             </span>
-            <span>Share PDF</span>
+            <span>Save</span>
           </button>
           <button
             type="button"
-            onClick={handleDownloadPDF}
-            className="inline-flex items-center justify-center gap-1 min-h-[46px] rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md font-semibold"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleDownloadPDF();
+            }}
+            className="inline-flex items-center justify-center gap-1 min-h-[46px] px-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[12.5px] font-bold"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
               picture_as_pdf
             </span>
-            <span>Save PDF</span>
+            <span>PDF</span>
           </button>
           <button
             type="button"
-            onClick={handlePrint}
-            className="inline-flex items-center justify-center gap-1 min-h-[46px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-md font-semibold"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handlePrint();
+            }}
+            className="inline-flex items-center justify-center gap-1 min-h-[46px] px-2 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12.5px] font-bold shadow-sm"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
               print
             </span>
             <span>Print</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleShare();
+            }}
+            className="inline-flex items-center justify-center gap-1 min-h-[46px] px-2 rounded-xl bg-[#16A34A] text-white text-[12.5px] font-bold shadow-sm hover:opacity-95"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              share
+            </span>
+            <span>Share</span>
           </button>
         </div>
       }

@@ -14,6 +14,7 @@ import {
   generateReportPDFBlob,
   shareFileNatively,
 } from '../utils/pdfShareUtils';
+import { triggerActionFeedback } from '../utils/haptics';
 
 const INPUT_CLS =
   'w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35';
@@ -33,12 +34,16 @@ export const BillingDocsView: React.FC = () => {
     workspace,
     docHubTab,
     setDocHubTab,
+    pendingDocPreview,
+    clearPendingDocPreview,
     saveLetterPad,
     saveQuotation,
     saveChallan,
     createChallanFromInvoice,
     convertQuotationToInvoice,
     addReturnNote,
+    saveStateNow,
+    triggerSaveSuccess,
     navigate,
     showToast,
     t,
@@ -96,6 +101,7 @@ export const BillingDocsView: React.FC = () => {
 
   const [letterTo, setLetterTo] = useState(workspace.letterPad.toSubject);
   const [letterBody, setLetterBody] = useState(workspace.letterPad.body);
+  const [docPreviewOpen, setDocPreviewOpen] = useState(false);
 
   useEffect(() => {
     setSelectedInvId(fyInvoices[0]?.id ?? '');
@@ -121,6 +127,18 @@ export const BillingDocsView: React.FC = () => {
     setLetterTo(workspace.letterPad.toSubject);
     setLetterBody(workspace.letterPad.body);
   }, [workspace.letterPad, activeFirm.id]);
+
+  // Auto-open full Delivery Challan Preview when generated from a Sales Invoice
+  useEffect(() => {
+    if (pendingDocPreview) {
+      if (docHubTab === 'challan' && workspace.challans[0]) {
+        setSelectedChallanId(workspace.challans[0].id);
+        setChallanDraft(structuredClone(workspace.challans[0]));
+      }
+      setDocPreviewOpen(true);
+      clearPendingDocPreview();
+    }
+  }, [pendingDocPreview, docHubTab, workspace.challans, clearPendingDocPreview]);
 
   // Return Note Modal state (Credit or Debit)
   const [noteModalType, setNoteModalType] = useState<'credit' | 'debit' | null>(null);
@@ -571,65 +589,149 @@ export const BillingDocsView: React.FC = () => {
     setGenChallanOpen(false);
   };
 
+  const handleSaveActiveDoc = () => {
+    if (docHubTab === 'quotation' && quoteDraft) {
+      handleSaveQuoteDraft();
+      return;
+    }
+    if (docHubTab === 'challan' && challanDraft) {
+      handleSaveChallanDraft();
+      return;
+    }
+    if (docHubTab === 'letterpad') {
+      saveLetterPad({
+        ...workspace.letterPad,
+        toSubject: letterTo,
+        body: letterBody,
+      });
+      return;
+    }
+    saveStateNow();
+    triggerSaveSuccess(
+      docHubTab === 'credit'
+        ? 'Credit Notes Saved!'
+        : docHubTab === 'debit'
+          ? 'Debit Notes Saved!'
+          : 'Document Saved!',
+      activeFirm.name
+    );
+  };
+
+  const handleOpenDocumentPreview = () => {
+    if (docHubTab === 'invoice' && activeInvoice) {
+      navigate('invoice-print-preview', { invoiceId: activeInvoice.id });
+      return;
+    }
+    setDocPreviewOpen(true);
+  };
+
+  const previewDocTitle =
+    docHubTab === 'quotation'
+      ? `Quotation Preview · ${quoteDraft?.quoteNo || 'Estimate'}`
+      : docHubTab === 'challan'
+        ? `Delivery Challan Preview · ${challanDraft?.challanNo || 'Dispatch'}`
+        : docHubTab === 'credit'
+          ? 'Credit Note Register Preview'
+          : docHubTab === 'debit'
+            ? 'Debit Note Register Preview'
+            : docHubTab === 'letterpad'
+              ? 'Official Letter Pad Preview'
+              : `Tax Invoice Preview · ${activeInvoice?.invoiceNo || ''}`;
+
   return (
     <LayoutShell
       title={t('Billing & Dispatch Docs', 'बिलिंग और डिस्पैच दस्तावेज़')}
       subtitle={`${activeFirm.name} · ${activeFy === 'ALL' ? 'All FYs' : activeFy}`}
       backTo="dashboard"
       headerRight={
-        <button
-          type="button"
-          onClick={() =>
-            navigate('invoice-print-preview', {
-              invoiceId: activeInvoice?.id,
-            })
-          }
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm hover:opacity-95"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            print
-          </span>
-          <span>Themes</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleOpenDocumentPreview();
+            }}
+            className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              visibility
+            </span>
+            <span>Preview</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              navigate('invoice-print-preview', {
+                invoiceId: activeInvoice?.id,
+              })
+            }
+            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-light-primary-container text-light-on-primary text-[12px] font-semibold border border-white/15"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              palette
+            </span>
+            <span className="hidden sm:inline">Themes</span>
+          </button>
+        </div>
       }
       stickyFooter={
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-4 gap-2">
           <button
             type="button"
-            onClick={handleShare}
-            className="inline-flex items-center justify-center gap-1 py-2.5 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-label-md"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleOpenDocumentPreview();
+            }}
+            className="inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12.5px] font-bold shadow-sm"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              share
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              visibility
             </span>
-            <span>Share PDF</span>
+            <span>Preview</span>
           </button>
           <button
             type="button"
-            onClick={handleDownloadPDF}
-            className="inline-flex items-center justify-center gap-1 py-2.5 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleDownloadPDF();
+            }}
+            className="inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[12.5px] font-bold"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
               picture_as_pdf
             </span>
-            <span>Save PDF</span>
+            <span>PDF</span>
           </button>
           <button
             type="button"
-            onClick={() => {
-              if (docHubTab === 'letterpad') {
-                saveLetterPad({ ...workspace.letterPad, toSubject: letterTo, body: letterBody });
-                window.print();
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              if (docHubTab === 'invoice' && activeInvoice) {
+                navigate('invoice-print-preview', { invoiceId: activeInvoice.id });
               } else {
-                navigate('invoice-print-preview', { invoiceId: activeInvoice?.id });
+                setDocPreviewOpen(true);
+                window.setTimeout(() => window.print(), 180);
               }
             }}
-            className="inline-flex items-center justify-center gap-1 py-2.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-md"
+            className="inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-[12.5px] font-bold"
           >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
               print
             </span>
             <span>Print</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleShare();
+            }}
+            className="inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-[#16A34A] text-white text-[12.5px] font-bold shadow-sm"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              share
+            </span>
+            <span>Share</span>
           </button>
         </div>
       }
@@ -865,14 +967,31 @@ export const BillingDocsView: React.FC = () => {
                   <>
                     <button
                       type="button"
-                      onClick={handleSaveQuoteDraft}
+                      onClick={(e) => {
+                        triggerActionFeedback(e);
+                        setDocPreviewOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-bold"
+                    >
+                      <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                        visibility
+                      </span>
+                      <span>Preview</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        triggerActionFeedback(e);
+                        handleSaveQuoteDraft();
+                      }}
                       className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-medium"
                     >
                       Save Quote
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={(e) => {
+                        triggerActionFeedback(e);
                         const saved = saveQuotation(recalcQuote(quoteDraft));
                         convertQuotationToInvoice(saved.id);
                       }}
@@ -1100,6 +1219,19 @@ export const BillingDocsView: React.FC = () => {
                   <>
                     <button
                       type="button"
+                      onClick={(e) => {
+                        triggerActionFeedback(e);
+                        setDocPreviewOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-bold"
+                    >
+                      <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                        visibility
+                      </span>
+                      <span>Preview</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() =>
                         setChallanDraft({
                           ...challanDraft,
@@ -1116,7 +1248,10 @@ export const BillingDocsView: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={handleSaveChallanDraft}
+                      onClick={(e) => {
+                        triggerActionFeedback(e);
+                        handleSaveChallanDraft();
+                      }}
                       className="px-3 py-1 rounded-md bg-light-primary text-light-on-primary text-label-sm font-medium"
                     >
                       Save Challan
@@ -1288,13 +1423,28 @@ export const BillingDocsView: React.FC = () => {
                 {creditNotes[0]?.partyName || workspace.customers[0]?.name || 'No Sales Returns Yet'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => openNoteModal('credit')}
-              className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
-            >
-              + New CN
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  triggerActionFeedback(e);
+                  setDocPreviewOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-bold"
+              >
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  visibility
+                </span>
+                <span>Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openNoteModal('credit')}
+                className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+              >
+                + New CN
+              </button>
+            </div>
           </div>
 
           <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
@@ -1346,13 +1496,28 @@ export const BillingDocsView: React.FC = () => {
                 {debitNotes[0]?.partyName || workspace.suppliers[0]?.name || 'No Purchase Returns Yet'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => openNoteModal('debit')}
-              className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
-            >
-              + New DN
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  triggerActionFeedback(e);
+                  setDocPreviewOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-bold"
+              >
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  visibility
+                </span>
+                <span>Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openNoteModal('debit')}
+                className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+              >
+                + New DN
+              </button>
+            </div>
           </div>
 
           <div className="w-full overflow-x-auto rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low">
@@ -1443,20 +1608,36 @@ export const BillingDocsView: React.FC = () => {
               />
             </label>
 
-            <div className="flex items-center justify-between pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
-              <button
-                type="button"
-                onClick={() =>
-                  saveLetterPad({
-                    ...workspace.letterPad,
-                    toSubject: letterTo,
-                    body: letterBody,
-                  })
-                }
-                className="no-print min-h-[42px] px-4 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
-              >
-                Save Letterhead Draft
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+              <div className="flex items-center gap-2 no-print">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    triggerActionFeedback(e);
+                    setDocPreviewOpen(true);
+                  }}
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-bold inline-flex items-center gap-1.5"
+                >
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                    visibility
+                  </span>
+                  <span>Preview</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    triggerActionFeedback(e);
+                    saveLetterPad({
+                      ...workspace.letterPad,
+                      toSubject: letterTo,
+                      body: letterBody,
+                    });
+                  }}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+                >
+                  Save Draft
+                </button>
+              </div>
               <div className="text-right text-[11px]">
                 <p className="font-semibold text-light-primary dark:text-dark-primary">
                   For {activeFirm.name}
@@ -1878,6 +2059,299 @@ export const BillingDocsView: React.FC = () => {
             />
           </label>
         </form>
+      </Modal>
+
+      {/* Complete Document Preview Modal (Quotation, Delivery Challan, Letter Pad, Credit Note, Debit Note) */}
+      <Modal
+        open={docPreviewOpen}
+        title={previewDocTitle}
+        subtitle={`${activeFirm.name} · Print-Ready Preview`}
+        onClose={() => setDocPreviewOpen(false)}
+        fullScreenMobile
+        maxWidthClass="max-w-3xl"
+        stickyFooter={
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleSaveActiveDoc();
+              }}
+              className="min-h-[46px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                save
+              </span>
+              <span>Save</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleDownloadPDF();
+              }}
+              className="min-h-[46px] px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[13px] font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                picture_as_pdf
+              </span>
+              <span>Download PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                window.print();
+              }}
+              className="min-h-[46px] px-3 rounded-xl bg-light-primary text-light-on-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                print
+              </span>
+              <span>Print</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleShare();
+              }}
+              className="min-h-[46px] px-3 rounded-xl bg-[#16A34A] hover:opacity-95 text-white text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                share
+              </span>
+              <span>WhatsApp Share</span>
+            </button>
+          </div>
+        }
+      >
+        <article className="print-only-sheet animate-paper-zoom bg-white text-slate-900 border-2 border-slate-300 rounded-xl p-4 sm:p-6 flex flex-col gap-4 shadow-sm">
+          {/* Firm Letterhead */}
+          <div className="flex items-start justify-between gap-3 pb-3 border-b-2 border-[#1E3A8A]">
+            <div className="flex items-start gap-2.5 min-w-0">
+              {activeFirm.logoDataUrl && (
+                <img
+                  src={activeFirm.logoDataUrl}
+                  alt={`${activeFirm.name} logo`}
+                  className="w-11 h-11 rounded object-contain bg-white border border-slate-200 p-0.5 shrink-0"
+                />
+              )}
+              <div className="min-w-0">
+                <h3 className="font-headline text-[17px] font-bold uppercase text-[#1E3A8A] leading-tight">
+                  {activeFirm.name}
+                </h3>
+                <p className="text-[11.5px] text-slate-600">{activeFirm.address}</p>
+                <p className="font-mono text-[10.5px] text-slate-700 mt-0.5">
+                  GSTIN: {activeFirm.gstin || 'URP'}
+                  {isPharmacy && activeFirm.drugLicence ? ` · DL: ${activeFirm.drugLicence}` : ''}
+                </p>
+                {(activeFirm.phone || activeFirm.email) && (
+                  <p className="text-[10.5px] text-slate-500">
+                    {[activeFirm.phone, activeFirm.email].filter(Boolean).join(' · ')}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="text-right shrink-0">
+              <span className="inline-block px-2.5 py-1 rounded bg-[#1E3A8A] text-white text-[10.5px] font-bold uppercase tracking-wide">
+                {docHubTab === 'quotation'
+                  ? 'QUOTATION / ESTIMATE'
+                  : docHubTab === 'challan'
+                    ? 'DELIVERY CHALLAN'
+                    : docHubTab === 'credit'
+                      ? 'CREDIT NOTE'
+                      : docHubTab === 'debit'
+                        ? 'DEBIT NOTE'
+                        : 'OFFICIAL LETTERHEAD'}
+              </span>
+              {docHubTab === 'quotation' && quoteDraft && (
+                <p className="font-mono text-[11px] font-bold mt-1">{quoteDraft.quoteNo}</p>
+              )}
+              {docHubTab === 'challan' && challanDraft && (
+                <p className="font-mono text-[11px] font-bold mt-1">{challanDraft.challanNo}</p>
+              )}
+            </div>
+          </div>
+
+          {/* Preview Body per Document Type */}
+          {docHubTab === 'quotation' && quoteDraft && (
+            <>
+              <div className="grid grid-cols-2 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <div>
+                  <span className="text-[10.5px] font-semibold text-slate-500 uppercase block">Party / Customer</span>
+                  <span className="font-bold text-slate-900">{quoteDraft.customerName}</span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10.5px] font-semibold text-slate-500 uppercase block">Valid Till</span>
+                  <span className="font-semibold text-slate-900">{quoteDraft.validTill}</span>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[12px] tabular-nums">
+                  <thead>
+                    <tr className="bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30">
+                      <th className="py-2 px-2">#</th>
+                      <th className="py-2 px-2">{itemNameLabel}</th>
+                      <th className="py-2 px-2">Pack</th>
+                      <th className="py-2 px-2 text-right">Qty</th>
+                      <th className="py-2 px-2 text-right">Rate</th>
+                      <th className="py-2 px-2 text-right">Disc%</th>
+                      <th className="py-2 px-2 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {quoteDraft.items.map((it, idx) => (
+                      <tr key={it.id}>
+                        <td className="py-2 px-2">{idx + 1}</td>
+                        <td className="py-2 px-2 font-medium">{it.name}</td>
+                        <td className="py-2 px-2">{it.pack}</td>
+                        <td className="py-2 px-2 text-right">{it.qty}</td>
+                        <td className="py-2 px-2 text-right">{formatINR(it.rate)}</td>
+                        <td className="py-2 px-2 text-right">{it.discPercent}%</td>
+                        <td className="py-2 px-2 text-right font-semibold">{formatINR(it.total)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-100 font-bold border-t-2 border-slate-300">
+                      <td colSpan={6} className="py-2 px-2 text-right">Estimated Total</td>
+                      <td className="py-2 px-2 text-right text-[#1E3A8A]">{formatINR(quoteDraft.totalAmount)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </>
+          )}
+
+          {docHubTab === 'challan' && challanDraft && (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-[12px] bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <div>
+                  <span className="text-[10.5px] font-semibold text-slate-500 uppercase block">Consignee / Receiver</span>
+                  <span className="font-bold text-slate-900">{challanDraft.receiverName}</span>
+                </div>
+                <div>
+                  <span className="text-[10.5px] font-semibold text-slate-500 uppercase block">Transport / Vehicle</span>
+                  <span className="font-mono font-semibold text-slate-900">{challanDraft.vehicleNo}</span>
+                </div>
+                <div className="sm:text-right">
+                  <span className="text-[10.5px] font-semibold text-slate-500 uppercase block">Dispatch Date · Status</span>
+                  <span className="font-semibold text-slate-900">
+                    {challanDraft.date} · {challanDraft.status}
+                  </span>
+                  {challanDraft.sourceInvoiceNo && (
+                    <span className="block font-mono text-[10.5px] text-emerald-700 mt-0.5">
+                      Ref Invoice: {challanDraft.sourceInvoiceNo}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[12px] tabular-nums">
+                  <thead>
+                    <tr className="bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30">
+                      <th className="py-2 px-2">#</th>
+                      <th className="py-2 px-2">{itemNameLabel}</th>
+                      <th className="py-2 px-2">Batch</th>
+                      <th className="py-2 px-2">Pack</th>
+                      <th className="py-2 px-2 text-right">Dispatch Qty</th>
+                      <th className="py-2 px-2 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {challanDraft.items.map((it, idx) => (
+                      <tr key={it.id}>
+                        <td className="py-2 px-2">{idx + 1}</td>
+                        <td className="py-2 px-2 font-medium">{it.name}</td>
+                        <td className="py-2 px-2 font-mono text-[11px]">{it.batchNo || '—'}</td>
+                        <td className="py-2 px-2">{it.pack}</td>
+                        <td className="py-2 px-2 text-right font-bold">{it.qty}</td>
+                        <td className="py-2 px-2 text-right">{challanDraft.status === 'Delivered' ? 'Delivered' : it.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-100 font-bold border-t-2 border-slate-300">
+                      <td colSpan={4} className="py-2 px-2 text-right">Total Dispatched Units</td>
+                      <td className="py-2 px-2 text-right text-[#1E3A8A]">
+                        {challanDraft.items.reduce((s, it) => s + (Number(it.qty) || 0), 0)}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </>
+          )}
+
+          {(docHubTab === 'credit' || docHubTab === 'debit') && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[12px] tabular-nums">
+                <thead>
+                  <tr className="bg-[#EEF2FF] text-[#1E3A8A] border-y border-[#1E3A8A]/30">
+                    <th className="py-2 px-2">Note No</th>
+                    <th className="py-2 px-2">Date</th>
+                    <th className="py-2 px-2">Party</th>
+                    <th className="py-2 px-2">{itemLabel}</th>
+                    <th className="py-2 px-2">Batch</th>
+                    <th className="py-2 px-2 text-right">Qty</th>
+                    <th className="py-2 px-2">Reason</th>
+                    <th className="py-2 px-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {(docHubTab === 'credit' ? creditNotes : debitNotes).map((n) => (
+                    <tr key={n.id}>
+                      <td className="py-2 px-2 font-mono font-semibold">{n.noteNo}</td>
+                      <td className="py-2 px-2">{n.date}</td>
+                      <td className="py-2 px-2">{n.partyName}</td>
+                      <td className="py-2 px-2 font-medium">{n.medicineName}</td>
+                      <td className="py-2 px-2 font-mono text-[11px]">{n.batchNo}</td>
+                      <td className="py-2 px-2 text-right">{n.qty}</td>
+                      <td className="py-2 px-2">{n.reason}</td>
+                      <td className="py-2 px-2 text-right font-bold">{formatINR(n.amount)}</td>
+                    </tr>
+                  ))}
+                  {(docHubTab === 'credit' ? creditNotes : debitNotes).length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="py-6 text-center text-slate-500">
+                        No {docHubTab === 'credit' ? 'Credit Notes' : 'Debit Notes'} recorded yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {docHubTab === 'letterpad' && (
+            <div className="flex flex-col gap-3 py-2">
+              <div className="text-[12.5px]">
+                <span className="font-bold text-slate-600">To / Subject: </span>
+                <span className="font-semibold text-slate-900">{letterTo || 'To Whom It May Concern'}</span>
+              </div>
+              <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-slate-800 min-h-[160px] p-3 rounded-lg bg-slate-50 border border-slate-200">
+                {letterBody || '—'}
+              </div>
+            </div>
+          )}
+
+          {/* Signatory Footer */}
+          <div className="flex items-end justify-between pt-4 mt-2 border-t border-slate-200 text-[11px] text-slate-600">
+            <div>
+              {docHubTab === 'challan' ? (
+                <p>Receiver&apos;s Signature &amp; Stamp</p>
+              ) : (
+                <p>Jurisdiction: {activeFirm.jurisdiction || 'Local'}</p>
+              )}
+            </div>
+            <div className="text-right">
+              <p className="font-bold text-slate-900">For {activeFirm.name}</p>
+              <p className="mt-5 text-[10px]">Authorized Signatory</p>
+            </div>
+          </div>
+        </article>
       </Modal>
     </LayoutShell>
   );

@@ -7,7 +7,7 @@ import {
   DriveUploadConfirmModal,
   PendingDriveUpload,
 } from '../components/DriveUploadConfirmModal';
-import { PersistedState, useApp } from '../context/AppContext';
+import { ComplianceHubTab, PersistedState, useApp } from '../context/AppContext';
 import { PurchaseEntryRecord, SalesInvoiceRecord, ScreenId } from '../types';
 import {
   downloadCSV,
@@ -46,7 +46,7 @@ import {
   shareFileNatively,
 } from '../utils/pdfShareUtils';
 import { PullToRefresh } from '../components/PullToRefresh';
-import { triggerHaptic } from '../utils/haptics';
+import { triggerActionFeedback, triggerHaptic } from '../utils/haptics';
 
 type ReportTab =
   | 'sales'
@@ -57,6 +57,8 @@ type ReportTab =
   | 'expiry-reorder'
   | 'outstanding';
 
+type BusinessAuditTab = 'item-sales' | 'low-dead-stock' | 'party-dues' | 'profit-margin';
+
 type ReportDatePreset = 'all' | 'today' | 'week' | 'month' | 'custom';
 
 const LAST_BACKUP_KEY = 'my_invoice_last_backup_ts_v1';
@@ -65,6 +67,7 @@ const MORE_SECTIONS_KEY = 'my_invoice_more_sections_v1';
 interface MoreSectionState {
   modules: boolean;
   gst: boolean;
+  compliance: boolean;
   reports: boolean;
   backup: boolean;
 }
@@ -73,6 +76,7 @@ function loadMoreSectionState(): MoreSectionState {
   const defaults: MoreSectionState = {
     modules: true,
     gst: true,
+    compliance: true,
     reports: false,
     backup: false,
   };
@@ -83,6 +87,7 @@ function loadMoreSectionState(): MoreSectionState {
     return {
       modules: typeof parsed.modules === 'boolean' ? parsed.modules : defaults.modules,
       gst: typeof parsed.gst === 'boolean' ? parsed.gst : defaults.gst,
+      compliance: typeof parsed.compliance === 'boolean' ? parsed.compliance : defaults.compliance,
       reports: typeof parsed.reports === 'boolean' ? parsed.reports : defaults.reports,
       backup: typeof parsed.backup === 'boolean' ? parsed.backup : defaults.backup,
     };
@@ -116,11 +121,13 @@ export const MoreReportsView: React.FC = () => {
     exportBackupPayload,
     importBackupPayload,
     createChallanFromInvoice,
+    setComplianceTab,
     showToast,
     t,
   } = useApp();
 
   const [activeReport, setActiveReport] = useState<ReportTab>('sales');
+  const [activeAuditReport, setActiveAuditReport] = useState<BusinessAuditTab | null>(null);
   const [showManualFy, setShowManualFy] = useState(false);
   const [manualFyInput, setManualFyInput] = useState('');
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
@@ -426,6 +433,240 @@ export const MoreReportsView: React.FC = () => {
       workspace.batches.length,
     [workspace]
   );
+
+  // Read-only Business & Stock Audit data (used by Non-Pharmacy Audit Hub Modal)
+  const businessAuditData = useMemo(() => {
+    const itemSalesMap = new Map<
+      string,
+      { name: string; qty: number; salesValue: number; estCost: number }
+    >();
+    const soldItemNames = new Set<string>();
+    const avgCostByName = new Map<string, number>();
+
+    for (const m of workspace.medicines) {
+      if (m.purRate > 0) avgCostByName.set(m.name.trim().toLowerCase(), m.purRate);
+    }
+    for (const p of filteredPurchases) {
+      for (const it of p.items) {
+        if (it.purRate > 0) {
+          avgCostByName.set(it.medicineName.trim().toLowerCase(), it.purRate);
+        }
+      }
+    }
+
+    for (const inv of filteredSales) {
+      for (const it of inv.items) {
+        const key = it.medicineName.trim().toLowerCase();
+        soldItemNames.add(key);
+        const existing = itemSalesMap.get(key) || {
+          name: it.medicineName,
+          qty: 0,
+          salesValue: 0,
+          estCost: 0,
+        };
+        const gross = Math.max(0, it.qty) * Math.max(0, it.rate);
+        const afterGen = gross * (1 - (it.genDiscPercent || 0) / 100);
+        const net = afterGen * (1 - (it.splDiscPercent || 0) / 100);
+        const unitCost = avgCostByName.get(key) ?? it.rate * 0.8;
+        existing.qty += it.qty;
+        existing.salesValue += net;
+        existing.estCost += it.qty * unitCost;
+        itemSalesMap.set(key, existing);
+      }
+    }
+
+    const itemSalesRows = Array.from(itemSalesMap.values()).sort(
+      (a, b) => b.salesValue - a.salesValue
+    );
+
+    const lowDeadStockRows = workspace.batches
+      .map((b) => {
+        const med = workspace.medicines.find(
+          (m) => m.id === b.medicineId || m.name.toLowerCase() === b.medicineName.toLowerCase()
+        );
+        const reorder = med?.reorderLevel ?? 15;
+        const neverSold = !soldItemNames.has(b.medicineName.trim().toLowerCase());
+        const status =
+          b.avail <= 0
+            ? 'Out of Stock'
+            : b.avail <= reorder
+              ? 'Low Stock'
+              : neverSold
+                ? 'Dead / Slow Stock'
+                : 'Healthy';
+        return {
+          id: b.id,
+          name: b.medicineName,
+          batchNo: b.batchNo || '—',
+          avail: b.avail,
+          reorder,
+          stockVal: Math.max(0, b.avail) * Math.max(0, b.ptr || 0),
+          status,
+        };
+      })
+      .filter((r) => r.status !== 'Healthy')
+      .sort((a, b) => a.avail - b.avail);
+
+    const partyDuesRows = [
+      ...workspace.customers
+        .filter((c) => c.currentBalance > 0)
+        .map((c) => ({
+          id: `c-${c.id}`,
+          name: c.name,
+          partyType: 'Customer (Receivable)',
+          phone: c.phone || '—',
+          balance: c.currentBalance,
+        })),
+      ...workspace.suppliers
+        .filter((s) => s.currentBalance > 0)
+        .map((s) => ({
+          id: `s-${s.id}`,
+          name: s.name,
+          partyType: 'Supplier (Payable)',
+          phone: s.phone || '—',
+          balance: s.currentBalance,
+        })),
+    ].sort((a, b) => b.balance - a.balance);
+
+    const profitMarginRows = itemSalesRows.map((r) => {
+      const profit = r.salesValue - r.estCost;
+      const marginPct = r.salesValue > 0 ? (profit / r.salesValue) * 100 : 0;
+      return { ...r, profit, marginPct };
+    });
+
+    return {
+      itemSalesRows,
+      lowDeadStockRows,
+      partyDuesRows,
+      profitMarginRows,
+      complianceCount: workspace.complianceRecords.filter((r) =>
+        matchesFyFilter(r.fy, r.date, activeFy)
+      ).length,
+    };
+  }, [filteredSales, filteredPurchases, workspace.batches, workspace.medicines, workspace.customers, workspace.suppliers, workspace.complianceRecords, activeFy]);
+
+  const openPharmacyComplianceTab = (targetTab: ComplianceHubTab) => {
+    triggerHaptic('tap');
+    setComplianceTab(targetTab);
+    navigate('drug-compliance');
+  };
+
+  const getAuditExportPayload = (auditKey: BusinessAuditTab) => {
+    const fyLabel = activeFy === 'ALL' ? 'All Financial Years' : activeFy;
+    if (auditKey === 'item-sales') {
+      return {
+        title: `Item-wise Sales Summary (${fyLabel})`,
+        filePrefix: `${activeFirm.initials}_Item_Sales_Summary`,
+        headers: [itemNameLabel, 'Sold Qty', 'Avg Rate', 'Net Sales Value'],
+        rows: businessAuditData.itemSalesRows.map((r) => [
+          r.name,
+          r.qty,
+          r.qty > 0 ? Number((r.salesValue / r.qty).toFixed(2)) : 0,
+          Number(r.salesValue.toFixed(2)),
+        ]),
+      };
+    }
+    if (auditKey === 'low-dead-stock') {
+      return {
+        title: `Low & Dead Stock Report (${fyLabel})`,
+        filePrefix: `${activeFirm.initials}_Low_Dead_Stock_Report`,
+        headers: [itemNameLabel, 'Batch / Ref', 'Avail Qty', 'Reorder Level', 'Stock Value', 'Status'],
+        rows: businessAuditData.lowDeadStockRows.map((r) => [
+          r.name,
+          r.batchNo,
+          r.avail,
+          r.reorder,
+          Number(r.stockVal.toFixed(2)),
+          r.status,
+        ]),
+      };
+    }
+    if (auditKey === 'party-dues') {
+      return {
+        title: `Party Outstanding Dues (${fyLabel})`,
+        filePrefix: `${activeFirm.initials}_Party_Outstanding_Dues`,
+        headers: ['Party Name', 'Type', 'Phone', 'Outstanding Balance'],
+        rows: businessAuditData.partyDuesRows.map((r) => [
+          r.name,
+          r.partyType,
+          r.phone,
+          Number(r.balance.toFixed(2)),
+        ]),
+      };
+    }
+    return {
+      title: `Profit & Margin Audit (${fyLabel})`,
+      filePrefix: `${activeFirm.initials}_Profit_Margin_Audit`,
+      headers: [itemNameLabel, 'Sold Qty', 'Sales Value', 'Est Cost', 'Est Profit', 'Margin %'],
+      rows: businessAuditData.profitMarginRows.map((r) => [
+        r.name,
+        r.qty,
+        Number(r.salesValue.toFixed(2)),
+        Number(r.estCost.toFixed(2)),
+        Number(r.profit.toFixed(2)),
+        `${r.marginPct.toFixed(1)}%`,
+      ]),
+    };
+  };
+
+  const handleExportAuditPdf = async (e?: React.MouseEvent<HTMLElement>) => {
+    triggerActionFeedback(e);
+    if (!activeAuditReport) return;
+    try {
+      const payload = getAuditExportPayload(activeAuditReport);
+      const fyTag = activeFy.replace(/\s+/g, '_');
+      const blob = generateReportPDFBlob({
+        title: payload.title,
+        firm: activeFirm,
+        periodLabel: activeFy === 'ALL' ? 'All Financial Years' : activeFy,
+        summaryPairs: [{ label: 'Total Records', value: String(payload.rows.length) }],
+        headers: payload.headers,
+        rows: payload.rows,
+      });
+      await downloadPDFBlob(`${payload.filePrefix}_${fyTag}.pdf`, blob);
+      showToast(`Downloaded ${payload.title} PDF`);
+    } catch {
+      showToast('Unable to export Audit PDF');
+    }
+  };
+
+  const handleShareAuditPdf = async (e?: React.MouseEvent<HTMLElement>) => {
+    triggerActionFeedback(e);
+    if (!activeAuditReport) return;
+    try {
+      const payload = getAuditExportPayload(activeAuditReport);
+      const fyTag = activeFy.replace(/\s+/g, '_');
+      const filename = `${payload.filePrefix}_${fyTag}.pdf`;
+      const blob = generateReportPDFBlob({
+        title: payload.title,
+        firm: activeFirm,
+        periodLabel: activeFy === 'ALL' ? 'All Financial Years' : activeFy,
+        summaryPairs: [{ label: 'Total Records', value: String(payload.rows.length) }],
+        headers: payload.headers,
+        rows: payload.rows,
+      });
+      const res = await shareFileNatively(
+        filename,
+        blob,
+        `${payload.title} - ${activeFirm.name}`,
+        `${activeFirm.name} · ${payload.title}`
+      );
+      showToast(res === 'shared' ? 'Opened share sheet for Audit PDF' : `Downloaded ${filename}`);
+    } catch {
+      showToast('Unable to share Audit PDF');
+    }
+  };
+
+  const handleExportAuditExcel = (e?: React.MouseEvent<HTMLElement>) => {
+    triggerActionFeedback(e);
+    if (!activeAuditReport) return;
+    const payload = getAuditExportPayload(activeAuditReport);
+    const fyTag = activeFy.replace(/\s+/g, '_');
+    downloadExcelXLSX(`${payload.filePrefix}_${fyTag}.xlsx`, [
+      { name: 'Audit Report', headers: payload.headers, rows: payload.rows },
+    ]);
+    showToast(`Downloaded ${payload.title} Excel (.xlsx)`);
+  };
 
   const filteredReturns = useMemo(
     () => workspace.returnNotes.filter((rn) => matchesFyFilter(rn.fy, rn.date, activeFy)),
@@ -1317,7 +1558,10 @@ export const MoreReportsView: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleDownloadJsonBackup}
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleDownloadJsonBackup();
+            }}
             className="min-h-[46px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13.5px] font-bold inline-flex items-center justify-center gap-2 shadow-sm shrink-0"
           >
             <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
@@ -1461,6 +1705,213 @@ export const MoreReportsView: React.FC = () => {
         </div>
       </section>
 
+      {/* Collapsible Section 2B: Dedicated Compliance / Business Audit Hub Card (Matches GST Card Style with 2x2 Grid) */}
+      <section className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-primary/25 dark:border-dark-primary/35 shadow-sm overflow-hidden">
+        <button
+          type="button"
+          onClick={() => toggleSection('compliance')}
+          aria-expanded={sectionsOpen.compliance}
+          className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container/60"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-light-secondary text-light-on-secondary flex items-center justify-center shrink-0 shadow-sm">
+              <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                {isPharmacy ? 'verified_user' : 'analytics'}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-headline text-[15.5px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                {isPharmacy ? 'Drug Inspector & Schedule Report' : 'Business & Stock Audit Hub'}
+              </h2>
+              <p className="text-[11.5px] text-light-on-surface-variant truncate">
+                {isPharmacy
+                  ? `Schedule H/H1, Schedule X, Expiry Audit & DI Traceability (${businessAuditData.complianceCount} logs)`
+                  : `Item Sales, Low/Dead Stock, Party Dues & Profit Margins`}
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[11.5px] font-bold text-light-primary dark:text-dark-primary shrink-0">
+            <span>{sectionsOpen.compliance ? 'Hide' : 'Show'}</span>
+            <span
+              className={`material-symbols-outlined text-[18px] transition-transform duration-200 ${
+                sectionsOpen.compliance ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            >
+              expand_more
+            </span>
+          </span>
+        </button>
+
+        <div className="accordion-grid" data-open={sectionsOpen.compliance ? 'true' : 'false'}>
+          <div className="accordion-inner">
+            <div className="p-3.5 pt-1 grid grid-cols-2 gap-2.5">
+              {isPharmacy ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openPharmacyComplianceTab('H_H1')}
+                    className="p-3 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary text-left flex flex-col gap-1.5 min-h-[86px] transition-colors"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-light-primary/12 text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        medication
+                      </span>
+                    </span>
+                    <span className="text-[13px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface">
+                      Schedule H &amp; H1 Register
+                    </span>
+                    <span className="text-[10.5px] text-light-on-surface-variant">
+                      Prescription &amp; DL audit
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openPharmacyComplianceTab('X')}
+                    className="p-3 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary text-left flex flex-col gap-1.5 min-h-[86px] transition-colors"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-light-error-container text-light-on-error-container flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        gpp_maybe
+                      </span>
+                    </span>
+                    <span className="text-[13px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface">
+                      Schedule X Register
+                    </span>
+                    <span className="text-[10.5px] text-light-on-surface-variant">
+                      Restricted narcotic drugs
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openPharmacyComplianceTab('batch-expiry')}
+                    className="p-3 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary text-left flex flex-col gap-1.5 min-h-[86px] transition-colors"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-warning-container text-on-warning-container flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        event_busy
+                      </span>
+                    </span>
+                    <span className="text-[13px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface">
+                      Batch &amp; Expiry Audit Report
+                    </span>
+                    <span className="text-[10.5px] text-light-on-surface-variant">
+                      Expired &amp; near-expiry stock
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openPharmacyComplianceTab('traceability')}
+                    className="p-3 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary text-left flex flex-col gap-1.5 min-h-[86px] transition-colors"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        fact_check
+                      </span>
+                    </span>
+                    <span className="text-[13px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface">
+                      DI Purchase-to-Sales Traceability Log
+                    </span>
+                    <span className="text-[10.5px] text-light-on-surface-variant">
+                      End-to-end batch trail
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      setActiveAuditReport('item-sales');
+                    }}
+                    className="p-3 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary text-left flex flex-col gap-1.5 min-h-[86px] transition-colors"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-light-primary/12 text-light-primary dark:text-dark-primary flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        bar_chart
+                      </span>
+                    </span>
+                    <span className="text-[13px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface">
+                      Item-wise Sales Summary
+                    </span>
+                    <span className="text-[10.5px] text-light-on-surface-variant">
+                      {businessAuditData.itemSalesRows.length} active items
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      setActiveAuditReport('low-dead-stock');
+                    }}
+                    className="p-3 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary text-left flex flex-col gap-1.5 min-h-[86px] transition-colors"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-warning-container text-on-warning-container flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        inventory
+                      </span>
+                    </span>
+                    <span className="text-[13px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface">
+                      Low &amp; Dead Stock Report
+                    </span>
+                    <span className="text-[10.5px] text-light-on-surface-variant">
+                      {businessAuditData.lowDeadStockRows.length} items flagged
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      setActiveAuditReport('party-dues');
+                    }}
+                    className="p-3 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary text-left flex flex-col gap-1.5 min-h-[86px] transition-colors"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-light-error-container text-light-on-error-container flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        account_balance_wallet
+                      </span>
+                    </span>
+                    <span className="text-[13px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface">
+                      Party Outstanding Dues
+                    </span>
+                    <span className="text-[10.5px] text-light-on-surface-variant">
+                      {businessAuditData.partyDuesRows.length} open balances
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      setActiveAuditReport('profit-margin');
+                    }}
+                    className="p-3 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary dark:hover:border-dark-primary text-left flex flex-col gap-1.5 min-h-[86px] transition-colors"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        trending_up
+                      </span>
+                    </span>
+                    <span className="text-[13px] font-bold leading-snug text-light-on-surface dark:text-dark-on-surface">
+                      Profit &amp; Margin Audit
+                    </span>
+                    <span className="text-[10.5px] text-light-on-surface-variant">
+                      Estimated gross margins
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Collapsible Section 3: Central Register & Business Reports (Default Collapsed with Smart Filters) */}
       <section className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm overflow-hidden">
         <button
@@ -1503,7 +1954,10 @@ export const MoreReportsView: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleExportCurrentPDF}
+                  onClick={(e) => {
+                    triggerActionFeedback(e);
+                    handleExportCurrentPDF();
+                  }}
                   className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-sm font-semibold shadow-sm"
                 >
                   <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
@@ -1513,7 +1967,10 @@ export const MoreReportsView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={handleShareCurrentPDF}
+                  onClick={(e) => {
+                    triggerActionFeedback(e);
+                    handleShareCurrentPDF();
+                  }}
                   className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold"
                 >
                   <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
@@ -1523,7 +1980,10 @@ export const MoreReportsView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={handleExportCurrentExcel}
+                  onClick={(e) => {
+                    triggerActionFeedback(e);
+                    handleExportCurrentExcel();
+                  }}
                   className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-label-sm font-semibold"
                 >
                   <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
@@ -1533,7 +1993,10 @@ export const MoreReportsView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={handleExportCurrentCSV}
+                  onClick={(e) => {
+                    triggerActionFeedback(e);
+                    handleExportCurrentCSV();
+                  }}
                   className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-sm font-medium hover:bg-light-surface-container"
                 >
                   <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
@@ -2615,7 +3078,10 @@ export const MoreReportsView: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => handleDownloadPurchaseModalPDF(selectedPurchaseForModal)}
+                onClick={(e) => {
+                  triggerActionFeedback(e);
+                  handleDownloadPurchaseModalPDF(selectedPurchaseForModal);
+                }}
                 className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md bg-light-primary text-light-on-primary text-label-md font-semibold"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -2625,7 +3091,10 @@ export const MoreReportsView: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => handleSharePurchaseModalPDF(selectedPurchaseForModal)}
+                onClick={(e) => {
+                  triggerActionFeedback(e);
+                  handleSharePurchaseModalPDF(selectedPurchaseForModal);
+                }}
                 className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-md bg-light-secondary text-light-on-secondary text-label-md font-semibold"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -2634,6 +3103,228 @@ export const MoreReportsView: React.FC = () => {
                 <span>Share Purchase PDF</span>
               </button>
             </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Non-Pharmacy Business & Stock Audit Report Modal */}
+      <Modal
+        open={activeAuditReport !== null}
+        title={
+          activeAuditReport === 'item-sales'
+            ? 'Item-wise Sales Summary'
+            : activeAuditReport === 'low-dead-stock'
+              ? 'Low & Dead Stock Report'
+              : activeAuditReport === 'party-dues'
+                ? 'Party Outstanding Dues'
+                : 'Profit & Margin Audit'
+        }
+        subtitle={`${activeFirm.name} · ${activeFy === 'ALL' ? 'All Financial Years' : activeFy}`}
+        onClose={() => setActiveAuditReport(null)}
+        fullScreenMobile
+        maxWidthClass="max-w-3xl"
+        stickyFooter={
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={handleExportAuditPdf}
+              className="min-h-[44px] px-3 rounded-xl bg-light-primary text-light-on-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                picture_as_pdf
+              </span>
+              <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportAuditExcel}
+              className="min-h-[44px] px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-[13px] font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                table_view
+              </span>
+              <span>Excel</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                window.print();
+              }}
+              className="min-h-[44px] px-3 rounded-xl border border-light-outline-variant text-[13px] font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                print
+              </span>
+              <span>Print</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleShareAuditPdf}
+              className="min-h-[44px] px-3 rounded-xl bg-light-secondary text-light-on-secondary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                share
+              </span>
+              <span>Share</span>
+            </button>
+          </div>
+        }
+      >
+        {activeAuditReport && (
+          <div className="print-only-sheet w-full overflow-x-auto rounded-xl border border-light-outline-variant dark:border-dark-outline-variant tabular-nums">
+            {activeAuditReport === 'item-sales' && (
+              <table className="w-full text-left border-collapse text-[12.5px]">
+                <thead className="bg-light-primary text-light-on-primary">
+                  <tr>
+                    <th className="px-3 py-2.5">{itemNameLabel}</th>
+                    <th className="px-3 py-2.5 text-right">Sold Qty</th>
+                    <th className="px-3 py-2.5 text-right">Avg Rate</th>
+                    <th className="px-3 py-2.5 text-right">Sales Value</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  {businessAuditData.itemSalesRows.map((r) => (
+                    <tr key={r.name}>
+                      <td className="px-3 py-2 font-medium">{r.name}</td>
+                      <td className="px-3 py-2 text-right font-semibold">{r.qty}</td>
+                      <td className="px-3 py-2 text-right">
+                        {formatINR(r.qty > 0 ? r.salesValue / r.qty : 0)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-bold text-light-primary dark:text-dark-primary">
+                        {formatINR(r.salesValue)}
+                      </td>
+                    </tr>
+                  ))}
+                  {businessAuditData.itemSalesRows.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-light-on-surface-variant">
+                        No sales items recorded in this Financial Year.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {activeAuditReport === 'low-dead-stock' && (
+              <table className="w-full text-left border-collapse text-[12.5px]">
+                <thead className="bg-light-primary text-light-on-primary">
+                  <tr>
+                    <th className="px-3 py-2.5">{itemNameLabel}</th>
+                    <th className="px-3 py-2.5 text-right">Avail</th>
+                    <th className="px-3 py-2.5 text-right">Value</th>
+                    <th className="px-3 py-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  {businessAuditData.lowDeadStockRows.map((r) => (
+                    <tr key={r.id}>
+                      <td className="px-3 py-2 font-medium">
+                        {r.name}
+                        <span className="block font-mono text-[10.5px] text-light-on-surface-variant">
+                          Ref: {r.batchNo}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right font-bold">{r.avail}</td>
+                      <td className="px-3 py-2 text-right">{formatINR(r.stockVal, false)}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                            r.status === 'Out of Stock'
+                              ? 'bg-light-error-container text-light-on-error-container'
+                              : 'bg-warning-container text-on-warning-container'
+                          }`}
+                        >
+                          {r.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {businessAuditData.lowDeadStockRows.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-light-on-surface-variant">
+                        All stock levels are healthy.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {activeAuditReport === 'party-dues' && (
+              <table className="w-full text-left border-collapse text-[12.5px]">
+                <thead className="bg-light-primary text-light-on-primary">
+                  <tr>
+                    <th className="px-3 py-2.5">Party Name</th>
+                    <th className="px-3 py-2.5">Type</th>
+                    <th className="px-3 py-2.5 text-right">Outstanding</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  {businessAuditData.partyDuesRows.map((r) => (
+                    <tr key={r.id}>
+                      <td className="px-3 py-2 font-medium">
+                        {r.name}
+                        <span className="block text-[10.5px] text-light-on-surface-variant">
+                          {r.phone}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-[11.5px]">{r.partyType}</td>
+                      <td className="px-3 py-2 text-right font-bold text-light-error dark:text-dark-error">
+                        {formatINR(r.balance)}
+                      </td>
+                    </tr>
+                  ))}
+                  {businessAuditData.partyDuesRows.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-8 text-center text-light-on-surface-variant">
+                        No pending customer or supplier dues.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {activeAuditReport === 'profit-margin' && (
+              <table className="w-full text-left border-collapse text-[12.5px]">
+                <thead className="bg-light-primary text-light-on-primary">
+                  <tr>
+                    <th className="px-3 py-2.5">{itemNameLabel}</th>
+                    <th className="px-3 py-2.5 text-right">Sales</th>
+                    <th className="px-3 py-2.5 text-right">Est Profit</th>
+                    <th className="px-3 py-2.5 text-right">Margin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  {businessAuditData.profitMarginRows.map((r) => (
+                    <tr key={r.name}>
+                      <td className="px-3 py-2 font-medium">
+                        {r.name}
+                        <span className="block text-[10.5px] text-light-on-surface-variant">
+                          Qty: {r.qty}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right">{formatINR(r.salesValue, false)}</td>
+                      <td className="px-3 py-2 text-right font-bold text-emerald-700 dark:text-emerald-400">
+                        {formatINR(r.profit, false)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold">
+                        {r.marginPct.toFixed(1)}%
+                      </td>
+                    </tr>
+                  ))}
+                  {businessAuditData.profitMarginRows.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-light-on-surface-variant">
+                        No sales entries available to compute margins yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
       </Modal>

@@ -159,6 +159,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     toggleLanguage,
     t,
     toastMessage,
+    saveSuccessBanner,
   } = useApp();
 
   const sidebarGroups = React.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
@@ -406,51 +407,46 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
 
       {/* Main Content Container */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top App Bar */}
-        <header className="no-print sticky top-0 z-20 bg-light-primary text-light-on-primary px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-sm">
+        {/* Slim Compact Top App Bar (~50px–54px normal height) */}
+        <header className="no-print sticky top-0 z-20 min-h-[50px] md:min-h-[54px] bg-light-primary text-light-on-primary px-3 md:px-5 py-1.5 flex items-center justify-between gap-2 shadow-sm">
           {isDashboardHeader ? (
             <>
-              <div className="flex items-start md:items-center gap-2.5 flex-1 min-w-[220px]">
-                <div className="md:hidden pt-0.5 shrink-0">
-                  <BrandLogo className="w-9 h-9 rounded-md border border-white/20" />
+              <div className="flex items-center gap-2 flex-1 min-w-0">
+                <div className="md:hidden shrink-0">
+                  <BrandLogo className="w-7 h-7 rounded-md border border-white/20" />
                 </div>
                 <button
                   key={`mobile-firm-${activeFirm.id}`}
                   type="button"
                   onClick={() => navigate('business-selection')}
-                  className={`flex items-center justify-between gap-2 flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-light-primary-container/90 hover:opacity-95 text-left md:hidden border border-white/15 ${
+                  className={`flex items-center justify-between gap-1.5 flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-light-primary-container/90 hover:opacity-95 text-left md:hidden border border-white/15 ${
                     firmGlowActive ? 'animate-firm-glow' : ''
                   }`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <span className="block font-body text-[11px] font-medium text-light-on-primary-container leading-tight">
-                      {t('Active Business', 'सक्रिय फर्म')} · {activeFy === 'ALL' ? 'All FYs' : activeFy}
-                    </span>
-                    <span className="block font-headline text-[18px] font-bold text-light-on-primary leading-snug break-words mt-0.5">
-                      {activeFirm.name}
-                    </span>
-                  </div>
-                  <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
+                  <span className="font-headline text-[14.5px] font-bold text-light-on-primary leading-tight truncate">
+                    {activeFirm.name}
+                  </span>
+                  <span className="material-symbols-outlined text-[18px] shrink-0 opacity-90" aria-hidden="true">
                     unfold_more
                   </span>
                 </button>
                 <div
                   key={`desktop-firm-${activeFirm.id}`}
-                  className={`hidden md:block min-w-0 rounded-lg px-2 py-0.5 -ml-2 ${
+                  className={`hidden md:flex items-center gap-2.5 min-w-0 rounded-lg px-2 py-0.5 -ml-2 ${
                     firmGlowActive ? 'animate-firm-glow' : ''
                   }`}
                 >
-                  <h1 className="font-headline text-[22px] font-bold leading-snug break-words text-white">
+                  <h1 className="font-headline text-[17px] font-bold leading-tight truncate text-white">
                     {activeFirm.name}
                   </h1>
                   {subtitle && (
-                    <p className="font-body text-[12px] text-light-on-primary-container mt-0.5">
-                      {subtitle}
-                    </p>
+                    <span className="font-body text-[11.5px] text-light-on-primary-container truncate hidden lg:inline">
+                      · {subtitle}
+                    </span>
                   )}
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              <div className="flex items-center gap-1 shrink-0">
                 <select
                   aria-label="Select Financial Year"
                   value={activeFy}
@@ -461,7 +457,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                       setActiveFy(e.target.value);
                     }
                   }}
-                  className="md:hidden h-9 max-w-[108px] px-2 rounded-lg bg-light-primary-container text-light-on-primary text-[11px] font-medium border border-white/20"
+                  className="md:hidden h-8 max-w-[82px] px-1.5 rounded-lg bg-light-primary-container text-light-on-primary text-[10.5px] font-semibold border border-white/20"
                 >
                   {availableFys.map((fy) => (
                     <option key={fy} value={fy} className="text-slate-900">
@@ -475,13 +471,13 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                     + Add Custom FY...
                   </option>
                 </select>
-                <div className="md:hidden">
+                <div className="hidden sm:block md:hidden">
                   <PWAInstallButton compact />
                 </div>
                 <button
                   type="button"
                   onClick={toggleLanguage}
-                  className="hidden md:inline-flex items-center px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm hover:opacity-90"
+                  className="hidden md:inline-flex items-center h-8 px-2.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm hover:opacity-90"
                 >
                   {language === 'en' ? 'EN / हिं' : 'हिं / EN'}
                 </button>
@@ -489,13 +485,13 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                   type="button"
                   onClick={onOpenNotifications}
                   aria-label="Notifications"
-                  className="relative inline-flex items-center justify-center w-9 h-9 rounded-full hover:bg-light-primary-container"
+                  className="relative inline-flex items-center justify-center w-8 h-8 rounded-full hover:bg-light-primary-container"
                 >
-                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                     notifications
                   </span>
                   {notificationCount > 0 && (
-                    <span className="absolute top-1.5 right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-light-error text-[9px] text-white font-bold flex items-center justify-center">
+                    <span className="absolute top-1 right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-light-error text-[9px] text-white font-bold flex items-center justify-center">
                       {notificationCount}
                     </span>
                   )}
@@ -505,9 +501,9 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                   onClick={onOpenSettings}
                   aria-label="Settings"
                   title="Settings & App Appearance"
-                  className="inline-flex items-center justify-center w-9 h-9 rounded-full hover:bg-light-primary-container"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full hover:bg-light-primary-container"
                 >
-                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                     settings
                   </span>
                 </button>
@@ -515,7 +511,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             </>
           ) : (
             <>
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 {backTo && (
                   <button
                     type="button"
@@ -526,20 +522,24 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                     aria-label="Back to Dashboard"
                     className={
                       useLargeHighContrastBack
-                        ? 'inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-white text-light-primary font-bold text-[14px] shadow-md hover:bg-white/95 shrink-0 border-2 border-white/80'
-                        : 'inline-flex items-center justify-center gap-1 min-h-[40px] min-w-[40px] px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-[13px] shrink-0 border border-white/20'
+                        ? 'inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary font-bold text-[13px] shadow-sm hover:bg-white/95 shrink-0'
+                        : 'inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold text-[12.5px] shrink-0 border border-white/20'
                     }
                   >
-                    <span className="material-symbols-outlined text-[22px]" aria-hidden="true">
+                    <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
                       arrow_back
                     </span>
                     <span className={useLargeHighContrastBack ? 'inline' : 'hidden sm:inline'}>Back</span>
                   </button>
                 )}
-                <div className="min-w-0">
-                  <h1 className="font-headline text-title-lg leading-tight truncate">{title}</h1>
+                <div className="min-w-0 flex-1">
+                  <h1 className="font-headline text-[15.5px] md:text-[17px] font-bold leading-tight truncate">
+                    {title}
+                  </h1>
                   {subtitle && (
-                    <p className="font-body text-label-sm text-light-on-primary-container truncate">{subtitle}</p>
+                    <p className="font-body text-[11px] text-light-on-primary-container leading-tight truncate">
+                      {subtitle}
+                    </p>
                   )}
                 </div>
               </div>
@@ -614,13 +614,14 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
         )}
       </div>
 
-      {/* Global Toast Notification */}
-      {toastMessage && (
+      {/* Global Center-Screen Floating Confirmation Toast (shown when SaveSuccessOverlay is not active) */}
+      {toastMessage && !saveSuccessBanner && (
         <div
           role="status"
-          className="no-print fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-lg bg-light-inverse-surface dark:bg-dark-inverse-surface text-light-inverse-on-surface dark:text-dark-inverse-on-surface shadow-lg text-body-md font-medium flex items-center gap-2 max-w-sm"
+          aria-live="polite"
+          className="no-print fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[9998] pointer-events-none px-5 py-3.5 rounded-2xl bg-light-inverse-surface/95 dark:bg-dark-inverse-surface/95 text-light-inverse-on-surface dark:text-dark-inverse-on-surface shadow-2xl border border-white/15 backdrop-blur-md text-[14px] font-semibold flex items-center gap-2.5 max-w-[90vw] sm:max-w-sm"
         >
-          <span className="material-symbols-outlined text-title-md text-dark-secondary" aria-hidden="true">
+          <span className="material-symbols-outlined text-[22px] text-emerald-400 shrink-0" aria-hidden="true">
             check_circle
           </span>
           <span>{toastMessage}</span>

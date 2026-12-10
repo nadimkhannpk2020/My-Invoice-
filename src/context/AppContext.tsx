@@ -39,7 +39,7 @@ const STORAGE_KEY = 'my_invoice_erp_state_v1';
 
 interface AppContextValue {
   screen: ScreenId;
-  navigate: (screen: ScreenId, opts?: { customerId?: string; supplierId?: string; invoiceId?: string; medicineId?: string | null; docHubTab?: DocHubTab; stockFilter?: StockFilter; openAddModal?: boolean }) => void;
+  navigate: (screen: ScreenId, opts?: { customerId?: string; supplierId?: string; invoiceId?: string; medicineId?: string | null; docHubTab?: DocHubTab; stockFilter?: StockFilter; openAddModal?: boolean; complianceTab?: ComplianceHubTab; openDocPreview?: boolean }) => void;
   pendingQuickAddScreen: ScreenId | null;
   clearPendingQuickAdd: () => void;
   firms: FirmProfile[];
@@ -67,6 +67,10 @@ interface AppContextValue {
   setEditingMedicineId: (id: string | null) => void;
   docHubTab: DocHubTab;
   setDocHubTab: (tab: DocHubTab) => void;
+  pendingDocPreview: boolean;
+  clearPendingDocPreview: () => void;
+  complianceTab: ComplianceHubTab;
+  setComplianceTab: (tab: ComplianceHubTab) => void;
   stockFilter: StockFilter;
   setStockFilter: (f: StockFilter) => void;
   scannedDraft: ScannedPurchaseDraft | null;
@@ -123,6 +127,7 @@ interface AppContextValue {
 }
 
 export type DocHubTab = 'invoice' | 'quotation' | 'challan' | 'credit' | 'debit' | 'letterpad';
+export type ComplianceHubTab = 'H_H1' | 'X' | 'batch-expiry' | 'traceability';
 export type StockFilter = 'all' | 'near-expiry' | 'low-stock' | 'expired';
 
 export interface PersistedState {
@@ -347,7 +352,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [printThemeId, setPrintThemeId] = useState<string>(initial.printThemeId || 'classic-pharma');
   const [printColorId, setPrintColorId] = useState<InvoiceAccentId>(initial.printColorId || 'navy');
   const [uiStyleId, setUiStyleIdState] = useState<string>(initial.uiStyleId || 'modern-rounded');
-  const [uiAccentId, setUiAccentId] = useState<UiAccentId>(initial.uiAccentId || 'navy');
+  const [uiAccentId, setUiAccentId] = useState<UiAccentId>(
+    (initial.uiAccentId as string) === 'parrot-green' ? 'light-green' : initial.uiAccentId || 'navy-blue'
+  );
   const [activeFy, setActiveFyState] = useState<string>(
     initial.activeFy ? normalizeFyLabel(initial.activeFy) : 'FY 2026-27'
   );
@@ -365,6 +372,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [editingMedicineId, setEditingMedicineId] = useState<string | null>(null);
   const [docHubTab, setDocHubTab] = useState<DocHubTab>('invoice');
+  const [pendingDocPreview, setPendingDocPreview] = useState<boolean>(false);
+  const [complianceTab, setComplianceTab] = useState<ComplianceHubTab>('H_H1');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [scannedDraft, setScannedDraft] = useState<ScannedPurchaseDraft | null>(null);
   const [pendingQuickAddScreen, setPendingQuickAddScreen] = useState<ScreenId | null>(null);
@@ -509,6 +518,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearPendingQuickAdd = () => setPendingQuickAddScreen(null);
+  const clearPendingDocPreview = () => setPendingDocPreview(false);
 
   const navigate: AppContextValue['navigate'] = (nextScreen, opts) => {
     if (opts?.customerId) setSelectedCustomerId(opts.customerId);
@@ -520,6 +530,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setEditingMedicineId(null);
     }
     if (opts?.docHubTab) setDocHubTab(opts.docHubTab);
+    if (opts?.complianceTab) setComplianceTab(opts.complianceTab);
+    if (opts?.openDocPreview) setPendingDocPreview(true);
     if (opts?.stockFilter) setStockFilter(opts.stockFilter);
     setPendingQuickAddScreen(opts?.openAddModal ? nextScreen : null);
     setScreen(nextScreen);
@@ -1158,6 +1170,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const saveLetterPad = (data: LetterPadData) => {
     updateWorkspace((prev) => ({ ...prev, letterPad: data }));
     showToast('Letter Pad saved');
+    triggerSaveSuccess('Letter Pad Saved!', data.toSubject || activeFirm.name);
   };
 
   const saveQuotation = (quote: QuotationRecord): QuotationRecord => {
@@ -1238,6 +1251,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       challans: [created, ...prev.challans],
     }));
     setDocHubTab('challan');
+    setPendingDocPreview(true);
     setScreen('billing-docs');
     showToast(`Generated ${created.challanNo} from ${invoice.invoiceNo}`);
     triggerSaveSuccess('Delivery Challan Created!', `${created.challanNo} from ${invoice.invoiceNo}`);
@@ -1501,6 +1515,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setEditingMedicineId,
         docHubTab,
         setDocHubTab,
+        pendingDocPreview,
+        clearPendingDocPreview,
+        complianceTab,
+        setComplianceTab,
         stockFilter,
         setStockFilter,
         scannedDraft,

@@ -1,7 +1,8 @@
 export type InvoiceAccentId =
-  | 'navy'
   | 'navy-blue'
-  | 'parrot-green'
+  | 'navy'
+  | 'sky-blue'
+  | 'light-green'
   | 'dark-green'
   | 'emerald'
   | 'crimson'
@@ -29,12 +30,28 @@ export const INVOICE_ACCENT_PALETTES: InvoiceAccentPalette[] = [
     rgb: [30, 58, 138],
   },
   {
-    id: 'parrot-green',
-    name: 'Parrot Green',
-    primary: '#16A34A',
-    softBg: '#F0FDF4',
-    border: '#15803D',
-    rgb: [22, 163, 74],
+    id: 'navy',
+    name: 'Classic Blue',
+    primary: '#2563EB',
+    softBg: '#EFF6FF',
+    border: '#1D4ED8',
+    rgb: [37, 99, 235],
+  },
+  {
+    id: 'sky-blue',
+    name: 'Light Blue (Sky Blue)',
+    primary: '#0284C7',
+    softBg: '#F0F9FF',
+    border: '#0369A1',
+    rgb: [2, 132, 199],
+  },
+  {
+    id: 'light-green',
+    name: 'Light Green',
+    primary: '#1E8E5A',
+    softBg: '#ECFDF5',
+    border: '#157347',
+    rgb: [30, 142, 90],
   },
   {
     id: 'dark-green',
@@ -43,14 +60,6 @@ export const INVOICE_ACCENT_PALETTES: InvoiceAccentPalette[] = [
     softBg: '#ECFDF5',
     border: '#052E16',
     rgb: [20, 83, 45],
-  },
-  {
-    id: 'navy',
-    name: 'Royal Blue',
-    primary: '#1D4ED8',
-    softBg: '#EFF6FF',
-    border: '#1E40AF',
-    rgb: [29, 78, 216],
   },
   {
     id: 'emerald',
@@ -550,5 +559,6 @@ export function getInvoiceTemplateById(id?: string): InvoiceTemplateSpec {
 }
 
 export function getInvoiceAccentById(id?: string): InvoiceAccentPalette {
-  return INVOICE_ACCENT_PALETTES.find((a) => a.id === id) || INVOICE_ACCENT_PALETTES[0];
+  const normalized = id === 'parrot-green' ? 'light-green' : id;
+  return INVOICE_ACCENT_PALETTES.find((a) => a.id === normalized) || INVOICE_ACCENT_PALETTES[0];
 }

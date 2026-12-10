@@ -12,15 +12,15 @@ import { DrugSchedule, FormMode, PurchaseLineItem, TaxMode } from '../types';
 import { formatINR } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parsePurchaseVoiceItems } from '../utils/voiceCommandUtils';
-import { triggerHaptic } from '../utils/haptics';
+import { triggerActionFeedback, triggerHaptic } from '../utils/haptics';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 const DRUG_SCHEDULE_OPTIONS: Array<{ value: DrugSchedule; label: string }> = [
   { value: 'None', label: 'None (Do Not Print)' },
-  { value: 'OTC', label: 'OTC' },
-  { value: 'H', label: 'Sch H' },
-  { value: 'H1', label: 'Sch H1' },
-  { value: 'X', label: 'Sch X' },
+  { value: 'OTC', label: 'General / OTC' },
+  { value: 'H', label: 'Schedule H' },
+  { value: 'H1', label: 'Schedule H1' },
+  { value: 'X', label: 'Schedule X' },
 ];
 
 const INPUT_CLS =
@@ -551,7 +551,10 @@ export const PurchaseEntryView: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={handleSavePurchase}
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleSavePurchase();
+            }}
             className="min-h-[48px] px-6 py-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-label-lg font-semibold shadow-sm"
           >
             Save &amp; Post Stock

@@ -132,9 +132,48 @@
 /* ==========================================================================
    App UI Accent Palettes (7 Distinct High-Contrast Colors)
    ========================================================================== */
+:root[data-ui-accent="navy-blue"] {
+  --color-light-primary: #1E3A8A;
+  --color-light-primary-container: #172554;
+  --color-light-on-primary-container: #DBEAFE;
+  --color-light-secondary: #1D4ED8;
+  --color-light-secondary-container: #E0E7FF;
+  --color-light-on-secondary-container: #1E3A8A;
+  --color-dark-primary: #93C5FD;
+  --color-dark-on-primary: #0F172A;
+  --color-dark-primary-container: #1E3A8A;
+  --color-dark-secondary: #60A5FA;
+}
+
+:root[data-ui-accent="sky-blue"] {
+  --color-light-primary: #0284C7;
+  --color-light-primary-container: #0369A1;
+  --color-light-on-primary-container: #E0F2FE;
+  --color-light-secondary: #0EA5E9;
+  --color-light-secondary-container: #E0F2FE;
+  --color-light-on-secondary-container: #0C4A6E;
+  --color-dark-primary: #7DD3FC;
+  --color-dark-on-primary: #082F49;
+  --color-dark-primary-container: #0369A1;
+  --color-dark-secondary: #38BDF8;
+}
+
+:root[data-ui-accent="light-green"] {
+  --color-light-primary: #1E8E5A;
+  --color-light-primary-container: #157347;
+  --color-light-on-primary-container: #DCFCE7;
+  --color-light-secondary: #10B981;
+  --color-light-secondary-container: #ECFDF5;
+  --color-light-on-secondary-container: #065F46;
+  --color-dark-primary: #86EFAC;
+  --color-dark-on-primary: #052E16;
+  --color-dark-primary-container: #166534;
+  --color-dark-secondary: #6EE7B7;
+}
+
 :root[data-ui-accent="navy"] {
-  --color-light-primary: #1D4ED8;
-  --color-light-primary-container: #1E40AF;
+  --color-light-primary: #2563EB;
+  --color-light-primary-container: #1D4ED8;
   --color-light-on-primary-container: #DBEAFE;
   --color-light-secondary: #0284C7;
   --color-light-secondary-container: #E0F2FE;
@@ -379,8 +418,21 @@ button:active:not(:disabled) {
    Lightweight 60fps UI Micro-Animation Suite
    ========================================================================== */
 @keyframes pageEnter {
-  0% { opacity: 0; transform: translateY(8px); }
-  100% { opacity: 1; transform: translateY(0); }
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes btnMicroVibrate {
+  0% { transform: scale(0.95) translateX(0); }
+  25% { transform: scale(0.97) translateX(-1.5px); }
+  50% { transform: scale(1.01) translateX(1.5px); }
+  75% { transform: scale(0.99) translateX(-1px); }
+  100% { transform: scale(1) translateX(0); }
+}
+
+@keyframes voiceWaveBar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
 }
 
 @keyframes cardEnter {
@@ -438,11 +490,20 @@ button:active:not(:disabled) {
 }
 
 .animate-page-enter {
-  animation: pageEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: pageEnter 180ms ease-out;
+}
+
+.animate-btn-vibrate {
+  animation: btnMicroVibrate 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-voice-bar {
+  animation: voiceWaveBar 0.72s ease-in-out infinite;
+  transform-origin: center;
 }
 
 .animate-card-enter {
-  animation: cardEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: cardEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-fab-pulse {
@@ -511,6 +572,8 @@ button:not(:disabled) {
 
 @media (prefers-reduced-motion: reduce) {
   .animate-page-enter,
+  .animate-btn-vibrate,
+  .animate-voice-bar,
   .animate-card-enter,
   .animate-fab-pulse,
   .animate-mic-ring,

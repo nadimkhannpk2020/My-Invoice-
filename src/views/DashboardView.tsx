@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { LayoutShell } from '../components/LayoutShell';
@@ -627,24 +628,28 @@ export const DashboardView: React.FC = () => {
       </div>
       </PullToRefresh>
 
-      {/* Backdrop Blur Overlay when FAB Speed-Dial is Open */}
-      <AnimatePresence>
-        {fabOpen && (
-          <motion.div
-            key="fab-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            onClick={() => setFabOpen(false)}
-            className="no-print fixed inset-0 z-30 bg-black/25 backdrop-blur-[2px]"
-            aria-hidden="true"
-          />
-        )}
-      </AnimatePresence>
+      {/* Portaled Backdrop + Floating Quick-Entry (+) Speed-Dial FAB (Always Viewport-Fixed) */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            {/* Backdrop Blur Overlay when FAB Speed-Dial is Open */}
+            <AnimatePresence>
+              {fabOpen && (
+                <motion.div
+                  key="fab-backdrop"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.18 }}
+                  onClick={() => setFabOpen(false)}
+                  className="no-print fixed inset-0 z-[70] bg-black/25 backdrop-blur-[2px]"
+                  aria-hidden="true"
+                />
+              )}
+            </AnimatePresence>
 
-      {/* Floating Quick-Entry (+) Speed-Dial FAB with Staggered Spring Fan-Out */}
-      <div className="no-print fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40 flex flex-col items-end gap-2">
+            {/* Floating Quick-Entry (+) Speed-Dial FAB with Staggered Spring Fan-Out */}
+            <div className="no-print fixed bottom-[82px] md:bottom-6 right-4 md:right-6 z-[75] flex flex-col items-end gap-2">
         <AnimatePresence>
           {fabOpen && (
             <motion.div
@@ -724,6 +729,9 @@ export const DashboardView: React.FC = () => {
           </button>
         </div>
       </div>
+          </>,
+          document.body
+        )}
 
       {/* Notifications Modal */}
       <Modal open={notifOpen} title="Inventory & Compliance Alerts" onClose={() => setNotifOpen(false)}>

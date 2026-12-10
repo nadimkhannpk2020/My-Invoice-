@@ -12,7 +12,7 @@ import { DrugSchedule, FormMode, InvoiceLineItem, PaymentMode, SupplyType, TaxMo
 import { formatINR, numberToIndianWords } from '../utils/formatters';
 import { getFinancialYearFromDate } from '../utils/dateFyUtils';
 import { parseSalesVoiceCommand } from '../utils/voiceCommandUtils';
-import { triggerHaptic } from '../utils/haptics';
+import { triggerActionFeedback, triggerHaptic } from '../utils/haptics';
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 
@@ -605,20 +605,24 @@ export const SalesInvoiceView: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={openChallanGenerator}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-2 rounded-xl bg-[#0F766E] text-white text-[13px] font-bold shadow-sm hover:opacity-95 border border-white/25"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleSave(true);
+            }}
+            className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95"
           >
-            <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
-              local_shipping
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              visibility
             </span>
-            <span>Challan</span>
+            <span>Preview</span>
           </button>
           <button
             type="button"
             onClick={() => navigate('column-manager')}
-            className="inline-flex items-center justify-center gap-1 min-h-[42px] px-2.5 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-[12.5px] font-semibold border border-white/15"
+            aria-label="Column Manager"
+            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-light-primary-container text-light-on-primary text-[12px] font-semibold border border-white/15"
           >
-            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
               view_column
             </span>
             <span className="hidden sm:inline">Cols</span>
@@ -629,30 +633,39 @@ export const SalesInvoiceView: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={openChallanGenerator}
-            className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-[#0F766E] text-white font-body text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0 shadow-sm hover:opacity-95"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              openChallanGenerator();
+            }}
+            className="min-h-[46px] px-3.5 py-2 rounded-xl bg-[#0F766E] text-white font-body text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0 shadow-sm hover:opacity-95"
           >
-            <span className="material-symbols-outlined text-[22px]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
               local_shipping
             </span>
             <span>Delivery Challan</span>
           </button>
           <button
             type="button"
-            onClick={() => handleSave(true)}
-            className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13.5px] font-bold"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleSave(true);
+            }}
+            className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13px] font-bold"
           >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-              print
+            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+              visibility
             </span>
-            <span>Print / PDF</span>
+            <span>Preview</span>
           </button>
           <button
             type="button"
-            onClick={() => handleSave(true)}
-            className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13.5px] font-bold shadow-sm"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleSave(false);
+            }}
+            className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm"
           >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
               save
             </span>
             <span>Save</span>
@@ -1744,11 +1757,11 @@ export const SalesInvoiceView: React.FC = () => {
                         }
                         className={fieldCls('schedule')}
                       >
-                        <option value="None">None (Do Not Print)</option>
-                        <option value="OTC">OTC</option>
-                        <option value="H">Sch H</option>
-                        <option value="H1">Sch H1</option>
-                        <option value="X">Sch X</option>
+                        <option value="None">General / None</option>
+                        <option value="OTC">General / OTC</option>
+                        <option value="H">Schedule H</option>
+                        <option value="H1">Schedule H1</option>
+                        <option value="X">Schedule X</option>
                       </select>
                     </label>
                   )}

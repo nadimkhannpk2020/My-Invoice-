@@ -1,5 +1,8 @@
 export type UiAccentId =
+  | 'navy-blue'
   | 'navy'
+  | 'sky-blue'
+  | 'light-green'
   | 'emerald'
   | 'crimson'
   | 'maroon'
@@ -20,14 +23,44 @@ export interface UiAccentOption {
 
 export const UI_ACCENT_OPTIONS: UiAccentOption[] = [
   {
+    id: 'navy-blue',
+    name: 'Navy Blue',
+    primary: '#1E3A8A',
+    primaryContainer: '#172554',
+    secondary: '#1D4ED8',
+    secondaryContainer: '#E0E7FF',
+    darkPrimary: '#93C5FD',
+    swatch: '#1E3A8A',
+  },
+  {
     id: 'navy',
-    name: 'Royal Blue',
-    primary: '#1D4ED8',
-    primaryContainer: '#1E40AF',
+    name: 'Classic Blue',
+    primary: '#2563EB',
+    primaryContainer: '#1D4ED8',
     secondary: '#0284C7',
     secondaryContainer: '#DBEAFE',
     darkPrimary: '#93C5FD',
-    swatch: '#1D4ED8',
+    swatch: '#2563EB',
+  },
+  {
+    id: 'sky-blue',
+    name: 'Light Blue (Sky Blue)',
+    primary: '#0284C7',
+    primaryContainer: '#0369A1',
+    secondary: '#0EA5E9',
+    secondaryContainer: '#E0F2FE',
+    darkPrimary: '#7DD3FC',
+    swatch: '#0EA5E9',
+  },
+  {
+    id: 'light-green',
+    name: 'Light Green',
+    primary: '#1E8E5A',
+    primaryContainer: '#157347',
+    secondary: '#10B981',
+    secondaryContainer: '#ECFDF5',
+    darkPrimary: '#86EFAC',
+    swatch: '#22C55E',
   },
   {
     id: 'emerald',
@@ -268,5 +301,6 @@ export function getUiStyleById(id?: string): UiStylePreset {
 }
 
 export function getUiAccentById(id?: string): UiAccentOption {
-  return UI_ACCENT_OPTIONS.find((a) => a.id === id) || UI_ACCENT_OPTIONS[0];
+  const normalized = id === 'parrot-green' ? 'light-green' : id;
+  return UI_ACCENT_OPTIONS.find((a) => a.id === normalized) || UI_ACCENT_OPTIONS[0];
 }

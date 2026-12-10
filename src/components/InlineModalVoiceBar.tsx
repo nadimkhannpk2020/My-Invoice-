@@ -372,48 +372,68 @@ export const InlineModalVoiceBar: React.FC<InlineModalVoiceBarProps> = ({
   };
 
   return (
-    <div className={`rounded-2xl border transition-all ${listening ? 'border-emerald-400 bg-emerald-50/90 shadow-md' : 'border-slate-200 bg-slate-50/90'} p-3 ${className}`}>
-      <div className="flex items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5 min-w-0">
+    <div
+      className={`rounded-2xl border transition-all ${
+        listening
+          ? 'border-emerald-500 bg-emerald-50/95 dark:bg-emerald-950/35 shadow-md ring-2 ring-emerald-400/30'
+          : 'border-light-primary/25 bg-light-surface-container-low dark:bg-dark-surface-container shadow-xs'
+      } p-3 ${className}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           <div className="relative shrink-0">
             {listening && (
               <>
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-xl bg-red-500/45 animate-mic-ring"
+                  className="pointer-events-none absolute inset-0 rounded-full bg-red-500/45 animate-mic-ring"
                 />
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-xl bg-red-400/35 animate-mic-ring-delay"
+                  className="pointer-events-none absolute inset-0 rounded-full bg-emerald-400/35 animate-mic-ring-delay"
                 />
               </>
             )}
             <button
               type="button"
               onClick={toggleListening}
-              className={`relative z-10 shrink-0 h-11 px-4 rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-sm ${
+              aria-label={listening ? 'Stop Voice Entry' : 'Start Voice Entry'}
+              className={`relative z-10 shrink-0 min-h-[46px] px-5 py-2.5 rounded-full font-bold text-[13.5px] flex items-center gap-2 transition-all shadow-md border ${
                 listening
-                  ? 'bg-red-600 hover:bg-red-700 text-white'
-                  : 'bg-primary hover:bg-primary/90 text-white'
+                  ? 'bg-red-600 hover:bg-red-700 text-white border-red-400/60'
+                  : 'bg-light-primary hover:opacity-95 text-light-on-primary border-white/20'
               }`}
             >
-              {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              {listening ? 'Stop Mic' : 'Voice Fill'}
+              {listening ? <MicOff className="w-[18px] h-[18px]" /> : <Mic className="w-[18px] h-[18px]" />}
+              <span>{listening ? 'Stop Voice' : 'Voice Entry'}</span>
+              {listening && (
+                <span className="inline-flex items-center gap-0.5 ml-0.5 h-3.5" aria-hidden="true">
+                  <span className="w-[2.5px] h-2 rounded-full bg-white animate-voice-bar" />
+                  <span
+                    className="w-[2.5px] h-3.5 rounded-full bg-white animate-voice-bar"
+                    style={{ animationDelay: '0.16s' }}
+                  />
+                  <span
+                    className="w-[2.5px] h-2.5 rounded-full bg-white animate-voice-bar"
+                    style={{ animationDelay: '0.32s' }}
+                  />
+                </span>
+              )}
             </button>
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-              <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-light-on-surface dark:text-dark-on-surface">
+              <Sparkles className="w-3.5 h-3.5 text-light-primary dark:text-dark-primary shrink-0" />
               <span className="truncate">
-                {listening ? 'Listening continuously — speak any field in any order' : 'Any-Order Smart Voice Entry'}
+                {listening ? 'Listening — speak any field in any order' : 'Tap Voice Entry to speak fields'}
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 truncate mt-0.5">
+            <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate mt-0.5">
               {listening && interimText
                 ? `"${interimText}"`
                 : mode === 'purchase'
-                ? 'Say e.g. "Medicine Azithral 500, Batch AZ77, Expiry 09/2028, Old MRP 120, MRP 131, Rate 95, GST 12"'
-                : 'Say e.g. "Medicine Dolo 650, Qty 10, Free 1, Rate 32, Discount 5, GST 12"'}
+                ? 'e.g. "Medicine Azithral 500, Batch AZ77, Expiry 09/2028, MRP 131, Rate 95, GST 12"'
+                : 'e.g. "Medicine Dolo 650, Qty 10, Free 1, Rate 32, Discount 5, GST 12"'}
             </p>
           </div>
         </div>

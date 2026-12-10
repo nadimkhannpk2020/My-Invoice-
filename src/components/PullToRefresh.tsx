@@ -96,10 +96,10 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, childre
           </span>
           <span>
             {refreshing
-              ? 'Refreshing...'
+              ? 'MY INVOICE · Refreshing...'
               : pullDistance >= PULL_THRESHOLD
-              ? 'Release to refresh'
-              : 'Pull to refresh'}
+              ? 'Release to refresh MY INVOICE'
+              : 'Pull down to refresh'}
           </span>
         </div>
       </div>

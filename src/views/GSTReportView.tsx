@@ -27,6 +27,7 @@ import {
   generateReportPDFBlob,
   shareFileNatively,
 } from '../utils/pdfShareUtils';
+import { triggerActionFeedback } from '../utils/haptics';
 
 type GstTab = 'summary' | 'gstr1' | 'gstr3b' | 'hsn';
 
@@ -525,7 +526,10 @@ export const GSTReportView: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={handleExportCurrentPDF}
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleExportCurrentPDF();
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -535,7 +539,10 @@ export const GSTReportView: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={handleShareCurrentPDF}
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              handleShareCurrentPDF();
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
           >
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -701,7 +708,10 @@ export const GSTReportView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleExportCurrentPDF}
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleExportCurrentPDF();
+              }}
               className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary text-light-on-primary text-label-md font-semibold shadow-sm"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
@@ -711,7 +721,10 @@ export const GSTReportView: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={handleShareCurrentPDF}
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleShareCurrentPDF();
+              }}
               className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container text-label-md font-semibold"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
@@ -721,7 +734,10 @@ export const GSTReportView: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={handleExportFullExcel}
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleExportFullExcel();
+              }}
               className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-light-primary-container text-light-on-primary text-label-md font-semibold"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
@@ -731,7 +747,10 @@ export const GSTReportView: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={handleExportCurrentCSV}
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleExportCurrentCSV();
+              }}
               className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-medium hover:bg-light-surface-container"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
