@@ -44490,6 +44490,39 @@ async function pushSharedFirmWorkspace(ownerUid, firmId, workspace, clientId = S
 	});
 	return nowMs;
 }
+function normalizeSharedWorkspace(raw) {
+	const base = extractWorkspaceData(raw);
+	return {
+		...base,
+		medicines: Array.isArray(base.medicines) ? base.medicines : [],
+		batches: Array.isArray(base.batches) ? base.batches : [],
+		stockMovements: Array.isArray(base.stockMovements) ? base.stockMovements : [],
+		customers: Array.isArray(base.customers) ? base.customers : [],
+		suppliers: Array.isArray(base.suppliers) ? base.suppliers : [],
+		salesInvoices: Array.isArray(base.salesInvoices) ? base.salesInvoices : [],
+		purchaseEntries: Array.isArray(base.purchaseEntries) ? base.purchaseEntries : [],
+		quotations: Array.isArray(base.quotations) ? base.quotations : [],
+		challans: Array.isArray(base.challans) ? base.challans : [],
+		returnNotes: Array.isArray(base.returnNotes) ? base.returnNotes : [],
+		ledgerEntries: Array.isArray(base.ledgerEntries) ? base.ledgerEntries : [],
+		complianceRecords: Array.isArray(base.complianceRecords) ? base.complianceRecords : [],
+		monthlyChart: Array.isArray(base.monthlyChart) ? base.monthlyChart : [],
+		quickActionIds: Array.isArray(base.quickActionIds) ? base.quickActionIds : [],
+		visitingCards: Array.isArray(base.visitingCards) ? base.visitingCards : [],
+		letterPad: base.letterPad || {
+			date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+			toSubject: "",
+			body: ""
+		},
+		columnProfiles: base.columnProfiles || {
+			pharma: [],
+			surgical: [],
+			general: [],
+			purchase: [],
+			stock: []
+		}
+	};
+}
 /**
 * Subscribes to live two-way updates for a single shared firm stored at
 * `users/{ownerUid}/firms/{firmId}` so team members always stay synced with the owner.
@@ -44504,7 +44537,7 @@ function subscribeSharedFirmWorkspace(ownerUid, firmId, clientId, callbacks) {
 		if (snap.metadata.hasPendingWrites) return;
 		const raw = snap.data();
 		const isSameClientEcho = raw.lastWriterClientId === clientId;
-		callbacks.onData(extractWorkspaceData(raw), isSameClientEcho);
+		callbacks.onData(normalizeSharedWorkspace(raw), isSameClientEcho);
 	}, (err) => {
 		callbacks.onError?.(err);
 	});
@@ -44564,7 +44597,14 @@ function getAdminsConfigDocRef() {
 function getSharedAccessCollectionRef() {
 	return collection(db, "sharedAccess");
 }
+function sanitizeEmailForDocId(email) {
+	return normalizeEmail(email).replace(/[^a-z0-9]/g, "_");
+}
 function buildSharedAccessDocId(ownerUid, firmId, memberEmail) {
+	const safeEmail = sanitizeEmailForDocId(memberEmail);
+	return `${ownerUid}_${firmId.replace(/[^a-zA-Z0-9_-]/g, "_")}_${safeEmail}`;
+}
+function buildLegacySharedAccessDocId(ownerUid, firmId, memberEmail) {
 	const safeEmail = normalizeEmail(memberEmail).replace(/[^a-z0-9@._-]/g, "_");
 	return `${ownerUid}__${firmId.replace(/[^a-zA-Z0-9_-]/g, "_")}__${safeEmail}`;
 }
@@ -44650,6 +44690,35 @@ function parseSharedAccessDoc(id, raw) {
 		updatedAtMs: typeof raw.updatedAtMs === "number" ? raw.updatedAtMs : 0
 	};
 }
+function deduplicateSharedRecords(records) {
+	const map = /* @__PURE__ */ new Map();
+	for (const rec of records) {
+		const key = `${rec.ownerUid}::${rec.firmId}::${rec.memberEmail}`;
+		const existing = map.get(key);
+		if (!existing || rec.updatedAtMs >= existing.updatedAtMs) map.set(key, rec);
+	}
+	return Array.from(map.values()).sort((a, b) => a.firmName.localeCompare(b.firmName));
+}
+/**
+* One-shot fetch of all firms shared WITH the signed-in member's lowercase email.
+* Used during login bootstrap so invited members immediately load their shared firm
+* instead of landing on an empty brand-new account.
+*/
+async function fetchSharedFirmsForMember(memberEmail) {
+	const cleanEmail = normalizeEmail(memberEmail);
+	if (!cleanEmail) return [];
+	try {
+		const snap = await getDocs(query(getSharedAccessCollectionRef(), where("memberEmail", "==", cleanEmail)));
+		const list = [];
+		snap.forEach((docSnap) => {
+			const parsed = parseSharedAccessDoc(docSnap.id, docSnap.data());
+			if (parsed) list.push(parsed);
+		});
+		return deduplicateSharedRecords(list);
+	} catch {
+		return [];
+	}
+}
 /**
 * Live subscription to all firms shared WITH the signed-in member's lowercase email.
 * Uses a single-field `where('memberEmail', '==', ...)` query (no composite index required).
@@ -44666,8 +44735,7 @@ function subscribeSharedFirmsForMember(memberEmail, onUpdate, onError) {
 			const parsed = parseSharedAccessDoc(docSnap.id, docSnap.data());
 			if (parsed) list.push(parsed);
 		});
-		list.sort((a, b) => a.firmName.localeCompare(b.firmName));
-		onUpdate(list);
+		onUpdate(deduplicateSharedRecords(list));
 	}, (err) => {
 		onUpdate([]);
 		onError?.(err);
@@ -44688,30 +44756,35 @@ function subscribeTeamMembersForOwnerFirm(ownerUid, firmId, onUpdate, onError) {
 			const parsed = parseSharedAccessDoc(docSnap.id, docSnap.data());
 			if (parsed && parsed.firmId === firmId) members.push(parsed);
 		});
-		members.sort((a, b) => a.memberEmail.localeCompare(b.memberEmail));
-		onUpdate(members);
+		onUpdate(deduplicateSharedRecords(members).sort((a, b) => a.memberEmail.localeCompare(b.memberEmail)));
 	}, (err) => {
 		onUpdate([]);
 		onError?.(err);
 	});
 }
 /**
-* Adds or updates a team member's role (`owner` | `editor` | `viewer`) in Firestore `sharedAccess`.
+* Adds or updates a team member's role (`owner` | `editor` | `viewer`) in Firestore
+* root collection `sharedAccess/{ownerUid}_{firmId}_{memberEmail_sanitized}`.
 */
 async function upsertSharedAccessMember(params) {
 	const cleanMember = normalizeEmail(params.memberEmail);
 	const cleanOwner = normalizeEmail(params.ownerEmail);
+	const targetFirmId = (params.realFirmId || params.firm.id).trim();
 	if (!isValidEmailFormat(cleanMember)) throw new Error("Please enter a valid team member email address.");
 	if (cleanOwner && cleanMember === cleanOwner) throw new Error("You are already the Owner of this firm.");
 	const nowMs = Date.now();
-	const docId = buildSharedAccessDocId(params.ownerUid, params.firm.id, cleanMember);
-	const cleanProfile = stripUndefinedDeep(params.firm);
+	const docId = buildSharedAccessDocId(params.ownerUid, targetFirmId, cleanMember);
+	const legacyDocId = buildLegacySharedAccessDocId(params.ownerUid, targetFirmId, cleanMember);
+	const cleanProfile = stripUndefinedDeep({
+		...params.firm,
+		id: targetFirmId
+	});
 	const record = {
 		id: docId,
 		memberEmail: cleanMember,
 		ownerUid: params.ownerUid,
 		ownerEmail: cleanOwner || void 0,
-		firmId: params.firm.id,
+		firmId: targetFirmId,
 		firmName: params.firm.name,
 		firmProfile: cleanProfile,
 		role: params.role,
@@ -44720,16 +44793,25 @@ async function upsertSharedAccessMember(params) {
 	};
 	await setDoc(doc(db, "sharedAccess", docId), {
 		...stripUndefinedDeep(record),
+		updatedAt: serverTimestamp(),
 		serverUpdatedAt: serverTimestamp()
 	}, { merge: true });
+	if (legacyDocId !== docId) deleteDoc(doc(db, "sharedAccess", legacyDocId)).catch(() => {});
 	return record;
 }
 /**
 * Removes a team member's access mapping from Firestore `sharedAccess`.
+* Deletes both the deterministic `{ownerUid}_{firmId}_{memberEmail_sanitized}` doc
+* and any legacy doc ID if provided.
 */
-async function removeSharedAccessMember(docId) {
-	if (!docId.trim()) return;
-	await deleteDoc(doc(db, "sharedAccess", docId));
+async function removeSharedAccessMember(docId, meta) {
+	const idsToDelete = /* @__PURE__ */ new Set();
+	if (docId.trim()) idsToDelete.add(docId.trim());
+	if (meta) {
+		idsToDelete.add(buildSharedAccessDocId(meta.ownerUid, meta.firmId, meta.memberEmail));
+		idsToDelete.add(buildLegacySharedAccessDocId(meta.ownerUid, meta.firmId, meta.memberEmail));
+	}
+	await Promise.all(Array.from(idsToDelete).map((id) => deleteDoc(doc(db, "sharedAccess", id)).catch(() => {})));
 }
 /**
 * Keeps `firmName` and `firmProfile` snapshots in `sharedAccess` fresh whenever the Firm Owner
@@ -44759,6 +44841,8 @@ async function syncSharedAccessFirmProfile(ownerUid, firm) {
 }
 // src/context/AppContext.tsx
 var STORAGE_KEY = "my_invoice_erp_state_v1";
+var STORAGE_LAST_UID_KEY = "my_invoice_last_uid_v1";
+var STORAGE_ACTIVE_FIRM_PREFIX = "my_invoice_active_firm_v1_";
 function createEmptyWorkspace(firmName = "Business Firm", drugLicence = "", firmType = "general") {
 	return {
 		medicines: [],
@@ -44915,14 +44999,7 @@ function normalizeAndMigrateState(parsed) {
 		workspaces: mergedWorkspaces
 	};
 }
-function loadInitialState() {
-	try {
-		const raw = localStorage.getItem(STORAGE_KEY);
-		if (raw) {
-			const parsed = JSON.parse(raw);
-			if (parsed && Array.isArray(parsed.firms) && parsed.firms.length > 0 && parsed.workspaces) return normalizeAndMigrateState(parsed);
-		}
-	} catch {}
+function createFreshDefaultState() {
 	return {
 		firms: INITIAL_FIRMS,
 		activeFirmId: INITIAL_FIRMS[0].id,
@@ -44931,6 +45008,32 @@ function loadInitialState() {
 		language: "en",
 		printThemeId: "classic-pharma"
 	};
+}
+function isUntouchedDefaultAccount(payload) {
+	const defaultWs = createInitialWorkspaces();
+	if (!Array.isArray(payload.firms) || payload.firms.length === 0) return true;
+	for (const firm of payload.firms) {
+		const defFirm = INITIAL_FIRMS.find((f) => f.id === firm.id);
+		if (!defFirm || firm.name !== defFirm.name) return false;
+		const ws = payload.workspaces?.[firm.id];
+		const base = defaultWs[firm.id];
+		if (!ws) continue;
+		const baseInvCount = base?.salesInvoices?.length ?? 0;
+		const basePurCount = base?.purchaseEntries?.length ?? 0;
+		const baseCustCount = base?.customers?.length ?? 0;
+		if ((ws.salesInvoices?.length ?? 0) !== baseInvCount || (ws.purchaseEntries?.length ?? 0) !== basePurCount || (ws.customers?.length ?? 0) !== baseCustCount) return false;
+	}
+	return true;
+}
+function loadInitialState() {
+	try {
+		const raw = localStorage.getItem(STORAGE_KEY);
+		if (raw) {
+			const parsed = JSON.parse(raw);
+			if (parsed && Array.isArray(parsed.firms) && parsed.firms.length > 0 && parsed.workspaces) return normalizeAndMigrateState(parsed);
+		}
+	} catch {}
+	return createFreshDefaultState();
 }
 var AppContext = (0, import_react.createContext)(null);
 var AppProvider = ({ children }) => {
@@ -44982,6 +45085,10 @@ var AppProvider = ({ children }) => {
 	const [sharedWorkspaces, setSharedWorkspaces] = (0, import_react.useState)({});
 	const lastPushedSharedFirmFpsRef = (0, import_react.useRef)({});
 	const sharedPushTimersRef = (0, import_react.useRef)({});
+	const activeFirmIdRef = (0, import_react.useRef)(activeFirmId);
+	activeFirmIdRef.current = activeFirmId;
+	const hasOwnCloudDataRef = (0, import_react.useRef)(false);
+	const userExplicitlyPickedOwnFirmRef = (0, import_react.useRef)(false);
 	const entitlements = (0, import_react.useMemo)(() => computeUserEntitlements(user?.email, adminProEmails), [user?.email, adminProEmails]);
 	const ownActiveFirmId = (0, import_react.useMemo)(() => firms.some((f) => f.id === activeFirmId) ? activeFirmId : firms[0]?.id || "firm-1", [firms, activeFirmId]);
 	const currentPersistedPayload = (0, import_react.useMemo)(() => ({
@@ -45028,7 +45135,7 @@ var AppProvider = ({ children }) => {
 		const normalized = normalizeAndMigrateState(incoming);
 		recordSyncedFingerprints(normalized);
 		setFirms(normalized.firms);
-		setActiveFirmIdState(normalized.activeFirmId);
+		setActiveFirmIdState((prev) => prev.startsWith("shared__") ? prev : normalized.activeFirmId);
 		setWorkspaces(normalized.workspaces);
 		setDarkMode(normalized.darkMode);
 		setLanguage(normalized.language);
@@ -45105,37 +45212,78 @@ var AppProvider = ({ children }) => {
 		setCloudSyncError(null);
 		const bootstrapCloudSync = async () => {
 			try {
-				const loaded = await loadUserCloudState(uid);
+				let prevUid = null;
+				let savedActiveFirmForUid = null;
+				try {
+					prevUid = localStorage.getItem(STORAGE_LAST_UID_KEY);
+					savedActiveFirmForUid = localStorage.getItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`);
+					localStorage.setItem(STORAGE_LAST_UID_KEY, uid);
+				} catch {}
+				userExplicitlyPickedOwnFirmRef.current = false;
+				const [loaded, initialSharedRecords] = await Promise.all([loadUserCloudState(uid), email ? fetchSharedFirmsForMember(email) : Promise.resolve([])]);
 				if (cancelled) return;
+				const externalShared = initialSharedRecords.filter((rec) => rec.ownerUid !== uid);
+				if (initialSharedRecords.length > 0) setSharedAccessRecords(initialSharedRecords);
 				if (loaded.exists && loaded.payload) {
+					const untouchedDefault = isUntouchedDefaultAccount(loaded.payload);
+					hasOwnCloudDataRef.current = !untouchedDefault;
 					applyHydratedCloudState(loaded.payload);
+					if (savedActiveFirmForUid && savedActiveFirmForUid.startsWith("shared__") ? externalShared.find((r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === savedActiveFirmForUid) : void 0) setActiveFirmIdState(savedActiveFirmForUid);
+					else if (untouchedDefault && externalShared.length > 0 && !savedActiveFirmForUid) {
+						const firstShared = externalShared[0];
+						const targetKey = buildSharedWorkspaceKey(firstShared.ownerUid, firstShared.firmId);
+						setActiveFirmIdState(targetKey);
+						try {
+							localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`, targetKey);
+						} catch {}
+						showToast(`Opened shared firm "${firstShared.firmName}" (${firstShared.role.toUpperCase()})`);
+					}
 					cloudHydratedUidRef.current = uid;
 					setLastCloudSyncAt(formatSyncTime());
 					setCloudSyncState(loaded.fromCache && !navigator.onLine ? "offline-pending" : "synced");
-					showToast(`Synced cloud data for ${email || "your account"}`);
+					if (!untouchedDefault || externalShared.length === 0) showToast(`Synced cloud data for ${email || "your account"}`);
 				} else {
-					const localSnapshot = normalizeAndMigrateState(latestStateRef.current);
-					recordSyncedFingerprints(localSnapshot);
-					cloudHydratedUidRef.current = uid;
-					if (!navigator.onLine) {
-						setCloudSyncState("offline-pending");
-						pushFullCloudState(uid, email, localSnapshot, SESSION_CLIENT_ID).then(() => {
+					hasOwnCloudDataRef.current = false;
+					const isDifferentAccountOnDevice = Boolean(prevUid && prevUid !== uid);
+					const baseLocalState = isDifferentAccountOnDevice ? createFreshDefaultState() : normalizeAndMigrateState(latestStateRef.current);
+					if (isDifferentAccountOnDevice) applyHydratedCloudState(baseLocalState);
+					if (externalShared.length > 0) {
+						const preferredShared = externalShared.find((r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === savedActiveFirmForUid) || externalShared[0];
+						const targetKey = buildSharedWorkspaceKey(preferredShared.ownerUid, preferredShared.firmId);
+						recordSyncedFingerprints(baseLocalState);
+						cloudHydratedUidRef.current = uid;
+						setActiveFirmIdState(targetKey);
+						try {
+							localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`, targetKey);
+						} catch {}
+						setCloudSyncState(navigator.onLine ? "synced" : "offline-pending");
+						setLastCloudSyncAt(formatSyncTime());
+						showToast(`Opened shared firm "${preferredShared.firmName}" (${preferredShared.role.toUpperCase()})`);
+					} else {
+						recordSyncedFingerprints(baseLocalState);
+						cloudHydratedUidRef.current = uid;
+						if (!navigator.onLine) {
+							setCloudSyncState("offline-pending");
+							pushFullCloudState(uid, email, baseLocalState, SESSION_CLIENT_ID).then(() => {
+								if (!cancelled) {
+									hasOwnCloudDataRef.current = true;
+									setCloudSyncState("synced");
+									setLastCloudSyncAt(formatSyncTime());
+								}
+							}).catch((err) => {
+								if (!cancelled) {
+									setCloudSyncState("error");
+									setCloudSyncError(err instanceof Error ? err.message : "Cloud upload failed");
+								}
+							});
+						} else {
+							await pushFullCloudState(uid, email, baseLocalState, SESSION_CLIENT_ID);
 							if (!cancelled) {
+								hasOwnCloudDataRef.current = true;
 								setCloudSyncState("synced");
 								setLastCloudSyncAt(formatSyncTime());
+								showToast(`Backed up all ${baseLocalState.firms.length} firms to cloud`);
 							}
-						}).catch((err) => {
-							if (!cancelled) {
-								setCloudSyncState("error");
-								setCloudSyncError(err instanceof Error ? err.message : "Cloud upload failed");
-							}
-						});
-					} else {
-						await pushFullCloudState(uid, email, localSnapshot, SESSION_CLIENT_ID);
-						if (!cancelled) {
-							setCloudSyncState("synced");
-							setLastCloudSyncAt(formatSyncTime());
-							showToast(`Backed up all ${localSnapshot.firms.length} firms to cloud`);
 						}
 					}
 				}
@@ -45255,8 +45403,15 @@ var AppProvider = ({ children }) => {
 		}
 		setCloudSyncState("syncing");
 		try {
-			await pushFullCloudState(user.uid, user.email, payload, SESSION_CLIENT_ID);
-			recordSyncedFingerprints(payload);
+			const currentActiveKey = activeFirmIdRef.current;
+			if (currentActiveKey.startsWith("shared__")) {
+				const matchedShared = sharedAccessRecords.find((r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === currentActiveKey);
+				if (matchedShared && (matchedShared.role === "owner" || matchedShared.role === "editor") && sharedWorkspaces[currentActiveKey]) await pushSharedFirmWorkspace(matchedShared.ownerUid, matchedShared.firmId, sharedWorkspaces[currentActiveKey], SESSION_CLIENT_ID);
+			} else {
+				await pushFullCloudState(user.uid, user.email, payload, SESSION_CLIENT_ID);
+				recordSyncedFingerprints(payload);
+				hasOwnCloudDataRef.current = true;
+			}
 			cloudHydratedUidRef.current = user.uid;
 			const now = formatSyncTime();
 			setLastCloudSyncAt(now);
@@ -45268,7 +45423,12 @@ var AppProvider = ({ children }) => {
 			setCloudSyncError(msg);
 			showToast(msg);
 		}
-	}, [user, recordSyncedFingerprints]);
+	}, [
+		user,
+		recordSyncedFingerprints,
+		sharedAccessRecords,
+		sharedWorkspaces
+	]);
 	const showToast = (msg) => {
 		setToastMessage(msg);
 		setTimeout(() => {
@@ -45315,6 +45475,8 @@ var AppProvider = ({ children }) => {
 		}
 		const unsub = subscribeSharedFirmsForMember(user.email, (records) => {
 			setSharedAccessRecords(records);
+		}, (err) => {
+			setCloudSyncError(err.message || "Unable to read sharedAccess permissions");
 		});
 		return () => unsub();
 	}, [user?.email]);
@@ -45332,9 +45494,18 @@ var AppProvider = ({ children }) => {
 						...prev,
 						[wsKey]: ws
 					}));
+					if (activeFirmIdRef.current === wsKey) {
+						setSelectedCustomerId((prev) => ws.customers.some((c) => c.id === prev) ? prev : ws.customers[0]?.id ?? "");
+						setSelectedSupplierId((prev) => ws.suppliers.some((s) => s.id === prev) ? prev : ws.suppliers[0]?.id ?? "");
+						setSelectedInvoiceId((prev) => ws.salesInvoices.some((inv) => inv.id === prev) ? prev : ws.salesInvoices[0]?.id ?? "");
+					}
+					setCloudSyncState(navigator.onLine ? "synced" : "offline-pending");
+					setCloudSyncError(null);
 					setLastCloudSyncAt(formatSyncTime());
 				},
-				onError: () => {}
+				onError: (err) => {
+					setCloudSyncError(`Shared firm "${rec.firmName}" sync blocked: ${err.message || "Check Firestore rules for users/{ownerUid}/firms/{firmId}"}`);
+				}
 			});
 			unsubs.push(unsub);
 		}
@@ -45409,6 +45580,40 @@ var AppProvider = ({ children }) => {
 	]);
 	const allAccessibleFirms = (0, import_react.useMemo)(() => [...ownedFirmEntries, ...sharedFirms], [ownedFirmEntries, sharedFirms]);
 	const activeFirmEntry = (0, import_react.useMemo)(() => allAccessibleFirms.find((entry) => entry.access.workspaceKey === activeFirmId) || allAccessibleFirms[0], [allAccessibleFirms, activeFirmId]);
+	(0, import_react.useEffect)(() => {
+		if (!user) return;
+		if (activeFirmId.startsWith("shared__")) {
+			if (!sharedFirms.some((entry) => entry.access.workspaceKey === activeFirmId) && sharedAccessRecords.length === 0) {
+				const fallbackId = firms[0]?.id || "firm-1";
+				setActiveFirmIdState(fallbackId);
+			}
+			return;
+		}
+		if (sharedFirms.length > 0 && !userExplicitlyPickedOwnFirmRef.current) {
+			let savedForUid = null;
+			try {
+				savedForUid = localStorage.getItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`);
+			} catch {}
+			const savedMatch = savedForUid && savedForUid.startsWith("shared__") ? sharedFirms.find((entry) => entry.access.workspaceKey === savedForUid) : void 0;
+			if (savedMatch) {
+				setActiveFirmIdState(savedMatch.access.workspaceKey);
+				return;
+			}
+			if (!hasOwnCloudDataRef.current) {
+				const firstShared = sharedFirms[0];
+				setActiveFirmIdState(firstShared.access.workspaceKey);
+				try {
+					localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`, firstShared.access.workspaceKey);
+				} catch {}
+			}
+		}
+	}, [
+		user,
+		sharedFirms,
+		sharedAccessRecords.length,
+		activeFirmId,
+		firms
+	]);
 	const activeFirm = activeFirmEntry.firm;
 	const activeFirmAccess = activeFirmEntry.access;
 	const activeFirmRole = activeFirmAccess.role;
@@ -45530,6 +45735,10 @@ var AppProvider = ({ children }) => {
 	};
 	const setActiveFirm = (firmId) => {
 		setActiveFirmIdState(firmId);
+		if (!firmId.startsWith("shared__")) userExplicitlyPickedOwnFirmRef.current = true;
+		if (user?.uid) try {
+			localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`, firmId);
+		} catch {}
 		const ws = sharedWorkspaces[firmId] || workspaces[firmId];
 		if (ws) {
 			setSelectedCustomerId(ws.customers[0]?.id ?? "");
@@ -47838,12 +48047,13 @@ function hasHorizontallyScrollableAncestor(target, boundary) {
 	return false;
 }
 var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight, showBottomNav = false, stickyFooter, isDashboardHeader = false, onOpenNotifications, onOpenSettings, notificationCount = 0, children }) => {
-	const { screen, navigate, activeFirm, activeFirmRole, isActiveFirmShared, activeFirmAccess, isPharmacy, activeFy, availableFys, setActiveFy, addCustomFy, darkMode, toggleDarkMode, language, toggleLanguage, t, toastMessage, saveSuccessBanner, errorAlert, clearErrorAlert } = useApp();
-	const roleLabel = activeFirmRole === "owner" ? "Owner" : activeFirmRole === "editor" ? "Editor" : "Viewer";
+	const { screen, navigate, firms, sharedFirms, activeFirmId, setActiveFirm, activeFirm, activeFirmRole, isActiveFirmShared, activeFirmAccess, canManageFirmSettings, cloudSyncError, isPharmacy, activeFy, availableFys, setActiveFy, addCustomFy, darkMode, toggleDarkMode, language, toggleLanguage, t, toastMessage, saveSuccessBanner, errorAlert, clearErrorAlert } = useApp();
+	const roleLabel = activeFirmRole === "owner" ? "OWNER" : activeFirmRole === "editor" ? "EDITOR" : "VIEWER";
 	const sidebarGroups = import_react.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
 	const [addingCustomFy, setAddingCustomFy] = import_react.useState(false);
 	const [customFyModalOpen, setCustomFyModalOpen] = import_react.useState(false);
 	const [customFyInput, setCustomFyInput] = import_react.useState("");
+	const [firmSwitcherOpen, setFirmSwitcherOpen] = import_react.useState(false);
 	const prevFirmIdRef = import_react.useRef(activeFirm.id);
 	const [firmGlowActive, setFirmGlowActive] = import_react.useState(false);
 	import_react.useEffect(() => {
@@ -47935,7 +48145,7 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
-								onClick: () => navigate("business-selection"),
+								onClick: () => setFirmSwitcherOpen(true),
 								className: `w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md bg-light-primary-container hover:bg-white/15 transition-colors text-left ${firmGlowActive ? "animate-firm-glow" : ""}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "min-w-0",
@@ -48070,7 +48280,7 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
-									onClick: () => navigate("business-selection"),
+									onClick: () => setFirmSwitcherOpen(true),
 									className: `flex items-center justify-between gap-1.5 flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-light-primary-container/90 hover:opacity-95 text-left md:hidden border border-white/15 ${firmGlowActive ? "animate-firm-glow" : ""}`,
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "min-w-0 flex items-center gap-1.5",
@@ -48087,8 +48297,10 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 										children: "unfold_more"
 									})]
 								}, `mobile-firm-${activeFirm.id}`),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: `hidden md:flex items-center gap-2.5 min-w-0 rounded-lg px-2 py-0.5 -ml-2 ${firmGlowActive ? "animate-firm-glow" : ""}`,
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => setFirmSwitcherOpen(true),
+									className: `hidden md:flex items-center gap-2.5 min-w-0 rounded-lg px-2 py-0.5 -ml-2 hover:bg-white/10 transition-colors text-left ${firmGlowActive ? "animate-firm-glow" : ""}`,
 									children: [
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
 											className: "font-headline text-[17px] font-bold leading-tight truncate text-white",
@@ -48097,6 +48309,11 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 										isActiveFirmShared && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 											className: "px-2 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10.5px] font-bold text-white shrink-0",
 											children: ["Shared · ", roleLabel]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-[18px] shrink-0 opacity-85",
+											"aria-hidden": "true",
+											children: "unfold_more"
 										}),
 										subtitle && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 											className: "font-body text-[11.5px] text-light-on-primary-container truncate hidden lg:inline",
@@ -48211,28 +48428,43 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 						className: `flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${stickyFooter || showBottomNav ? "pb-28 md:pb-12" : "pb-28 md:pb-10"}`,
 						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "animate-page-enter flex flex-col gap-4 md:gap-6",
-							children: [activeFirmRole === "viewer" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								role: "status",
-								className: "no-print px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/70 dark:border-amber-700/60 flex items-center justify-between gap-2 text-amber-900 dark:text-amber-200",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center gap-2 min-w-0",
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "material-symbols-outlined text-[18px] shrink-0",
-											"aria-hidden": "true",
-											children: "visibility"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "text-[12px] font-bold shrink-0",
-											children: "View-Only Mode"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "text-[11.5px] opacity-85 truncate",
-											children: activeFirmAccess.ownerEmail ? `Shared by ${activeFirmAccess.ownerEmail} · View reports, stock, ledgers & export PDFs` : "Read-only access · View reports, stock, ledgers & export PDFs"
-										})
-									]
-								})
-							}), children]
+							children: [
+								activeFirmRole === "viewer" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									role: "status",
+									className: "no-print px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-700/60 flex items-center justify-between gap-2 text-amber-950 dark:text-amber-200",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center gap-2 min-w-0",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[19px] shrink-0",
+												"aria-hidden": "true",
+												children: "visibility"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "text-[12.5px] font-bold shrink-0",
+												children: "View-Only Mode (Viewer Access)"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "text-[11.5px] opacity-85 truncate hidden sm:inline",
+												children: activeFirmAccess.ownerEmail ? `· Shared by ${activeFirmAccess.ownerEmail} · View, search & export PDF/Print only` : "· View, search & export PDF/Print only"
+											})
+										]
+									})
+								}),
+								isActiveFirmShared && cloudSyncError && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									role: "alert",
+									className: "no-print px-3.5 py-2 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/40 text-[12px] font-semibold flex items-center gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[18px] shrink-0",
+										"aria-hidden": "true",
+										children: "cloud_off"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "truncate",
+										children: cloudSyncError
+									})]
+								}),
+								children
+							]
 						}, screen)
 					}),
 					stickyFooter && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", {
@@ -48395,6 +48627,134 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 								className: "flex-1 min-h-[48px] rounded-xl bg-light-primary text-light-on-primary text-[15px] font-bold",
 								children: "Add & Switch FY"
 							})]
+						})
+					]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: firmSwitcherOpen,
+				title: "Switch Business Firm",
+				subtitle: sharedFirms.length > 0 ? `${sharedFirms.length} Shared With Me · ${firms.length} My Firms` : `${firms.length} Configured Firms`,
+				onClose: () => setFirmSwitcherOpen(false),
+				maxWidthClass: "max-w-lg",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-4 pb-6",
+					children: [
+						sharedFirms.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-col gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-[11.5px] font-bold uppercase tracking-wider text-light-primary dark:text-dark-primary flex items-center gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[16px]",
+										"aria-hidden": "true",
+										children: "group"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Shared With Me" })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[11px] font-semibold text-emerald-700 dark:text-emerald-400",
+									children: "Live Cloud Sync"
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex flex-col gap-2",
+								children: sharedFirms.map(({ firm, access }) => {
+									const isCurrent = access.workspaceKey === activeFirmId;
+									const badgeText = access.role.toUpperCase();
+									const badgeCls = access.role === "owner" ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200" : access.role === "editor" ? "bg-blue-100 text-blue-900 dark:bg-blue-900/50 dark:text-blue-200" : "bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200";
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											triggerHaptic("tap");
+											setActiveFirm(access.workspaceKey);
+											setFirmSwitcherOpen(false);
+										},
+										className: `w-full p-3 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${isCurrent ? "bg-light-primary/10 border-light-primary dark:border-dark-primary" : "bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary/60"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "font-headline text-[14.5px] font-bold text-light-on-surface dark:text-dark-on-surface truncate",
+												children: firm.name
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[11.5px] text-light-on-surface-variant truncate",
+												children: access.ownerEmail ? `Owner: ${access.ownerEmail}` : "Shared Business"
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-1.5 shrink-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: `px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`,
+												children: badgeText
+											}), isCurrent && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary",
+												"aria-hidden": "true",
+												children: "check_circle"
+											})]
+										})]
+									}, access.workspaceKey);
+								})
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-col gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[11.5px] font-bold uppercase tracking-wider text-light-on-surface-variant",
+								children: [
+									"My Firms (",
+									firms.length,
+									")"
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex flex-col gap-1.5 max-h-[260px] overflow-y-auto pr-0.5",
+								children: firms.map((firm) => {
+									const isCurrent = firm.id === activeFirmId;
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											triggerHaptic("tap");
+											setActiveFirm(firm.id);
+											setFirmSwitcherOpen(false);
+										},
+										className: `w-full p-2.5 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${isCurrent ? "bg-light-primary/10 border-light-primary dark:border-dark-primary" : "bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant/80 hover:border-light-primary/60"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[13.5px] font-bold text-light-on-surface dark:text-dark-on-surface truncate",
+												children: firm.name
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+												className: "text-[11px] text-light-on-surface-variant truncate",
+												children: [
+													"Firm ",
+													firm.slotNumber,
+													" · ",
+													firm.businessType
+												]
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-1.5 shrink-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "px-2 py-0.5 rounded-full bg-light-primary/10 text-light-primary dark:text-dark-primary text-[10px] font-bold",
+												children: "OWNER"
+											}), isCurrent && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary",
+												"aria-hidden": "true",
+												children: "check_circle"
+											})]
+										})]
+									}, firm.id);
+								})
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => {
+								setFirmSwitcherOpen(false);
+								navigate("business-selection");
+							},
+							className: "w-full min-h-[44px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 hover:bg-light-surface-container",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "storefront"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: canManageFirmSettings && !isActiveFirmShared ? "Open Full Firm Switcher & Profile Settings" : "Open Full Firm Switcher" })]
 						})
 					]
 				})
@@ -48782,7 +49142,7 @@ var BusinessSelectionView = () => {
 							className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch",
 							children: sharedFirms.map(({ firm, access }) => {
 								const isActive = access.workspaceKey === activeFirmId;
-								const roleLabel = access.role === "owner" ? "Owner" : access.role === "editor" ? "Editor" : "Viewer";
+								const roleLabel = access.role === "owner" ? "OWNER" : access.role === "editor" ? "EDITOR" : "VIEWER";
 								const roleBadgeClass = access.role === "owner" ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" : access.role === "editor" ? "bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300";
 								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
 									className: `p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${isActive ? "border-2 border-light-primary dark:border-dark-primary shadow-sm" : "border border-light-outline-variant dark:border-dark-outline-variant"}`,
@@ -60418,7 +60778,7 @@ var ALL_QUICK_ACTIONS = [
 	}
 ];
 var DashboardView = () => {
-	const { activeFirm, activeFy, availableFys, setActiveFy, addCustomFy, workspace, navigate, darkMode, toggleDarkMode, uiStyleId, setUiStyleId, uiAccentId, setUiAccentId, language, toggleLanguage, t, updateQuickActionIds, resetDemoData, createChallanFromInvoice, showToast } = useApp();
+	const { activeFirm, activeFy, availableFys, setActiveFy, addCustomFy, workspace, navigate, darkMode, toggleDarkMode, uiStyleId, setUiStyleId, uiAccentId, setUiAccentId, language, toggleLanguage, t, updateQuickActionIds, resetDemoData, createChallanFromInvoice, showToast, canCreateOrEdit, canManageFirmSettings, isActiveFirmShared } = useApp();
 	const [fabOpen, setFabOpen] = (0, import_react.useState)(false);
 	const [notifOpen, setNotifOpen] = (0, import_react.useState)(false);
 	const [settingsOpen, setSettingsOpen] = (0, import_react.useState)(false);
@@ -60892,6 +61252,10 @@ var DashboardView = () => {
 												onPrimaryClick: () => navigate("invoice-print-preview", { invoiceId: inv.id }),
 												onPrint: () => navigate("invoice-print-preview", { invoiceId: inv.id }),
 												onChallan: () => {
+													if (!canCreateOrEdit) {
+														showToast("View-Only Mode (Viewer Access)");
+														return;
+													}
 													createChallanFromInvoice(inv, {
 														date: inv.date,
 														vehicleNo: "Local Dispatch",
@@ -60974,7 +61338,7 @@ var DashboardView = () => {
 					]
 				})
 			}),
-			typeof document !== "undefined" && (0, import_react_dom.createPortal)(/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(AnimatePresence, { children: fabOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(motion.div, {
+			canCreateOrEdit && typeof document !== "undefined" && (0, import_react_dom.createPortal)(/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(AnimatePresence, { children: fabOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(motion.div, {
 				initial: { opacity: 0 },
 				animate: { opacity: 1 },
 				exit: { opacity: 0 },
@@ -61342,7 +61706,7 @@ var DashboardView = () => {
 							]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
+							className: `grid grid-cols-1 ${canManageFirmSettings && !isActiveFirmShared ? "sm:grid-cols-2" : ""} gap-2.5`,
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: () => {
@@ -61350,8 +61714,8 @@ var DashboardView = () => {
 									navigate("business-selection");
 								},
 								className: "w-full min-h-[48px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold",
-								children: "Switch / Edit Business Firm"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								children: canManageFirmSettings && !isActiveFirmShared ? "Switch / Edit Business Firm" : "Switch Business Firm"
+							}), canManageFirmSettings && !isActiveFirmShared && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: () => {
 									resetDemoData();
@@ -63128,6 +63492,7 @@ var SalesInvoiceView = () => {
 		setSearchQuery("");
 	};
 	const openEditItemModal = (item) => {
+		if (!canCreateOrEdit) return;
 		setItemModalMode("edit");
 		setItemModalDraft(structuredClone(item));
 	};
@@ -64133,7 +64498,7 @@ var SalesInvoiceView = () => {
 											className: "block text-[11px] text-light-secondary dark:text-dark-secondary",
 											children: ["GST ", formatINR(gstAmt)]
 										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									}), canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "flex items-center gap-1.5",
 										onClick: (e) => e.stopPropagation(),
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -64159,18 +64524,18 @@ var SalesInvoiceView = () => {
 									})]
 								})]
 							}, item.id);
-						}), items.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						}), items.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 							className: "p-6 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant",
-							children: [
+							children: canCreateOrEdit ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
 								"Search a ",
 								itemLabel.toLowerCase(),
 								" above or tap ",
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: "+ Add Item" }),
 								" below to open the item entry sheet."
-							]
+							] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_jsx_runtime.Fragment, { children: "No line items in this invoice (View-Only Mode)." })
 						})]
 					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: () => openAddItemModal(),
 						className: "w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary text-light-primary dark:text-dark-primary text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/30 transition-colors",
@@ -65537,11 +65902,11 @@ var init_preload_helper = __esmMin((() => {
 }));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
 init_preload_helper();
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-Ba20K8X0.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-wCLNeJ-D.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/share/dist/esm/index.js
 init_preload_helper();
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-0P7MLDZB.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-DEnOsRIR.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@babel/runtime/helpers/esm/typeof.js
 function _typeof(o) {
 	"@babel/helpers - typeof";
@@ -79797,14 +80162,14 @@ var init_jspdf_es_min = __esmMin((() => {
 		}, t.loadImageFile = t.loadFile;
 	}(E.API), function(e) {
 		function r() {
-			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-BoeSkEEj.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-BUgqyQxD.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
 			}));
 		}
 		function i() {
-			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-5ysAijLQ.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-C837X5Sd.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load dompurify: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -81162,7 +81527,7 @@ var init_jspdf_es_min = __esmMin((() => {
 		* ====================================================================
 		*/
 		function e() {
-			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-BcrbQH64.js"), [])).catch((function(t) {
+			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-Cv5IBwha.js"), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -105008,6 +105373,7 @@ var PurchaseEntryView = () => {
 		setItemModalOpen(true);
 	};
 	const openEditItemModal = (item) => {
+		if (!canCreateOrEdit) return;
 		setEditingItemId(item.id);
 		setDraftItem({
 			...structuredClone(item),
@@ -105349,7 +105715,7 @@ var PurchaseEntryView = () => {
 			})]
 		}),
 		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+			canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 				className: "grid grid-cols-3 gap-2.5",
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -105773,7 +106139,7 @@ var PurchaseEntryView = () => {
 												className: "block text-[11px] text-light-secondary dark:text-dark-secondary",
 												children: ["GST ", formatINR(gstAmt)]
 											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										}), canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "flex items-center gap-1.5",
 											onClick: (e) => e.stopPropagation(),
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -107111,7 +107477,7 @@ async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
 	const processedUrl = await preprocessImageForOcr(imageDataUrl);
 	onProgress?.(18, "Loading on-device OCR engine...");
 	const { recognize } = await __vitePreload(async () => {
-		const { recognize } = await import("./src-D8wPUipn.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
+		const { recognize } = await import("./src-WOceNXOJ.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
 		return { recognize };
 	}, []);
 	const result = await recognize(processedUrl, "eng", { logger: (m) => {
@@ -123904,17 +124270,17 @@ var GSTReportView = () => {
 var ROLE_OPTIONS = [
 	{
 		value: "owner",
-		label: "Owner",
+		label: "OWNER",
 		desc: "Full control: create, edit, delete, firm/bank/QR settings & team access"
 	},
 	{
 		value: "editor",
-		label: "Editor",
-		desc: "Create & edit bills, purchases, docs, parties & items (no delete or firm settings)"
+		label: "EDITOR",
+		desc: "Create & edit bills, purchases, docs, parties & items (no delete or firm/team settings)"
 	},
 	{
 		value: "viewer",
-		label: "Viewer",
+		label: "VIEWER",
 		desc: "Read-only view for Dashboard, Reports, Stock, Ledgers & PDF/Print/Share"
 	}
 ];
@@ -123925,47 +124291,60 @@ function roleBadgeClasses(role) {
 }
 var TeamAccessSection = () => {
 	const { user, openAuthPrompt } = useAuth();
-	const { activeFirm, activeFirmAccess, activeFirmRole, isActiveFirmShared, showToast } = useApp();
+	const { activeFirm, activeFirmAccess, activeFirmRole, workspace, showToast } = useApp();
 	const [members, setMembers] = (0, import_react.useState)([]);
 	const [memberEmail, setMemberEmail] = (0, import_react.useState)("");
 	const [memberRole, setMemberRole] = (0, import_react.useState)("editor");
 	const [saving, setSaving] = (0, import_react.useState)(false);
+	const [syncingAll, setSyncingAll] = (0, import_react.useState)(false);
 	const [busyId, setBusyId] = (0, import_react.useState)(null);
 	const [errorMsg, setErrorMsg] = (0, import_react.useState)(null);
-	const isPrimaryOwner = Boolean(user && !isActiveFirmShared && activeFirmRole === "owner");
+	const isFirmOwner = Boolean(user && activeFirmRole === "owner");
+	const targetOwnerUid = activeFirmAccess.isShared ? activeFirmAccess.ownerUid : user?.uid || "";
+	const targetOwnerEmail = activeFirmAccess.isShared ? activeFirmAccess.ownerEmail || user?.email : user?.email;
+	const targetFirmId = activeFirmAccess.firmId;
 	(0, import_react.useEffect)(() => {
-		if (!isPrimaryOwner || !user?.uid) {
+		if (!isFirmOwner || !targetOwnerUid || !targetFirmId) {
 			setMembers([]);
 			return;
 		}
-		const unsub = subscribeTeamMembersForOwnerFirm(user.uid, activeFirmAccess.firmId, (list) => {
+		const unsub = subscribeTeamMembersForOwnerFirm(targetOwnerUid, targetFirmId, (list) => {
 			setMembers(list);
-		}, () => {
+			setErrorMsg(null);
+		}, (err) => {
 			setMembers([]);
+			setErrorMsg(err.message || "Unable to load sharedAccess records from Firestore");
 		});
 		return () => unsub();
 	}, [
-		isPrimaryOwner,
-		user?.uid,
-		activeFirmAccess.firmId
+		isFirmOwner,
+		targetOwnerUid,
+		targetFirmId
 	]);
+	if (user && activeFirmRole !== "owner") return null;
+	const syncOwnerFirmDocNow = async () => {
+		if (!targetOwnerUid || !targetFirmId) return;
+		await pushSharedFirmWorkspace(targetOwnerUid, targetFirmId, workspace, SESSION_CLIENT_ID);
+	};
 	const handleAddMember = async (e) => {
 		e.preventDefault();
-		if (!user?.uid || !isPrimaryOwner) return;
+		if (!user?.uid || !isFirmOwner || !targetOwnerUid) return;
 		setErrorMsg(null);
 		setSaving(true);
 		try {
+			await syncOwnerFirmDocNow();
 			const saved = await upsertSharedAccessMember({
-				ownerUid: user.uid,
-				ownerEmail: user.email,
+				ownerUid: targetOwnerUid,
+				ownerEmail: targetOwnerEmail,
 				firm: activeFirm,
+				realFirmId: targetFirmId,
 				memberEmail,
 				role: memberRole
 			});
 			setMemberEmail("");
-			showToast(`Added ${saved.memberEmail} as ${saved.role.toUpperCase()} for ${activeFirm.name}`);
+			showToast(`Shared ${activeFirm.name} with ${saved.memberEmail} (${saved.role.toUpperCase()})`);
 		} catch (err) {
-			const msg = err instanceof Error ? err.message : "Unable to add team member";
+			const msg = err instanceof Error ? err.message : "Unable to save team member to Firestore";
 			setErrorMsg(msg);
 			showToast(msg);
 		} finally {
@@ -123973,40 +124352,74 @@ var TeamAccessSection = () => {
 		}
 	};
 	const handleRoleChange = async (member, nextRole) => {
-		if (!user?.uid || !isPrimaryOwner || member.role === nextRole) return;
+		if (!user?.uid || !isFirmOwner || !targetOwnerUid || member.role === nextRole) return;
 		setBusyId(member.id);
+		setErrorMsg(null);
 		try {
 			await upsertSharedAccessMember({
-				ownerUid: user.uid,
-				ownerEmail: user.email,
+				ownerUid: targetOwnerUid,
+				ownerEmail: targetOwnerEmail,
 				firm: activeFirm,
+				realFirmId: targetFirmId,
 				memberEmail: member.memberEmail,
 				role: nextRole
 			});
 			showToast(`Updated ${member.memberEmail} role to ${nextRole.toUpperCase()}`);
 		} catch (err) {
-			showToast(err instanceof Error ? err.message : "Unable to update role");
+			const msg = err instanceof Error ? err.message : "Unable to update role";
+			setErrorMsg(msg);
+			showToast(msg);
 		} finally {
 			setBusyId(null);
 		}
 	};
 	const handleRemoveMember = async (member) => {
-		if (!isPrimaryOwner) return;
+		if (!isFirmOwner) return;
 		setBusyId(member.id);
+		setErrorMsg(null);
 		try {
-			await removeSharedAccessMember(member.id);
+			await removeSharedAccessMember(member.id, {
+				ownerUid: member.ownerUid,
+				firmId: member.firmId,
+				memberEmail: member.memberEmail
+			});
 			showToast(`Removed ${member.memberEmail} from ${activeFirm.name}`);
 		} catch (err) {
-			showToast(err instanceof Error ? err.message : "Unable to remove member");
+			const msg = err instanceof Error ? err.message : "Unable to remove member";
+			setErrorMsg(msg);
+			showToast(msg);
 		} finally {
 			setBusyId(null);
 		}
 	};
+	const handleSaveAllMembers = async () => {
+		if (!user?.uid || !isFirmOwner || !targetOwnerUid) return;
+		setSyncingAll(true);
+		setErrorMsg(null);
+		try {
+			await syncOwnerFirmDocNow();
+			for (const member of members) await upsertSharedAccessMember({
+				ownerUid: targetOwnerUid,
+				ownerEmail: targetOwnerEmail,
+				firm: activeFirm,
+				realFirmId: targetFirmId,
+				memberEmail: member.memberEmail,
+				role: member.role
+			});
+			showToast(`Synced ${activeFirm.name} & ${members.length} team access record(s) to Firestore`);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Unable to sync team access";
+			setErrorMsg(msg);
+			showToast(msg);
+		} finally {
+			setSyncingAll(false);
+		}
+	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 		className: "p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-3.5",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "flex items-start justify-between gap-3",
-			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "flex items-start gap-2.5 min-w-0",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: "w-10 h-10 rounded-xl bg-light-primary/12 text-light-primary dark:bg-dark-primary/20 dark:text-dark-primary flex items-center justify-center shrink-0",
@@ -124029,16 +124442,29 @@ var TeamAccessSection = () => {
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 						className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5",
 						children: [
-							"Active Firm: ",
+							"Active Firm:",
+							" ",
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
 								className: "text-light-on-surface dark:text-dark-on-surface",
 								children: activeFirm.name
-							}),
-							isActiveFirmShared && activeFirmAccess.ownerEmail ? ` · Owner: ${activeFirmAccess.ownerEmail}` : ""
+							})
 						]
 					})]
 				})]
-			})
+			}), isFirmOwner && members.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				disabled: syncingAll,
+				onClick: (e) => {
+					triggerActionFeedback(e);
+					handleSaveAllMembers();
+				},
+				className: "min-h-[36px] px-3 rounded-lg bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[11.5px] font-bold inline-flex items-center gap-1 shrink-0 disabled:opacity-60",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "material-symbols-outlined text-[16px]",
+					"aria-hidden": "true",
+					children: "cloud_done"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: syncingAll ? "Saving..." : "Save All" })]
+			})]
 		}), !user ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5",
 			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
@@ -124052,15 +124478,6 @@ var TeamAccessSection = () => {
 				},
 				className: "min-h-[40px] px-3.5 rounded-xl bg-light-primary text-light-on-primary text-[12.5px] font-bold shrink-0",
 				children: "Sign In"
-			})]
-		}) : !isPrimaryOwner ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 flex flex-col gap-1.5",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-				className: "text-[12.5px] font-semibold text-light-on-surface dark:text-dark-on-surface",
-				children: activeFirmRole === "viewer" ? "View-Only Access: You can view Dashboard, Reports, Stock, Ledgers, and export/print/share PDFs." : activeFirmRole === "owner" ? "Shared Owner Access: You have full access to create, edit, and delete records in this shared firm. Only the primary firm owner can modify firm profile settings or manage team members." : "Editor Access: You can create & edit bills, purchases, docs, parties, and items. Only the Firm Owner can delete records or manage team access."
-			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-				className: "text-[11.5px] text-light-on-surface-variant",
-				children: "Switch to one of your own firms in the Firm Switcher to invite team members."
 			})]
 		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
@@ -124106,11 +124523,11 @@ var TeamAccessSection = () => {
 								className: "material-symbols-outlined text-[18px]",
 								"aria-hidden": "true",
 								children: "person_add"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: saving ? "Adding..." : "Add" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: saving ? "Saving..." : "Add" })]
 						})
 					]
 				}), errorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-					className: "text-[12px] font-semibold text-light-error",
+					className: "text-[12px] font-semibold text-light-error bg-light-error-container/40 px-3 py-2 rounded-lg",
 					children: errorMsg
 				})]
 			}),
@@ -124135,13 +124552,13 @@ var TeamAccessSection = () => {
 						"Shared Members (",
 						members.length,
 						")"
-					] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Synced live via Cloud Firestore" })]
+					] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Synced live via Firestore sharedAccess" })]
 				}), members.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 					className: "text-[12px] text-light-on-surface-variant py-3 px-3 rounded-xl border border-dashed border-light-outline-variant text-center",
 					children: [
 						"No team members added for ",
 						activeFirm.name,
-						" yet. Enter an email above to grant Owner, Editor, or Viewer access."
+						" yet. Enter a Gmail above to grant OWNER, EDITOR, or VIEWER access."
 					]
 				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: "flex flex-col gap-2",
@@ -124154,7 +124571,7 @@ var TeamAccessSection = () => {
 								children: member.memberEmail
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 								className: "text-[11px] text-light-on-surface-variant",
-								children: ["Access to ", activeFirm.name]
+								children: ["Live access to ", activeFirm.name]
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center gap-2 shrink-0",
@@ -124167,15 +124584,15 @@ var TeamAccessSection = () => {
 								children: [
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
 										value: "owner",
-										children: "Owner"
+										children: "OWNER"
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
 										value: "editor",
-										children: "Editor"
+										children: "EDITOR"
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
 										value: "viewer",
-										children: "Viewer"
+										children: "VIEWER"
 									})
 								]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {

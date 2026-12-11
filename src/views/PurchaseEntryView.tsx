@@ -316,6 +316,7 @@ export const PurchaseEntryView: React.FC = () => {
   };
 
   const openEditItemModal = (item: PurchaseLineItem) => {
+    if (!canCreateOrEdit) return;
     setEditingItemId(item.id);
     setDraftItem({
       ...structuredClone(item),
@@ -706,38 +707,40 @@ export const PurchaseEntryView: React.FC = () => {
       }
     >
       {/* AI Scan / Voice / Barcode Quick Entry Bar */}
-      <section className="grid grid-cols-3 gap-2.5">
-        <button
-          type="button"
-          onClick={() => navigate('ai-scanner')}
-          className="p-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex flex-col items-center gap-1 hover:opacity-90"
-        >
-          <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-            document_scanner
-          </span>
-          <span className="text-label-sm font-semibold">AI Scan Bill</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setVoiceModalOpen(true)}
-          className="p-3 rounded-xl border bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container flex flex-col items-center gap-1 transition-colors"
-        >
-          <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-            mic
-          </span>
-          <span className="text-label-sm font-semibold">Voice Command</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setBarcodeModalOpen(true)}
-          className="p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container"
-        >
-          <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-            qr_code_scanner
-          </span>
-          <span className="text-label-sm font-semibold">Barcode</span>
-        </button>
-      </section>
+      {canCreateOrEdit && (
+        <section className="grid grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={() => navigate('ai-scanner')}
+            className="p-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex flex-col items-center gap-1 hover:opacity-90"
+          >
+            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+              document_scanner
+            </span>
+            <span className="text-label-sm font-semibold">AI Scan Bill</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setVoiceModalOpen(true)}
+            className="p-3 rounded-xl border bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container flex flex-col items-center gap-1 transition-colors"
+          >
+            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+              mic
+            </span>
+            <span className="text-label-sm font-semibold">Voice Command</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setBarcodeModalOpen(true)}
+            className="p-3 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary flex flex-col items-center gap-1 hover:bg-light-surface-container"
+          >
+            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+              qr_code_scanner
+            </span>
+            <span className="text-label-sm font-semibold">Barcode</span>
+          </button>
+        </section>
+      )}
 
       {/* Clean GST Tax Mode Selector */}
       <section
@@ -1094,28 +1097,30 @@ export const PurchaseEntryView: React.FC = () => {
                         GST {formatINR(gstAmt)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => openEditItemModal(it)}
-                        className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary text-label-sm font-semibold hover:opacity-90"
-                      >
-                        <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                          edit
-                        </span>
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setItems((prev) => prev.filter((x) => x.id !== it.id))}
-                        className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-light-error dark:text-dark-error hover:bg-light-error-container/30"
-                        aria-label="Remove item"
-                      >
-                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                          delete
-                        </span>
-                      </button>
-                    </div>
+                    {canCreateOrEdit && (
+                      <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => openEditItemModal(it)}
+                          className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary text-label-sm font-semibold hover:opacity-90"
+                        >
+                          <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                            edit
+                          </span>
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setItems((prev) => prev.filter((x) => x.id !== it.id))}
+                          className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-light-error dark:text-dark-error hover:bg-light-error-container/30"
+                          aria-label="Remove item"
+                        >
+                          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                            delete
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </article>

@@ -414,7 +414,7 @@ export const BusinessSelectionView: React.FC = () => {
               {sharedFirms.map(({ firm, access }) => {
                 const isActive = access.workspaceKey === activeFirmId;
                 const roleLabel =
-                  access.role === 'owner' ? 'Owner' : access.role === 'editor' ? 'Editor' : 'Viewer';
+                  access.role === 'owner' ? 'OWNER' : access.role === 'editor' ? 'EDITOR' : 'VIEWER';
                 const roleBadgeClass =
                   access.role === 'owner'
                     ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'

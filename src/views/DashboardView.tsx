@@ -70,6 +70,9 @@ export const DashboardView: React.FC = () => {
     resetDemoData,
     createChallanFromInvoice,
     showToast,
+    canCreateOrEdit,
+    canManageFirmSettings,
+    isActiveFirmShared,
   } = useApp();
 
   const [fabOpen, setFabOpen] = useState(false);
@@ -567,6 +570,10 @@ export const DashboardView: React.FC = () => {
                   onPrimaryClick={() => navigate('invoice-print-preview', { invoiceId: inv.id })}
                   onPrint={() => navigate('invoice-print-preview', { invoiceId: inv.id })}
                   onChallan={() => {
+                    if (!canCreateOrEdit) {
+                      showToast('View-Only Mode (Viewer Access)');
+                      return;
+                    }
                     createChallanFromInvoice(inv, {
                       date: inv.date,
                       vehicleNo: 'Local Dispatch',
@@ -629,7 +636,8 @@ export const DashboardView: React.FC = () => {
       </PullToRefresh>
 
       {/* Portaled Backdrop + Floating Quick-Entry (+) Speed-Dial FAB (Always Viewport-Fixed) */}
-      {typeof document !== 'undefined' &&
+      {canCreateOrEdit &&
+        typeof document !== 'undefined' &&
         createPortal(
           <>
             {/* Backdrop Blur Overlay when FAB Speed-Dial is Open */}
@@ -991,7 +999,7 @@ export const DashboardView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className={`grid grid-cols-1 ${canManageFirmSettings && !isActiveFirmShared ? 'sm:grid-cols-2' : ''} gap-2.5`}>
             <button
               type="button"
               onClick={() => {
@@ -1000,18 +1008,22 @@ export const DashboardView: React.FC = () => {
               }}
               className="w-full min-h-[48px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold"
             >
-              Switch / Edit Business Firm
+              {canManageFirmSettings && !isActiveFirmShared
+                ? 'Switch / Edit Business Firm'
+                : 'Switch Business Firm'}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                resetDemoData();
-                setSettingsOpen(false);
-              }}
-              className="w-full min-h-[48px] rounded-xl bg-light-error-container text-light-on-error-container text-[14px] font-semibold"
-            >
-              Reset Demo Data
-            </button>
+            {canManageFirmSettings && !isActiveFirmShared && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetDemoData();
+                  setSettingsOpen(false);
+                }}
+                className="w-full min-h-[48px] rounded-xl bg-light-error-container text-light-on-error-container text-[14px] font-semibold"
+              >
+                Reset Demo Data
+              </button>
+            )}
           </div>
         </div>
       </Modal>

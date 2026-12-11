@@ -65,6 +65,7 @@ import {
   addProEmailToAdmins,
   buildSharedWorkspaceKey,
   computeUserEntitlements,
+  fetchSharedFirmsForMember,
   removeProEmailFromAdmins,
   subscribeAdminProEmails,
   subscribeSharedFirmsForMember,
@@ -72,6 +73,8 @@ import {
 } from '../services/accessControlService';
 
 const STORAGE_KEY = 'my_invoice_erp_state_v1';
+const STORAGE_LAST_UID_KEY = 'my_invoice_last_uid_v1';
+const STORAGE_ACTIVE_FIRM_PREFIX = 'my_invoice_active_firm_v1_';
 
 interface AppContextValue {
   screen: ScreenId;
@@ -397,6 +400,40 @@ function normalizeAndMigrateState(parsed: PersistedState): PersistedState {
   };
 }
 
+function createFreshDefaultState(): PersistedState {
+  return {
+    firms: INITIAL_FIRMS,
+    activeFirmId: INITIAL_FIRMS[0].id,
+    workspaces: createInitialWorkspaces(),
+    darkMode: false,
+    language: 'en',
+    printThemeId: 'classic-pharma',
+  };
+}
+
+function isUntouchedDefaultAccount(payload: PersistedState): boolean {
+  const defaultWs = createInitialWorkspaces();
+  if (!Array.isArray(payload.firms) || payload.firms.length === 0) return true;
+  for (const firm of payload.firms) {
+    const defFirm = INITIAL_FIRMS.find((f) => f.id === firm.id);
+    if (!defFirm || firm.name !== defFirm.name) return false;
+    const ws = payload.workspaces?.[firm.id];
+    const base = defaultWs[firm.id];
+    if (!ws) continue;
+    const baseInvCount = base?.salesInvoices?.length ?? 0;
+    const basePurCount = base?.purchaseEntries?.length ?? 0;
+    const baseCustCount = base?.customers?.length ?? 0;
+    if (
+      (ws.salesInvoices?.length ?? 0) !== baseInvCount ||
+      (ws.purchaseEntries?.length ?? 0) !== basePurCount ||
+      (ws.customers?.length ?? 0) !== baseCustCount
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function loadInitialState(): PersistedState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -409,14 +446,7 @@ function loadInitialState(): PersistedState {
   } catch {
     // ignore storage parse failure
   }
-  return {
-    firms: INITIAL_FIRMS,
-    activeFirmId: INITIAL_FIRMS[0].id,
-    workspaces: createInitialWorkspaces(),
-    darkMode: false,
-    language: 'en',
-    printThemeId: 'classic-pharma',
-  };
+  return createFreshDefaultState();
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -497,6 +527,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [sharedWorkspaces, setSharedWorkspaces] = useState<Record<string, FirmWorkspaceData>>({});
   const lastPushedSharedFirmFpsRef = useRef<Record<string, string>>({});
   const sharedPushTimersRef = useRef<Record<string, number>>({});
+  const activeFirmIdRef = useRef<string>(activeFirmId);
+  activeFirmIdRef.current = activeFirmId;
+  const hasOwnCloudDataRef = useRef<boolean>(false);
+  const userExplicitlyPickedOwnFirmRef = useRef<boolean>(false);
 
   const entitlements: UserEntitlements = useMemo(
     () => computeUserEntitlements(user?.email, adminProEmails),
@@ -562,7 +596,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recordSyncedFingerprints(normalized);
 
       setFirms(normalized.firms);
-      setActiveFirmIdState(normalized.activeFirmId);
+      setActiveFirmIdState((prev) =>
+        prev.startsWith('shared__') ? prev : normalized.activeFirmId
+      );
       setWorkspaces(normalized.workspaces);
       setDarkMode(normalized.darkMode);
       setLanguage(normalized.language);
@@ -677,43 +713,132 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const bootstrapCloudSync = async () => {
       try {
-        const loaded = await loadUserCloudState(uid);
+        let prevUid: string | null = null;
+        let savedActiveFirmForUid: string | null = null;
+        try {
+          prevUid = localStorage.getItem(STORAGE_LAST_UID_KEY);
+          savedActiveFirmForUid = localStorage.getItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`);
+          localStorage.setItem(STORAGE_LAST_UID_KEY, uid);
+        } catch {
+          // ignore storage access issues
+        }
+
+        userExplicitlyPickedOwnFirmRef.current = false;
+
+        // Fetch user's own cloud account AND any firms shared with their email in parallel
+        const [loaded, initialSharedRecords] = await Promise.all([
+          loadUserCloudState(uid),
+          email ? fetchSharedFirmsForMember(email) : Promise.resolve([]),
+        ]);
         if (cancelled) return;
+
+        const externalShared = initialSharedRecords.filter((rec) => rec.ownerUid !== uid);
+        if (initialSharedRecords.length > 0) {
+          setSharedAccessRecords(initialSharedRecords);
+        }
 
         if (loaded.exists && loaded.payload) {
           // Existing cloud account: pull cloud data onto this device without overwriting newer cloud state
+          const untouchedDefault = isUntouchedDefaultAccount(loaded.payload);
+          hasOwnCloudDataRef.current = !untouchedDefault;
           applyHydratedCloudState(loaded.payload);
+
+          // If the user previously selected a shared firm OR their own account is still untouched default, open shared firm!
+          const matchingSavedShared =
+            savedActiveFirmForUid && savedActiveFirmForUid.startsWith('shared__')
+              ? externalShared.find(
+                  (r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === savedActiveFirmForUid
+                )
+              : undefined;
+
+          if (matchingSavedShared) {
+            setActiveFirmIdState(savedActiveFirmForUid!);
+          } else if (untouchedDefault && externalShared.length > 0 && !savedActiveFirmForUid) {
+            const firstShared = externalShared[0];
+            const targetKey = buildSharedWorkspaceKey(firstShared.ownerUid, firstShared.firmId);
+            setActiveFirmIdState(targetKey);
+            try {
+              localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`, targetKey);
+            } catch {
+              // ignore
+            }
+            showToast(
+              `Opened shared firm "${firstShared.firmName}" (${firstShared.role.toUpperCase()})`
+            );
+          }
+
           cloudHydratedUidRef.current = uid;
           setLastCloudSyncAt(formatSyncTime());
           setCloudSyncState(loaded.fromCache && !navigator.onLine ? 'offline-pending' : 'synced');
-          showToast(`Synced cloud data for ${email || 'your account'}`);
+          if (!untouchedDefault || externalShared.length === 0) {
+            showToast(`Synced cloud data for ${email || 'your account'}`);
+          }
         } else {
-          // First-time login on a new cloud account: safely upload existing local session to users/{uid}
-          const localSnapshot = normalizeAndMigrateState(latestStateRef.current);
-          recordSyncedFingerprints(localSnapshot);
-          cloudHydratedUidRef.current = uid;
+          // Brand-new cloud account with no own firms saved in Firestore yet
+          hasOwnCloudDataRef.current = false;
 
-          if (!navigator.onLine) {
-            setCloudSyncState('offline-pending');
-            pushFullCloudState(uid, email, localSnapshot, SESSION_CLIENT_ID)
-              .then(() => {
-                if (!cancelled) {
-                  setCloudSyncState('synced');
-                  setLastCloudSyncAt(formatSyncTime());
-                }
-              })
-              .catch((err) => {
-                if (!cancelled) {
-                  setCloudSyncState('error');
-                  setCloudSyncError(err instanceof Error ? err.message : 'Cloud upload failed');
-                }
-              });
+          // Prevent another user's leftover localStorage on the same device from leaking into a new member account
+          const isDifferentAccountOnDevice = Boolean(prevUid && prevUid !== uid);
+          const baseLocalState = isDifferentAccountOnDevice
+            ? createFreshDefaultState()
+            : normalizeAndMigrateState(latestStateRef.current);
+
+          if (isDifferentAccountOnDevice) {
+            applyHydratedCloudState(baseLocalState);
+          }
+
+          if (externalShared.length > 0) {
+            // Invited team member: automatically open the shared firm's live workspace instead of an empty account!
+            const preferredShared =
+              externalShared.find(
+                (r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === savedActiveFirmForUid
+              ) || externalShared[0];
+            const targetKey = buildSharedWorkspaceKey(
+              preferredShared.ownerUid,
+              preferredShared.firmId
+            );
+            recordSyncedFingerprints(baseLocalState);
+            cloudHydratedUidRef.current = uid;
+            setActiveFirmIdState(targetKey);
+            try {
+              localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`, targetKey);
+            } catch {
+              // ignore
+            }
+            setCloudSyncState(navigator.onLine ? 'synced' : 'offline-pending');
+            setLastCloudSyncAt(formatSyncTime());
+            showToast(
+              `Opened shared firm "${preferredShared.firmName}" (${preferredShared.role.toUpperCase()})`
+            );
           } else {
-            await pushFullCloudState(uid, email, localSnapshot, SESSION_CLIENT_ID);
-            if (!cancelled) {
-              setCloudSyncState('synced');
-              setLastCloudSyncAt(formatSyncTime());
-              showToast(`Backed up all ${localSnapshot.firms.length} firms to cloud`);
+            // Standalone first-time owner account: safely upload existing local session to users/{uid}
+            recordSyncedFingerprints(baseLocalState);
+            cloudHydratedUidRef.current = uid;
+
+            if (!navigator.onLine) {
+              setCloudSyncState('offline-pending');
+              pushFullCloudState(uid, email, baseLocalState, SESSION_CLIENT_ID)
+                .then(() => {
+                  if (!cancelled) {
+                    hasOwnCloudDataRef.current = true;
+                    setCloudSyncState('synced');
+                    setLastCloudSyncAt(formatSyncTime());
+                  }
+                })
+                .catch((err) => {
+                  if (!cancelled) {
+                    setCloudSyncState('error');
+                    setCloudSyncError(err instanceof Error ? err.message : 'Cloud upload failed');
+                  }
+                });
+            } else {
+              await pushFullCloudState(uid, email, baseLocalState, SESSION_CLIENT_ID);
+              if (!cancelled) {
+                hasOwnCloudDataRef.current = true;
+                setCloudSyncState('synced');
+                setLastCloudSyncAt(formatSyncTime());
+                showToast(`Backed up all ${baseLocalState.firms.length} firms to cloud`);
+              }
             }
           }
         }
@@ -871,8 +996,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setCloudSyncState('syncing');
     try {
-      await pushFullCloudState(user.uid, user.email, payload, SESSION_CLIENT_ID);
-      recordSyncedFingerprints(payload);
+      const currentActiveKey = activeFirmIdRef.current;
+      if (currentActiveKey.startsWith('shared__')) {
+        const matchedShared = sharedAccessRecords.find(
+          (r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === currentActiveKey
+        );
+        if (
+          matchedShared &&
+          (matchedShared.role === 'owner' || matchedShared.role === 'editor') &&
+          sharedWorkspaces[currentActiveKey]
+        ) {
+          await pushSharedFirmWorkspace(
+            matchedShared.ownerUid,
+            matchedShared.firmId,
+            sharedWorkspaces[currentActiveKey],
+            SESSION_CLIENT_ID
+          );
+        }
+      } else {
+        await pushFullCloudState(user.uid, user.email, payload, SESSION_CLIENT_ID);
+        recordSyncedFingerprints(payload);
+        hasOwnCloudDataRef.current = true;
+      }
       cloudHydratedUidRef.current = user.uid;
       const now = formatSyncTime();
       setLastCloudSyncAt(now);
@@ -884,7 +1029,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCloudSyncError(msg);
       showToast(msg);
     }
-  }, [user, recordSyncedFingerprints]);
+  }, [user, recordSyncedFingerprints, sharedAccessRecords, sharedWorkspaces]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -930,9 +1075,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lastPushedSharedFirmFpsRef.current = {};
       return;
     }
-    const unsub = subscribeSharedFirmsForMember(user.email, (records) => {
-      setSharedAccessRecords(records);
-    });
+    const unsub = subscribeSharedFirmsForMember(
+      user.email,
+      (records) => {
+        setSharedAccessRecords(records);
+      },
+      (err) => {
+        setCloudSyncError(err.message || 'Unable to read sharedAccess permissions');
+      }
+    );
     return () => unsub();
   }, [user?.email]);
 
@@ -952,10 +1103,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...prev,
             [wsKey]: ws,
           }));
+          if (activeFirmIdRef.current === wsKey) {
+            setSelectedCustomerId((prev) =>
+              ws.customers.some((c) => c.id === prev) ? prev : ws.customers[0]?.id ?? ''
+            );
+            setSelectedSupplierId((prev) =>
+              ws.suppliers.some((s) => s.id === prev) ? prev : ws.suppliers[0]?.id ?? ''
+            );
+            setSelectedInvoiceId((prev) =>
+              ws.salesInvoices.some((inv) => inv.id === prev)
+                ? prev
+                : ws.salesInvoices[0]?.id ?? ''
+            );
+          }
+          setCloudSyncState(navigator.onLine ? 'synced' : 'offline-pending');
+          setCloudSyncError(null);
           setLastCloudSyncAt(formatSyncTime());
         },
-        onError: () => {
-          // Graceful degradation if owner revoked access or offline
+        onError: (err) => {
+          setCloudSyncError(
+            `Shared firm "${rec.firmName}" sync blocked: ${err.message || 'Check Firestore rules for users/{ownerUid}/firms/{firmId}'}`
+          );
         },
       });
       unsubs.push(unsub);
@@ -1053,6 +1221,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       allAccessibleFirms[0],
     [allAccessibleFirms, activeFirmId]
   );
+
+  // Reactive auto-switch when shared firms arrive live or when access is revoked
+  useEffect(() => {
+    if (!user) return;
+    if (activeFirmId.startsWith('shared__')) {
+      const stillValid = sharedFirms.some((entry) => entry.access.workspaceKey === activeFirmId);
+      if (!stillValid && sharedAccessRecords.length === 0) {
+        // Only fall back once user loses access to the currently open shared firm
+        const fallbackId = firms[0]?.id || 'firm-1';
+        setActiveFirmIdState(fallbackId);
+      }
+      return;
+    }
+
+    if (sharedFirms.length > 0 && !userExplicitlyPickedOwnFirmRef.current) {
+      let savedForUid: string | null = null;
+      try {
+        savedForUid = localStorage.getItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`);
+      } catch {
+        // ignore
+      }
+      const savedMatch =
+        savedForUid && savedForUid.startsWith('shared__')
+          ? sharedFirms.find((entry) => entry.access.workspaceKey === savedForUid)
+          : undefined;
+      if (savedMatch) {
+        setActiveFirmIdState(savedMatch.access.workspaceKey);
+        return;
+      }
+      if (!hasOwnCloudDataRef.current) {
+        const firstShared = sharedFirms[0];
+        setActiveFirmIdState(firstShared.access.workspaceKey);
+        try {
+          localStorage.setItem(
+            `${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`,
+            firstShared.access.workspaceKey
+          );
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [user, sharedFirms, sharedAccessRecords.length, activeFirmId, firms]);
 
   const activeFirm = activeFirmEntry.firm;
   const activeFirmAccess = activeFirmEntry.access;
@@ -1224,6 +1435,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setActiveFirm = (firmId: string) => {
     setActiveFirmIdState(firmId);
+    if (!firmId.startsWith('shared__')) {
+      userExplicitlyPickedOwnFirmRef.current = true;
+    }
+    if (user?.uid) {
+      try {
+        localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`, firmId);
+      } catch {
+        // ignore
+      }
+    }
     const ws = sharedWorkspaces[firmId] || workspaces[firmId];
     if (ws) {
       setSelectedCustomerId(ws.customers[0]?.id ?? '');

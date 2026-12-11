@@ -383,6 +383,7 @@ export const SalesInvoiceView: React.FC = () => {
   };
 
   const openEditItemModal = (item: InvoiceLineItem) => {
+    if (!canCreateOrEdit) return;
     setItemModalMode('edit');
     setItemModalDraft(structuredClone(item));
   };
@@ -1433,28 +1434,30 @@ export const SalesInvoiceView: React.FC = () => {
                       GST {formatINR(gstAmt)}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      onClick={() => openEditItemModal(item)}
-                      className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary text-label-sm font-semibold hover:opacity-90"
-                    >
-                      <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                        edit
-                      </span>
-                      <span>Edit</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeLineItem(item.id)}
-                      aria-label="Remove item"
-                      className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-light-error dark:text-dark-error hover:bg-light-error-container/30"
-                    >
-                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                        delete
-                      </span>
-                    </button>
-                  </div>
+                  {canCreateOrEdit && (
+                    <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => openEditItemModal(item)}
+                        className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-light-primary dark:text-dark-primary text-label-sm font-semibold hover:opacity-90"
+                      >
+                        <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                          edit
+                        </span>
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeLineItem(item.id)}
+                        aria-label="Remove item"
+                        className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-light-error dark:text-dark-error hover:bg-light-error-container/30"
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          delete
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </article>
             );
@@ -1462,21 +1465,29 @@ export const SalesInvoiceView: React.FC = () => {
 
           {items.length === 0 && (
             <div className="p-6 rounded-xl border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Search a {itemLabel.toLowerCase()} above or tap <strong>+ Add Item</strong> below to open the item entry sheet.
+              {canCreateOrEdit ? (
+                <>
+                  Search a {itemLabel.toLowerCase()} above or tap <strong>+ Add Item</strong> below to open the item entry sheet.
+                </>
+              ) : (
+                <>No line items in this invoice (View-Only Mode).</>
+              )}
             </div>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => openAddItemModal()}
-          className="w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary text-light-primary dark:text-dark-primary text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/30 transition-colors"
-        >
-          <span className="material-symbols-outlined text-title-lg text-light-secondary" aria-hidden="true">
-            add_circle
-          </span>
-          <span>+ Add {itemLabel} Item</span>
-        </button>
+        {canCreateOrEdit && (
+          <button
+            type="button"
+            onClick={() => openAddItemModal()}
+            className="w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary text-light-primary dark:text-dark-primary text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/30 transition-colors"
+          >
+            <span className="material-symbols-outlined text-title-lg text-light-secondary" aria-hidden="true">
+              add_circle
+            </span>
+            <span>+ Add {itemLabel} Item</span>
+          </button>
+        )}
       </section>
 
       {/* Optional Remarks / Order Reference Section */}

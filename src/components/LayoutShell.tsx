@@ -148,10 +148,16 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   const {
     screen,
     navigate,
+    firms,
+    sharedFirms,
+    activeFirmId,
+    setActiveFirm,
     activeFirm,
     activeFirmRole,
     isActiveFirmShared,
     activeFirmAccess,
+    canManageFirmSettings,
+    cloudSyncError,
     isPharmacy,
     activeFy,
     availableFys,
@@ -169,13 +175,14 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   } = useApp();
 
   const roleLabel =
-    activeFirmRole === 'owner' ? 'Owner' : activeFirmRole === 'editor' ? 'Editor' : 'Viewer';
+    activeFirmRole === 'owner' ? 'OWNER' : activeFirmRole === 'editor' ? 'EDITOR' : 'VIEWER';
 
   const sidebarGroups = React.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
 
   const [addingCustomFy, setAddingCustomFy] = React.useState(false);
   const [customFyModalOpen, setCustomFyModalOpen] = React.useState(false);
   const [customFyInput, setCustomFyInput] = React.useState('');
+  const [firmSwitcherOpen, setFirmSwitcherOpen] = React.useState(false);
 
   // Firm Switcher Slide & Glow Transition
   const prevFirmIdRef = React.useRef<string>(activeFirm.id);
@@ -285,7 +292,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           <button
             key={`sidebar-firm-${activeFirm.id}`}
             type="button"
-            onClick={() => navigate('business-selection')}
+            onClick={() => setFirmSwitcherOpen(true)}
             className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md bg-light-primary-container hover:bg-white/15 transition-colors text-left ${
               firmGlowActive ? 'animate-firm-glow' : ''
             }`}
@@ -428,7 +435,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 <button
                   key={`mobile-firm-${activeFirm.id}`}
                   type="button"
-                  onClick={() => navigate('business-selection')}
+                  onClick={() => setFirmSwitcherOpen(true)}
                   className={`flex items-center justify-between gap-1.5 flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-light-primary-container/90 hover:opacity-95 text-left md:hidden border border-white/15 ${
                     firmGlowActive ? 'animate-firm-glow' : ''
                   }`}
@@ -447,9 +454,11 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                     unfold_more
                   </span>
                 </button>
-                <div
+                <button
                   key={`desktop-firm-${activeFirm.id}`}
-                  className={`hidden md:flex items-center gap-2.5 min-w-0 rounded-lg px-2 py-0.5 -ml-2 ${
+                  type="button"
+                  onClick={() => setFirmSwitcherOpen(true)}
+                  className={`hidden md:flex items-center gap-2.5 min-w-0 rounded-lg px-2 py-0.5 -ml-2 hover:bg-white/10 transition-colors text-left ${
                     firmGlowActive ? 'animate-firm-glow' : ''
                   }`}
                 >
@@ -461,12 +470,15 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                       Shared · {roleLabel}
                     </span>
                   )}
+                  <span className="material-symbols-outlined text-[18px] shrink-0 opacity-85" aria-hidden="true">
+                    unfold_more
+                  </span>
                   {subtitle && (
                     <span className="font-body text-[11.5px] text-light-on-primary-container truncate hidden lg:inline">
                       · {subtitle}
                     </span>
                   )}
-                </div>
+                </button>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <select
@@ -583,19 +595,32 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             {activeFirmRole === 'viewer' && (
               <div
                 role="status"
-                className="no-print px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/70 dark:border-amber-700/60 flex items-center justify-between gap-2 text-amber-900 dark:text-amber-200"
+                className="no-print px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-700/60 flex items-center justify-between gap-2 text-amber-950 dark:text-amber-200"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[19px] shrink-0" aria-hidden="true">
                     visibility
                   </span>
-                  <span className="text-[12px] font-bold shrink-0">View-Only Mode</span>
-                  <span className="text-[11.5px] opacity-85 truncate">
+                  <span className="text-[12.5px] font-bold shrink-0">
+                    View-Only Mode (Viewer Access)
+                  </span>
+                  <span className="text-[11.5px] opacity-85 truncate hidden sm:inline">
                     {activeFirmAccess.ownerEmail
-                      ? `Shared by ${activeFirmAccess.ownerEmail} · View reports, stock, ledgers & export PDFs`
-                      : 'Read-only access · View reports, stock, ledgers & export PDFs'}
+                      ? `· Shared by ${activeFirmAccess.ownerEmail} · View, search & export PDF/Print only`
+                      : '· View, search & export PDF/Print only'}
                   </span>
                 </div>
+              </div>
+            )}
+            {isActiveFirmShared && cloudSyncError && (
+              <div
+                role="alert"
+                className="no-print px-3.5 py-2 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/40 text-[12px] font-semibold flex items-center gap-2"
+              >
+                <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
+                  cloud_off
+                </span>
+                <span className="truncate">{cloudSyncError}</span>
               </div>
             )}
             {children}
@@ -762,6 +787,148 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Instant Top Firm Switcher (Shared With Me + My Firms) */}
+      <Modal
+        open={firmSwitcherOpen}
+        title="Switch Business Firm"
+        subtitle={
+          sharedFirms.length > 0
+            ? `${sharedFirms.length} Shared With Me · ${firms.length} My Firms`
+            : `${firms.length} Configured Firms`
+        }
+        onClose={() => setFirmSwitcherOpen(false)}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="flex flex-col gap-4 pb-6">
+          {sharedFirms.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11.5px] font-bold uppercase tracking-wider text-light-primary dark:text-dark-primary flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                    group
+                  </span>
+                  <span>Shared With Me</span>
+                </span>
+                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  Live Cloud Sync
+                </span>
+              </div>
+              <div className="flex flex-col gap-2">
+                {sharedFirms.map(({ firm, access }) => {
+                  const isCurrent = access.workspaceKey === activeFirmId;
+                  const badgeText = access.role.toUpperCase();
+                  const badgeCls =
+                    access.role === 'owner'
+                      ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200'
+                      : access.role === 'editor'
+                        ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/50 dark:text-blue-200'
+                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200';
+                  return (
+                    <button
+                      key={access.workspaceKey}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('tap');
+                        setActiveFirm(access.workspaceKey);
+                        setFirmSwitcherOpen(false);
+                      }}
+                      className={`w-full p-3 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${
+                        isCurrent
+                          ? 'bg-light-primary/10 border-light-primary dark:border-dark-primary'
+                          : 'bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary/60'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-headline text-[14.5px] font-bold text-light-on-surface dark:text-dark-on-surface truncate">
+                          {firm.name}
+                        </p>
+                        <p className="text-[11.5px] text-light-on-surface-variant truncate">
+                          {access.ownerEmail ? `Owner: ${access.ownerEmail}` : 'Shared Business'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`}>
+                          {badgeText}
+                        </span>
+                        {isCurrent && (
+                          <span className="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">
+                            check_circle
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2">
+            <span className="text-[11.5px] font-bold uppercase tracking-wider text-light-on-surface-variant">
+              My Firms ({firms.length})
+            </span>
+            <div className="flex flex-col gap-1.5 max-h-[260px] overflow-y-auto pr-0.5">
+              {firms.map((firm) => {
+                const isCurrent = firm.id === activeFirmId;
+                return (
+                  <button
+                    key={firm.id}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      setActiveFirm(firm.id);
+                      setFirmSwitcherOpen(false);
+                    }}
+                    className={`w-full p-2.5 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${
+                      isCurrent
+                        ? 'bg-light-primary/10 border-light-primary dark:border-dark-primary'
+                        : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant/80 hover:border-light-primary/60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-bold text-light-on-surface dark:text-dark-on-surface truncate">
+                        {firm.name}
+                      </p>
+                      <p className="text-[11px] text-light-on-surface-variant truncate">
+                        Firm {firm.slotNumber} · {firm.businessType}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="px-2 py-0.5 rounded-full bg-light-primary/10 text-light-primary dark:text-dark-primary text-[10px] font-bold">
+                        OWNER
+                      </span>
+                      {isCurrent && (
+                        <span className="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">
+                          check_circle
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setFirmSwitcherOpen(false);
+              navigate('business-selection');
+            }}
+            className="w-full min-h-[44px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 hover:bg-light-surface-container"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              storefront
+            </span>
+            <span>
+              {canManageFirmSettings && !isActiveFirmShared
+                ? 'Open Full Firm Switcher & Profile Settings'
+                : 'Open Full Firm Switcher'}
+            </span>
+          </button>
+        </div>
       </Modal>
     </div>
   );

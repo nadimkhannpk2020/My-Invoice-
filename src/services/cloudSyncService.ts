@@ -378,6 +378,40 @@ export async function pushSharedFirmWorkspace(
   return nowMs;
 }
 
+function normalizeSharedWorkspace(raw: Record<string, unknown>): FirmWorkspaceData {
+  const base = extractWorkspaceData(raw) as Partial<FirmWorkspaceData>;
+  return {
+    ...base,
+    medicines: Array.isArray(base.medicines) ? base.medicines : [],
+    batches: Array.isArray(base.batches) ? base.batches : [],
+    stockMovements: Array.isArray(base.stockMovements) ? base.stockMovements : [],
+    customers: Array.isArray(base.customers) ? base.customers : [],
+    suppliers: Array.isArray(base.suppliers) ? base.suppliers : [],
+    salesInvoices: Array.isArray(base.salesInvoices) ? base.salesInvoices : [],
+    purchaseEntries: Array.isArray(base.purchaseEntries) ? base.purchaseEntries : [],
+    quotations: Array.isArray(base.quotations) ? base.quotations : [],
+    challans: Array.isArray(base.challans) ? base.challans : [],
+    returnNotes: Array.isArray(base.returnNotes) ? base.returnNotes : [],
+    ledgerEntries: Array.isArray(base.ledgerEntries) ? base.ledgerEntries : [],
+    complianceRecords: Array.isArray(base.complianceRecords) ? base.complianceRecords : [],
+    monthlyChart: Array.isArray(base.monthlyChart) ? base.monthlyChart : [],
+    quickActionIds: Array.isArray(base.quickActionIds) ? base.quickActionIds : [],
+    visitingCards: Array.isArray(base.visitingCards) ? base.visitingCards : [],
+    letterPad: base.letterPad || {
+      date: new Date().toISOString().slice(0, 10),
+      toSubject: '',
+      body: '',
+    },
+    columnProfiles: base.columnProfiles || {
+      pharma: [],
+      surgical: [],
+      general: [],
+      purchase: [],
+      stock: [],
+    },
+  };
+}
+
 /**
  * Subscribes to live two-way updates for a single shared firm stored at
  * `users/{ownerUid}/firms/{firmId}` so team members always stay synced with the owner.
@@ -404,7 +438,7 @@ export function subscribeSharedFirmWorkspace(
       if (snap.metadata.hasPendingWrites) return;
       const raw = snap.data() as Record<string, unknown>;
       const isSameClientEcho = raw.lastWriterClientId === clientId;
-      callbacks.onData(extractWorkspaceData(raw), isSameClientEcho);
+      callbacks.onData(normalizeSharedWorkspace(raw), isSameClientEcho);
     },
     (err) => {
       callbacks.onError?.(err);

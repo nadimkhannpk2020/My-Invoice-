@@ -93,7 +93,21 @@ function getSharedAccessCollectionRef() {
   return collection(db, 'sharedAccess');
 }
 
+export function sanitizeEmailForDocId(email: string): string {
+  return normalizeEmail(email).replace(/[^a-z0-9]/g, '_');
+}
+
 export function buildSharedAccessDocId(
+  ownerUid: string,
+  firmId: string,
+  memberEmail: string
+): string {
+  const safeEmail = sanitizeEmailForDocId(memberEmail);
+  const safeFirm = firmId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${ownerUid}_${safeFirm}_${safeEmail}`;
+}
+
+function buildLegacySharedAccessDocId(
   ownerUid: string,
   firmId: string,
   memberEmail: string
@@ -244,6 +258,42 @@ function parseSharedAccessDoc(id: string, raw: Record<string, unknown>): SharedA
   };
 }
 
+function deduplicateSharedRecords(records: SharedAccessRecord[]): SharedAccessRecord[] {
+  const map = new Map<string, SharedAccessRecord>();
+  for (const rec of records) {
+    const key = `${rec.ownerUid}::${rec.firmId}::${rec.memberEmail}`;
+    const existing = map.get(key);
+    if (!existing || rec.updatedAtMs >= existing.updatedAtMs) {
+      map.set(key, rec);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.firmName.localeCompare(b.firmName));
+}
+
+/**
+ * One-shot fetch of all firms shared WITH the signed-in member's lowercase email.
+ * Used during login bootstrap so invited members immediately load their shared firm
+ * instead of landing on an empty brand-new account.
+ */
+export async function fetchSharedFirmsForMember(
+  memberEmail: string
+): Promise<SharedAccessRecord[]> {
+  const cleanEmail = normalizeEmail(memberEmail);
+  if (!cleanEmail) return [];
+  try {
+    const q = query(getSharedAccessCollectionRef(), where('memberEmail', '==', cleanEmail));
+    const snap = await getDocs(q);
+    const list: SharedAccessRecord[] = [];
+    snap.forEach((docSnap) => {
+      const parsed = parseSharedAccessDoc(docSnap.id, docSnap.data() as Record<string, unknown>);
+      if (parsed) list.push(parsed);
+    });
+    return deduplicateSharedRecords(list);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Live subscription to all firms shared WITH the signed-in member's lowercase email.
  * Uses a single-field `where('memberEmail', '==', ...)` query (no composite index required).
@@ -268,8 +318,7 @@ export function subscribeSharedFirmsForMember(
         const parsed = parseSharedAccessDoc(docSnap.id, docSnap.data() as Record<string, unknown>);
         if (parsed) list.push(parsed);
       });
-      list.sort((a, b) => a.firmName.localeCompare(b.firmName));
-      onUpdate(list);
+      onUpdate(deduplicateSharedRecords(list));
     },
     (err) => {
       onUpdate([]);
@@ -304,8 +353,10 @@ export function subscribeTeamMembersForOwnerFirm(
           members.push(parsed);
         }
       });
-      members.sort((a, b) => a.memberEmail.localeCompare(b.memberEmail));
-      onUpdate(members);
+      const deduped = deduplicateSharedRecords(members).sort((a, b) =>
+        a.memberEmail.localeCompare(b.memberEmail)
+      );
+      onUpdate(deduped);
     },
     (err) => {
       onUpdate([]);
@@ -315,17 +366,20 @@ export function subscribeTeamMembersForOwnerFirm(
 }
 
 /**
- * Adds or updates a team member's role (`owner` | `editor` | `viewer`) in Firestore `sharedAccess`.
+ * Adds or updates a team member's role (`owner` | `editor` | `viewer`) in Firestore
+ * root collection `sharedAccess/{ownerUid}_{firmId}_{memberEmail_sanitized}`.
  */
 export async function upsertSharedAccessMember(params: {
   ownerUid: string;
   ownerEmail?: string | null;
   firm: FirmProfile;
+  realFirmId?: string;
   memberEmail: string;
   role: FirmAccessRole;
 }): Promise<SharedAccessRecord> {
   const cleanMember = normalizeEmail(params.memberEmail);
   const cleanOwner = normalizeEmail(params.ownerEmail);
+  const targetFirmId = (params.realFirmId || params.firm.id).trim();
 
   if (!isValidEmailFormat(cleanMember)) {
     throw new Error('Please enter a valid team member email address.');
@@ -335,15 +389,19 @@ export async function upsertSharedAccessMember(params: {
   }
 
   const nowMs = Date.now();
-  const docId = buildSharedAccessDocId(params.ownerUid, params.firm.id, cleanMember);
-  const cleanProfile = stripUndefinedDeep(params.firm);
+  const docId = buildSharedAccessDocId(params.ownerUid, targetFirmId, cleanMember);
+  const legacyDocId = buildLegacySharedAccessDocId(params.ownerUid, targetFirmId, cleanMember);
+  const cleanProfile = stripUndefinedDeep({
+    ...params.firm,
+    id: targetFirmId,
+  });
 
   const record: SharedAccessRecord = {
     id: docId,
     memberEmail: cleanMember,
     ownerUid: params.ownerUid,
     ownerEmail: cleanOwner || undefined,
-    firmId: params.firm.id,
+    firmId: targetFirmId,
     firmName: params.firm.name,
     firmProfile: cleanProfile,
     role: params.role,
@@ -355,20 +413,44 @@ export async function upsertSharedAccessMember(params: {
     doc(db, 'sharedAccess', docId),
     {
       ...stripUndefinedDeep(record),
+      updatedAt: serverTimestamp(),
       serverUpdatedAt: serverTimestamp(),
     },
     { merge: true }
   );
+
+  // Clean up any legacy double-underscore doc if it existed from earlier builds
+  if (legacyDocId !== docId) {
+    deleteDoc(doc(db, 'sharedAccess', legacyDocId)).catch(() => {
+      // Ignore if legacy doc did not exist
+    });
+  }
 
   return record;
 }
 
 /**
  * Removes a team member's access mapping from Firestore `sharedAccess`.
+ * Deletes both the deterministic `{ownerUid}_{firmId}_{memberEmail_sanitized}` doc
+ * and any legacy doc ID if provided.
  */
-export async function removeSharedAccessMember(docId: string): Promise<void> {
-  if (!docId.trim()) return;
-  await deleteDoc(doc(db, 'sharedAccess', docId));
+export async function removeSharedAccessMember(
+  docId: string,
+  meta?: { ownerUid: string; firmId: string; memberEmail: string }
+): Promise<void> {
+  const idsToDelete = new Set<string>();
+  if (docId.trim()) idsToDelete.add(docId.trim());
+  if (meta) {
+    idsToDelete.add(buildSharedAccessDocId(meta.ownerUid, meta.firmId, meta.memberEmail));
+    idsToDelete.add(buildLegacySharedAccessDocId(meta.ownerUid, meta.firmId, meta.memberEmail));
+  }
+  await Promise.all(
+    Array.from(idsToDelete).map((id) =>
+      deleteDoc(doc(db, 'sharedAccess', id)).catch(() => {
+        // Ignore missing alternate doc ID
+      })
+    )
+  );
 }
 
 /**
