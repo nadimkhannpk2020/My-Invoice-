@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
 import {
+  DEFAULT_APP_DOWNLOAD_LINK,
   isRootMasterAdminEmail,
   ROOT_MASTER_ADMIN_EMAIL,
 } from '../services/accessControlService';
@@ -15,12 +16,28 @@ import { triggerActionFeedback } from '../utils/haptics';
  */
 export const SuperAdminConsole: React.FC = () => {
   const { user } = useAuth();
-  const { adminProEmails, grantProEmail, revokeProEmail, showToast } = useApp();
+  const {
+    adminProEmails,
+    appDownloadLink,
+    grantProEmail,
+    revokeProEmail,
+    updateAppDownloadLink,
+    showToast,
+  } = useApp();
 
   const [newEmail, setNewEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [removingEmail, setRemovingEmail] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [linkInput, setLinkInput] = useState(appDownloadLink || DEFAULT_APP_DOWNLOAD_LINK);
+  const [savingLink, setSavingLink] = useState(false);
+  const [linkErrorMsg, setLinkErrorMsg] = useState<string | null>(null);
+  const [linkSavedNote, setLinkSavedNote] = useState(false);
+
+  useEffect(() => {
+    setLinkInput(appDownloadLink || DEFAULT_APP_DOWNLOAD_LINK);
+  }, [appDownloadLink]);
 
   if (!isRootMasterAdminEmail(user?.email)) {
     return null;
@@ -60,8 +77,26 @@ export const SuperAdminConsole: React.FC = () => {
     }
   };
 
+  const handleSaveDownloadLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLinkErrorMsg(null);
+    setLinkSavedNote(false);
+    setSavingLink(true);
+    try {
+      await updateAppDownloadLink(linkInput);
+      setLinkSavedNote(true);
+      window.setTimeout(() => setLinkSavedNote(false), 3000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save App Download Link';
+      setLinkErrorMsg(msg);
+      showToast(msg);
+    } finally {
+      setSavingLink(false);
+    }
+  };
+
   return (
-    <section className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#0F2C59] text-white border border-amber-400/40 shadow-md flex flex-col gap-3.5">
+    <section className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#0F2C59] text-white border border-amber-400/40 shadow-md flex flex-col gap-4">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2.5 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-amber-400/20 text-amber-300 border border-amber-300/30 flex items-center justify-center shrink-0">
@@ -84,6 +119,55 @@ export const SuperAdminConsole: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Configurable App Download / Play Store Link */}
+      <form
+        onSubmit={handleSaveDownloadLink}
+        className="p-3 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-2"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor="super-admin-app-download-link"
+            className="text-[12px] font-bold text-amber-200 flex items-center gap-1.5"
+          >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+              link
+            </span>
+            <span>App Download / Play Store Link</span>
+          </label>
+          {linkSavedNote && (
+            <span className="text-[11px] font-bold text-emerald-300">Saved to Firestore</span>
+          )}
+        </div>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            id="super-admin-app-download-link"
+            type="url"
+            value={linkInput}
+            onChange={(e) => setLinkInput(e.target.value)}
+            placeholder={DEFAULT_APP_DOWNLOAD_LINK}
+            className="flex-1 min-h-[42px] px-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 font-mono text-[12.5px] focus:outline-none focus:ring-2 focus:ring-emerald-300/60"
+            required
+          />
+          <button
+            type="submit"
+            disabled={savingLink}
+            onClick={(e) => triggerActionFeedback(e)}
+            className="min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0"
+          >
+            <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+              save
+            </span>
+            <span>{savingLink ? 'Saving...' : 'Save Link'}</span>
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-300 leading-snug">
+          Stored in <code className="px-1 py-0.5 rounded bg-white/10 font-mono text-[10.5px]">config/admins.appDownloadLink</code> and used automatically in all Team WhatsApp Invites.
+        </p>
+        {linkErrorMsg && (
+          <p className="text-[11.5px] font-semibold text-rose-300">{linkErrorMsg}</p>
+        )}
+      </form>
 
       <p className="text-[12px] text-slate-200 leading-relaxed">
         Add any personal or VIP Gmail address to Firestore <code className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-[11px]">config/admins</code> (<code className="px-1 py-0.5 rounded bg-white/10 font-mono text-[11px]">proEmails</code>) for instant Lifetime Pro access (all 8 firms, Multi-User access, Desktop Web sync, zero ads) without rebuilding the APK.

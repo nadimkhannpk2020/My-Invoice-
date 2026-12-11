@@ -189,10 +189,160 @@ export const BusinessSelectionView: React.FC = () => {
       </header>
 
       <main className="flex-1 w-full max-w-[440px] md:max-w-[960px] mx-auto px-4 md:px-6 py-6 flex flex-col gap-5">
+        {/* Shared With Me (Multi-User Team Access) — Always First When Assigned */}
+        {sharedFirms.length > 0 && (
+          <section className="p-4 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/25 border-2 border-emerald-400/70 dark:border-emerald-600/60 flex flex-col gap-3.5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-lg bg-emerald-600 text-white inline-flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                    group
+                  </span>
+                </span>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="font-headline text-title-lg text-emerald-950 dark:text-emerald-100 leading-tight">
+                      Shared With Me
+                    </h2>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10.5px] font-bold uppercase tracking-wide shadow-xs">
+                      Assigned Firm · Auto-Synced
+                    </span>
+                  </div>
+                  <p className="text-[12px] text-emerald-900/80 dark:text-emerald-200/80">
+                    {sharedFirms.length} {sharedFirms.length === 1 ? 'business' : 'businesses'} shared with your account · Live Cloud Sync
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+              {sharedFirms.map(({ firm, access }) => {
+                const isActive = access.workspaceKey === activeFirmId;
+                const roleLabel =
+                  access.role === 'owner' ? 'OWNER' : access.role === 'editor' ? 'EDITOR' : 'VIEWER';
+                const roleBadgeClass =
+                  access.role === 'owner'
+                    ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200'
+                    : access.role === 'editor'
+                      ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200'
+                      : 'bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200';
+                return (
+                  <article
+                    key={access.workspaceKey}
+                    className={`p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${
+                      isActive
+                        ? 'border-2 border-emerald-600 dark:border-emerald-400 shadow-sm'
+                        : 'border border-emerald-300/80 dark:border-emerald-700/60'
+                    }`}
+                  >
+                    <div className="flex flex-col gap-3">
+                      <header className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {firm.logoDataUrl ? (
+                            <div className="w-11 h-11 rounded-md bg-white border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center p-1 shrink-0 overflow-hidden">
+                              <img
+                                src={firm.logoDataUrl}
+                                alt={`${firm.name} logo`}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                          ) : (
+                            <div
+                              className={`w-11 h-11 rounded-md flex items-center justify-center font-headline text-title-lg shrink-0 ${
+                                isActive
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200'
+                              }`}
+                            >
+                              {firm.initials}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <span className="font-body text-label-sm text-emerald-700 dark:text-emerald-400 font-semibold">
+                              Shared Firm · {firm.businessType}
+                            </span>
+                            <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface leading-snug truncate">
+                              {firm.name}
+                            </h3>
+                            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                              {access.ownerEmail ? `By ${access.ownerEmail}` : `Owner: ${firm.owner}`}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          {isActive && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-600 text-white font-body text-label-sm font-bold">
+                              Active
+                            </span>
+                          )}
+                          <span className={`px-2 py-0.5 rounded text-[10.5px] font-bold ${roleBadgeClass}`}>
+                            {roleLabel}
+                          </span>
+                        </div>
+                      </header>
+
+                      <div className="grid grid-cols-2 gap-2.5 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container">
+                        <div>
+                          <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            GSTIN
+                          </span>
+                          <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all">
+                            {firm.gstin || 'Unregistered'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Permissions
+                          </span>
+                          <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+                            {access.role === 'owner'
+                              ? 'Full Access'
+                              : access.role === 'editor'
+                                ? 'Create & Edit'
+                                : 'View & Export Only'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <footer className="flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                          cloud_done
+                        </span>
+                        <span>Cloud Sync</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveFirm(access.workspaceKey);
+                          navigate('dashboard');
+                        }}
+                        className={`inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${
+                          isActive
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                        }`}
+                      >
+                        <span>{isActive ? 'Open Dashboard' : 'Switch to Firm'}</span>
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          arrow_forward
+                        </span>
+                      </button>
+                    </footer>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         <section className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">
-              {t('Select Business Profile', 'व्यापार प्रोफ़ाइल चुनें')}
+              {sharedFirms.length > 0
+                ? t('My Personal Firms', 'मेरी व्यक्तिगत फ़र्में')
+                : t('Select Business Profile', 'व्यापार प्रोफ़ाइल चुनें')}
             </h2>
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-[11px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
@@ -392,145 +542,6 @@ export const BusinessSelectionView: React.FC = () => {
             </button>
           )}
         </div>
-
-        {/* Shared With Me (Multi-User Team Access) */}
-        {sharedFirms.length > 0 && (
-          <section className="flex flex-col gap-3 pt-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="material-symbols-outlined text-light-primary dark:text-dark-primary text-[22px]" aria-hidden="true">
-                  group
-                </span>
-                <h2 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface">
-                  Shared With Me
-                </h2>
-              </div>
-              <span className="text-label-sm text-light-secondary dark:text-dark-secondary font-medium">
-                {sharedFirms.length} Shared {sharedFirms.length === 1 ? 'Firm' : 'Firms'} · Live Sync
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
-              {sharedFirms.map(({ firm, access }) => {
-                const isActive = access.workspaceKey === activeFirmId;
-                const roleLabel =
-                  access.role === 'owner' ? 'OWNER' : access.role === 'editor' ? 'EDITOR' : 'VIEWER';
-                const roleBadgeClass =
-                  access.role === 'owner'
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    : access.role === 'editor'
-                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
-                return (
-                  <article
-                    key={access.workspaceKey}
-                    className={`p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${
-                      isActive
-                        ? 'border-2 border-light-primary dark:border-dark-primary shadow-sm'
-                        : 'border border-light-outline-variant dark:border-dark-outline-variant'
-                    }`}
-                  >
-                    <div className="flex flex-col gap-3">
-                      <header className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          {firm.logoDataUrl ? (
-                            <div className="w-11 h-11 rounded-md bg-white border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center p-1 shrink-0 overflow-hidden">
-                              <img
-                                src={firm.logoDataUrl}
-                                alt={`${firm.name} logo`}
-                                className="w-full h-full object-contain"
-                              />
-                            </div>
-                          ) : (
-                            <div
-                              className={`w-11 h-11 rounded-md flex items-center justify-center font-headline text-title-lg shrink-0 ${
-                                isActive
-                                  ? 'bg-light-primary text-light-on-primary'
-                                  : 'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
-                              }`}
-                            >
-                              {firm.initials}
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <span className="font-body text-label-sm text-light-secondary dark:text-dark-secondary">
-                              Shared Firm · {firm.businessType}
-                            </span>
-                            <h3 className="font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface leading-snug truncate">
-                              {firm.name}
-                            </h3>
-                            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-                              {access.ownerEmail ? `By ${access.ownerEmail}` : `Owner: ${firm.owner}`}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex flex-col items-end gap-1 shrink-0">
-                          {isActive && (
-                            <span className="px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm">
-                              Active
-                            </span>
-                          )}
-                          <span className={`px-2 py-0.5 rounded text-[10.5px] font-bold ${roleBadgeClass}`}>
-                            {roleLabel}
-                          </span>
-                        </div>
-                      </header>
-
-                      <div className="grid grid-cols-2 gap-2.5 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container">
-                        <div>
-                          <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            GSTIN
-                          </span>
-                          <span className="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all">
-                            {firm.gstin || 'Unregistered'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            Permissions
-                          </span>
-                          <span className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
-                            {access.role === 'owner'
-                              ? 'Full Access'
-                              : access.role === 'editor'
-                                ? 'Create & Edit'
-                                : 'View & Export Only'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <footer className="flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                        <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                          cloud_done
-                        </span>
-                        <span>Cloud Sync</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveFirm(access.workspaceKey);
-                          navigate('dashboard');
-                        }}
-                        className={`inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${
-                          isActive
-                            ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
-                            : 'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
-                        }`}
-                      >
-                        <span>{isActive ? 'Open Dashboard' : 'Switch to Firm'}</span>
-                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                          arrow_forward
-                        </span>
-                      </button>
-                    </footer>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-        )}
 
         {/* Data Isolation Note */}
         <div className="p-3 rounded-md bg-light-secondary-container/50 dark:bg-dark-secondary-container/30 flex items-start gap-2.5">

@@ -26,8 +26,48 @@ import {
  * the hidden Super Admin Console UI and manage Firestore `config/admins`.
  */
 export const ROOT_MASTER_ADMIN_EMAIL = 'nadimkhannpk2020@gmail.com';
+export const DEFAULT_APP_DOWNLOAD_LINK = 'https://my-invoice-831f1.web.app';
 export const MAX_FREE_FIRMS = 1;
 export const MAX_PRO_FIRMS = 8;
+
+export interface AdminConfigSnapshot {
+  proEmails: string[];
+  appDownloadLink: string;
+}
+
+export function sanitizeAppDownloadLink(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return DEFAULT_APP_DOWNLOAD_LINK;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().replace(/\/$/, '');
+    }
+  } catch {
+    // fall through
+  }
+  return DEFAULT_APP_DOWNLOAD_LINK;
+}
+
+export function buildWhatsAppTeamInviteUrl(params: {
+  memberEmail: string;
+  role: FirmAccessRole;
+  firmName: string;
+  appDownloadLink?: string;
+}): string {
+  const cleanEmail = normalizeEmail(params.memberEmail);
+  const roleLabel = params.role.toUpperCase();
+  const firmName = (params.firmName || 'MY INVOICE').trim();
+  const appLink = sanitizeAppDownloadLink(params.appDownloadLink);
+  const message = [
+    `Hello! You have been granted *${roleLabel}* access to *${firmName}* on *MY INVOICE*.`,
+    `Registered Gmail: ${cleanEmail}`,
+    `App Link: ${appLink}`,
+    `Steps: Open the link / install MY INVOICE and tap "Continue with Google" using ${cleanEmail} to automatically open ${firmName}.`,
+  ].join('\n');
+  return `https://wa.me/?text=${encodeURIComponent(message)}`;
+}
 
 export function normalizeEmail(email?: string | null): string {
   return (email || '').trim().toLowerCase();
@@ -143,21 +183,24 @@ function stripUndefinedDeep<T>(value: T): T {
 }
 
 /**
- * Live subscription to Firestore `config/admins` (`proEmails: string[]`).
- * Gracefully degrades to [] if document does not exist yet or rules restrict reads.
+ * Live subscription to Firestore `config/admins` (`proEmails` + `appDownloadLink`).
+ * Gracefully degrades to defaults if document does not exist yet or rules restrict reads.
  */
-export function subscribeAdminProEmails(
-  onUpdate: (proEmails: string[]) => void,
+export function subscribeAdminConfig(
+  onUpdate: (config: AdminConfigSnapshot) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
   return onSnapshot(
     getAdminsConfigDocRef(),
     (snap) => {
       if (!snap.exists()) {
-        onUpdate([]);
+        onUpdate({
+          proEmails: [],
+          appDownloadLink: DEFAULT_APP_DOWNLOAD_LINK,
+        });
         return;
       }
-      const data = snap.data() as { proEmails?: unknown };
+      const data = snap.data() as { proEmails?: unknown; appDownloadLink?: unknown };
       const list = Array.isArray(data.proEmails)
         ? Array.from(
             new Set(
@@ -168,13 +211,72 @@ export function subscribeAdminProEmails(
             )
           ).sort((a, b) => a.localeCompare(b))
         : [];
-      onUpdate(list);
+      const link =
+        typeof data.appDownloadLink === 'string' && data.appDownloadLink.trim()
+          ? sanitizeAppDownloadLink(data.appDownloadLink)
+          : DEFAULT_APP_DOWNLOAD_LINK;
+      onUpdate({
+        proEmails: list,
+        appDownloadLink: link,
+      });
     },
     (err) => {
-      onUpdate([]);
+      onUpdate({
+        proEmails: [],
+        appDownloadLink: DEFAULT_APP_DOWNLOAD_LINK,
+      });
       onError?.(err);
     }
   );
+}
+
+/**
+ * Live subscription to Firestore `config/admins` (`proEmails: string[]`).
+ */
+export function subscribeAdminProEmails(
+  onUpdate: (proEmails: string[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  return subscribeAdminConfig((cfg) => onUpdate(cfg.proEmails), onError);
+}
+
+/**
+ * Saves the configurable App Download / Play Store Link in Firestore `config/admins`.
+ * Guarded so only the permanent Root Master Admin can invoke this action.
+ */
+export async function saveAppDownloadLinkToAdmins(
+  rawLink: string,
+  actorEmail?: string | null
+): Promise<string> {
+  if (!isRootMasterAdminEmail(actorEmail)) {
+    throw new Error('Unauthorized: only the Root Master Admin can update the App Download Link.');
+  }
+  const trimmed = rawLink.trim();
+  if (!trimmed) {
+    throw new Error('Please enter a valid App Download or Play Store URL.');
+  }
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let validUrl: string;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Invalid URL protocol');
+    }
+    validUrl = parsed.toString().replace(/\/$/, '');
+  } catch {
+    throw new Error('Please enter a valid URL starting with https:// (e.g. https://my-invoice-831f1.web.app).');
+  }
+
+  await setDoc(
+    getAdminsConfigDocRef(),
+    {
+      appDownloadLink: validUrl,
+      updatedBy: normalizeEmail(actorEmail),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  return validUrl;
 }
 
 /**

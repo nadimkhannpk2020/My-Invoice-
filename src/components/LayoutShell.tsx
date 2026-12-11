@@ -803,16 +803,16 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
       >
         <div className="flex flex-col gap-4 pb-6">
           {sharedFirms.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11.5px] font-bold uppercase tracking-wider text-light-primary dark:text-dark-primary flex items-center gap-1.5">
+            <div className="p-3 rounded-2xl bg-emerald-50/85 dark:bg-emerald-950/30 border-2 border-emerald-400/75 dark:border-emerald-600/60 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11.5px] font-bold uppercase tracking-wider text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                     group
                   </span>
                   <span>Shared With Me</span>
                 </span>
-                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                  Live Cloud Sync
+                <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wide">
+                  Assigned · Live Sync
                 </span>
               </div>
               <div className="flex flex-col gap-2">
@@ -821,10 +821,10 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                   const badgeText = access.role.toUpperCase();
                   const badgeCls =
                     access.role === 'owner'
-                      ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200'
+                      ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200'
                       : access.role === 'editor'
-                        ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/50 dark:text-blue-200'
-                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200';
+                        ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200'
+                        : 'bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200';
                   return (
                     <button
                       key={access.workspaceKey}
@@ -836,8 +836,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                       }}
                       className={`w-full p-3 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${
                         isCurrent
-                          ? 'bg-light-primary/10 border-light-primary dark:border-dark-primary'
-                          : 'bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary/60'
+                          ? 'bg-white dark:bg-dark-surface-container-low border-2 border-emerald-600 dark:border-emerald-400 shadow-xs'
+                          : 'bg-white/90 dark:bg-dark-surface-container border-emerald-300/80 dark:border-emerald-700/60 hover:border-emerald-500'
                       }`}
                     >
                       <div className="min-w-0">
@@ -853,7 +853,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                           {badgeText}
                         </span>
                         {isCurrent && (
-                          <span className="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">
+                          <span className="material-symbols-outlined text-[18px] text-emerald-600 dark:text-emerald-400" aria-hidden="true">
                             check_circle
                           </span>
                         )}

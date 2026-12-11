@@ -65,9 +65,11 @@ import {
   addProEmailToAdmins,
   buildSharedWorkspaceKey,
   computeUserEntitlements,
+  DEFAULT_APP_DOWNLOAD_LINK,
   fetchSharedFirmsForMember,
   removeProEmailFromAdmins,
-  subscribeAdminProEmails,
+  saveAppDownloadLinkToAdmins,
+  subscribeAdminConfig,
   subscribeSharedFirmsForMember,
   syncSharedAccessFirmProfile,
 } from '../services/accessControlService';
@@ -94,8 +96,10 @@ interface AppContextValue {
   sharedFirms: Array<{ firm: FirmProfile; access: FirmAccessDescriptor }>;
   entitlements: UserEntitlements;
   adminProEmails: string[];
+  appDownloadLink: string;
   grantProEmail: (email: string) => Promise<void>;
   revokeProEmail: (email: string) => Promise<void>;
+  updateAppDownloadLink: (link: string) => Promise<void>;
   isPharmacy: boolean;
   itemLabel: string;
   itemNameLabel: string;
@@ -521,8 +525,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastPushedFirmFpsRef = useRef<Record<string, string>>({});
   const pushDebounceRef = useRef<number | null>(null);
 
-  // Dynamic Super Admin (config/admins.proEmails) & Multi-User Shared Firms state
+  // Dynamic Super Admin (config/admins.proEmails & appDownloadLink) & Multi-User Shared Firms state
   const [adminProEmails, setAdminProEmails] = useState<string[]>([]);
+  const [appDownloadLink, setAppDownloadLink] = useState<string>(DEFAULT_APP_DOWNLOAD_LINK);
   const [sharedAccessRecords, setSharedAccessRecords] = useState<SharedAccessRecord[]>([]);
   const [sharedWorkspaces, setSharedWorkspaces] = useState<Record<string, FirmWorkspaceData>>({});
   const lastPushedSharedFirmFpsRef = useRef<Record<string, string>>({});
@@ -699,6 +704,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       setCloudSyncState('local');
       setCloudSyncError(null);
+      userExplicitlyPickedOwnFirmRef.current = false;
+      setActiveFirmIdState((prev) => (prev.startsWith('shared__') ? firms[0]?.id || 'firm-1' : prev));
       return;
     }
 
@@ -743,34 +750,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hasOwnCloudDataRef.current = !untouchedDefault;
           applyHydratedCloudState(loaded.payload);
 
-          // If the user previously selected a shared firm OR their own account is still untouched default, open shared firm!
-          const matchingSavedShared =
-            savedActiveFirmForUid && savedActiveFirmForUid.startsWith('shared__')
-              ? externalShared.find(
-                  (r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === savedActiveFirmForUid
-                )
-              : undefined;
-
-          if (matchingSavedShared) {
-            setActiveFirmIdState(savedActiveFirmForUid!);
-          } else if (untouchedDefault && externalShared.length > 0 && !savedActiveFirmForUid) {
-            const firstShared = externalShared[0];
-            const targetKey = buildSharedWorkspaceKey(firstShared.ownerUid, firstShared.firmId);
+          // Whenever the logged-in user has 1+ shared firms in sharedAccess, auto-open the shared firm immediately
+          if (externalShared.length > 0) {
+            const preferredShared =
+              (savedActiveFirmForUid && savedActiveFirmForUid.startsWith('shared__')
+                ? externalShared.find(
+                    (r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === savedActiveFirmForUid
+                  )
+                : undefined) || externalShared[0];
+            const targetKey = buildSharedWorkspaceKey(
+              preferredShared.ownerUid,
+              preferredShared.firmId
+            );
             setActiveFirmIdState(targetKey);
+            setScreen('dashboard');
             try {
               localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`, targetKey);
             } catch {
               // ignore
             }
             showToast(
-              `Opened shared firm "${firstShared.firmName}" (${firstShared.role.toUpperCase()})`
+              `Opened shared firm "${preferredShared.firmName}" (${preferredShared.role.toUpperCase()})`
             );
           }
 
           cloudHydratedUidRef.current = uid;
           setLastCloudSyncAt(formatSyncTime());
           setCloudSyncState(loaded.fromCache && !navigator.onLine ? 'offline-pending' : 'synced');
-          if (!untouchedDefault || externalShared.length === 0) {
+          if (externalShared.length === 0) {
             showToast(`Synced cloud data for ${email || 'your account'}`);
           }
         } else {
@@ -800,6 +807,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             recordSyncedFingerprints(baseLocalState);
             cloudHydratedUidRef.current = uid;
             setActiveFirmIdState(targetKey);
+            setScreen('dashboard');
             try {
               localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`, targetKey);
             } catch {
@@ -1055,14 +1063,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     triggerHaptic('warning');
   };
 
-  // Subscribe to Firestore `config/admins` (proEmails) whenever a user is signed in
+  // Subscribe to Firestore `config/admins` (proEmails + appDownloadLink) whenever a user is signed in
   useEffect(() => {
     if (!user) {
       setAdminProEmails([]);
+      setAppDownloadLink(DEFAULT_APP_DOWNLOAD_LINK);
       return;
     }
-    const unsub = subscribeAdminProEmails((emails) => {
-      setAdminProEmails(emails);
+    const unsub = subscribeAdminConfig((cfg) => {
+      setAdminProEmails(cfg.proEmails);
+      setAppDownloadLink(cfg.appDownloadLink || DEFAULT_APP_DOWNLOAD_LINK);
     });
     return () => unsub();
   }, [user]);
@@ -1146,6 +1156,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (email: string) => {
       const removed = await removeProEmailFromAdmins(email, user?.email);
       showToast(`Removed ${removed} from Lifetime Pro list`);
+    },
+    [user?.email]
+  );
+
+  const updateAppDownloadLink = useCallback(
+    async (link: string) => {
+      const saved = await saveAppDownloadLinkToAdmins(link, user?.email);
+      setAppDownloadLink(saved);
+      showToast('App Download Link saved');
     },
     [user?.email]
   );
@@ -1242,25 +1261,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {
         // ignore
       }
-      const savedMatch =
-        savedForUid && savedForUid.startsWith('shared__')
+      const preferredEntry =
+        (savedForUid && savedForUid.startsWith('shared__')
           ? sharedFirms.find((entry) => entry.access.workspaceKey === savedForUid)
-          : undefined;
-      if (savedMatch) {
-        setActiveFirmIdState(savedMatch.access.workspaceKey);
-        return;
-      }
-      if (!hasOwnCloudDataRef.current) {
-        const firstShared = sharedFirms[0];
-        setActiveFirmIdState(firstShared.access.workspaceKey);
-        try {
-          localStorage.setItem(
-            `${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`,
-            firstShared.access.workspaceKey
-          );
-        } catch {
-          // ignore
-        }
+          : undefined) || sharedFirms[0];
+      setActiveFirmIdState(preferredEntry.access.workspaceKey);
+      try {
+        localStorage.setItem(
+          `${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`,
+          preferredEntry.access.workspaceKey
+        );
+      } catch {
+        // ignore
       }
     }
   }, [user, sharedFirms, sharedAccessRecords.length, activeFirmId, firms]);
@@ -2839,8 +2851,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sharedFirms,
         entitlements,
         adminProEmails,
+        appDownloadLink,
         grantProEmail,
         revokeProEmail,
+        updateAppDownloadLink,
         isPharmacy,
         itemLabel,
         itemNameLabel,

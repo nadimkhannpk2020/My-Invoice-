@@ -44548,6 +44548,30 @@ function subscribeSharedFirmWorkspace(ownerUid, firmId, clientId, callbacks) {
 * the hidden Super Admin Console UI and manage Firestore `config/admins`.
 */
 var ROOT_MASTER_ADMIN_EMAIL = "nadimkhannpk2020@gmail.com";
+var DEFAULT_APP_DOWNLOAD_LINK = "https://my-invoice-831f1.web.app";
+function sanitizeAppDownloadLink(raw) {
+	const trimmed = (raw || "").trim();
+	if (!trimmed) return DEFAULT_APP_DOWNLOAD_LINK;
+	const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+	try {
+		const parsed = new URL(candidate);
+		if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.toString().replace(/\/$/, "");
+	} catch {}
+	return DEFAULT_APP_DOWNLOAD_LINK;
+}
+function buildWhatsAppTeamInviteUrl(params) {
+	const cleanEmail = normalizeEmail(params.memberEmail);
+	const roleLabel = params.role.toUpperCase();
+	const firmName = (params.firmName || "MY INVOICE").trim();
+	const appLink = sanitizeAppDownloadLink(params.appDownloadLink);
+	const message = [
+		`Hello! You have been granted *${roleLabel}* access to *${firmName}* on *MY INVOICE*.`,
+		`Registered Gmail: ${cleanEmail}`,
+		`App Link: ${appLink}`,
+		`Steps: Open the link / install MY INVOICE and tap "Continue with Google" using ${cleanEmail} to automatically open ${firmName}.`
+	].join("\n");
+	return `https://wa.me/?text=${encodeURIComponent(message)}`;
+}
 function normalizeEmail(email) {
 	return (email || "").trim().toLowerCase();
 }
@@ -44624,21 +44648,54 @@ function stripUndefinedDeep(value) {
 	return value;
 }
 /**
-* Live subscription to Firestore `config/admins` (`proEmails: string[]`).
-* Gracefully degrades to [] if document does not exist yet or rules restrict reads.
+* Live subscription to Firestore `config/admins` (`proEmails` + `appDownloadLink`).
+* Gracefully degrades to defaults if document does not exist yet or rules restrict reads.
 */
-function subscribeAdminProEmails(onUpdate, onError) {
+function subscribeAdminConfig(onUpdate, onError) {
 	return onSnapshot(getAdminsConfigDocRef(), (snap) => {
 		if (!snap.exists()) {
-			onUpdate([]);
+			onUpdate({
+				proEmails: [],
+				appDownloadLink: DEFAULT_APP_DOWNLOAD_LINK
+			});
 			return;
 		}
 		const data = snap.data();
-		onUpdate(Array.isArray(data.proEmails) ? Array.from(new Set(data.proEmails.filter((item) => typeof item === "string").map((e) => normalizeEmail(e)).filter(Boolean))).sort((a, b) => a.localeCompare(b)) : []);
+		onUpdate({
+			proEmails: Array.isArray(data.proEmails) ? Array.from(new Set(data.proEmails.filter((item) => typeof item === "string").map((e) => normalizeEmail(e)).filter(Boolean))).sort((a, b) => a.localeCompare(b)) : [],
+			appDownloadLink: typeof data.appDownloadLink === "string" && data.appDownloadLink.trim() ? sanitizeAppDownloadLink(data.appDownloadLink) : DEFAULT_APP_DOWNLOAD_LINK
+		});
 	}, (err) => {
-		onUpdate([]);
+		onUpdate({
+			proEmails: [],
+			appDownloadLink: DEFAULT_APP_DOWNLOAD_LINK
+		});
 		onError?.(err);
 	});
+}
+/**
+* Saves the configurable App Download / Play Store Link in Firestore `config/admins`.
+* Guarded so only the permanent Root Master Admin can invoke this action.
+*/
+async function saveAppDownloadLinkToAdmins(rawLink, actorEmail) {
+	if (!isRootMasterAdminEmail(actorEmail)) throw new Error("Unauthorized: only the Root Master Admin can update the App Download Link.");
+	const trimmed = rawLink.trim();
+	if (!trimmed) throw new Error("Please enter a valid App Download or Play Store URL.");
+	const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+	let validUrl;
+	try {
+		const parsed = new URL(candidate);
+		if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error("Invalid URL protocol");
+		validUrl = parsed.toString().replace(/\/$/, "");
+	} catch {
+		throw new Error("Please enter a valid URL starting with https:// (e.g. https://my-invoice-831f1.web.app).");
+	}
+	await setDoc(getAdminsConfigDocRef(), {
+		appDownloadLink: validUrl,
+		updatedBy: normalizeEmail(actorEmail),
+		updatedAt: serverTimestamp()
+	}, { merge: true });
+	return validUrl;
 }
 /**
 * Adds an email address to Firestore `config/admins.proEmails` for instant Lifetime Pro access.
@@ -45081,6 +45138,7 @@ var AppProvider = ({ children }) => {
 	const lastPushedFirmFpsRef = (0, import_react.useRef)({});
 	const pushDebounceRef = (0, import_react.useRef)(null);
 	const [adminProEmails, setAdminProEmails] = (0, import_react.useState)([]);
+	const [appDownloadLink, setAppDownloadLink] = (0, import_react.useState)(DEFAULT_APP_DOWNLOAD_LINK);
 	const [sharedAccessRecords, setSharedAccessRecords] = (0, import_react.useState)([]);
 	const [sharedWorkspaces, setSharedWorkspaces] = (0, import_react.useState)({});
 	const lastPushedSharedFirmFpsRef = (0, import_react.useRef)({});
@@ -45201,6 +45259,8 @@ var AppProvider = ({ children }) => {
 			}
 			setCloudSyncState("local");
 			setCloudSyncError(null);
+			userExplicitlyPickedOwnFirmRef.current = false;
+			setActiveFirmIdState((prev) => prev.startsWith("shared__") ? firms[0]?.id || "firm-1" : prev);
 			return;
 		}
 		let cancelled = false;
@@ -45228,20 +45288,20 @@ var AppProvider = ({ children }) => {
 					const untouchedDefault = isUntouchedDefaultAccount(loaded.payload);
 					hasOwnCloudDataRef.current = !untouchedDefault;
 					applyHydratedCloudState(loaded.payload);
-					if (savedActiveFirmForUid && savedActiveFirmForUid.startsWith("shared__") ? externalShared.find((r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === savedActiveFirmForUid) : void 0) setActiveFirmIdState(savedActiveFirmForUid);
-					else if (untouchedDefault && externalShared.length > 0 && !savedActiveFirmForUid) {
-						const firstShared = externalShared[0];
-						const targetKey = buildSharedWorkspaceKey(firstShared.ownerUid, firstShared.firmId);
+					if (externalShared.length > 0) {
+						const preferredShared = (savedActiveFirmForUid && savedActiveFirmForUid.startsWith("shared__") ? externalShared.find((r) => buildSharedWorkspaceKey(r.ownerUid, r.firmId) === savedActiveFirmForUid) : void 0) || externalShared[0];
+						const targetKey = buildSharedWorkspaceKey(preferredShared.ownerUid, preferredShared.firmId);
 						setActiveFirmIdState(targetKey);
+						setScreen("dashboard");
 						try {
 							localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`, targetKey);
 						} catch {}
-						showToast(`Opened shared firm "${firstShared.firmName}" (${firstShared.role.toUpperCase()})`);
+						showToast(`Opened shared firm "${preferredShared.firmName}" (${preferredShared.role.toUpperCase()})`);
 					}
 					cloudHydratedUidRef.current = uid;
 					setLastCloudSyncAt(formatSyncTime());
 					setCloudSyncState(loaded.fromCache && !navigator.onLine ? "offline-pending" : "synced");
-					if (!untouchedDefault || externalShared.length === 0) showToast(`Synced cloud data for ${email || "your account"}`);
+					if (externalShared.length === 0) showToast(`Synced cloud data for ${email || "your account"}`);
 				} else {
 					hasOwnCloudDataRef.current = false;
 					const isDifferentAccountOnDevice = Boolean(prevUid && prevUid !== uid);
@@ -45253,6 +45313,7 @@ var AppProvider = ({ children }) => {
 						recordSyncedFingerprints(baseLocalState);
 						cloudHydratedUidRef.current = uid;
 						setActiveFirmIdState(targetKey);
+						setScreen("dashboard");
 						try {
 							localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${uid}`, targetKey);
 						} catch {}
@@ -45459,10 +45520,12 @@ var AppProvider = ({ children }) => {
 	(0, import_react.useEffect)(() => {
 		if (!user) {
 			setAdminProEmails([]);
+			setAppDownloadLink(DEFAULT_APP_DOWNLOAD_LINK);
 			return;
 		}
-		const unsub = subscribeAdminProEmails((emails) => {
-			setAdminProEmails(emails);
+		const unsub = subscribeAdminConfig((cfg) => {
+			setAdminProEmails(cfg.proEmails);
+			setAppDownloadLink(cfg.appDownloadLink || "https://my-invoice-831f1.web.app");
 		});
 		return () => unsub();
 	}, [user]);
@@ -45520,6 +45583,11 @@ var AppProvider = ({ children }) => {
 	const revokeProEmail = (0, import_react.useCallback)(async (email) => {
 		const removed = await removeProEmailFromAdmins(email, user?.email);
 		showToast(`Removed ${removed} from Lifetime Pro list`);
+	}, [user?.email]);
+	const updateAppDownloadLink = (0, import_react.useCallback)(async (link) => {
+		const saved = await saveAppDownloadLinkToAdmins(link, user?.email);
+		setAppDownloadLink(saved);
+		showToast("App Download Link saved");
 	}, [user?.email]);
 	const ownedFirmEntries = (0, import_react.useMemo)(() => firms.map((firm) => ({
 		firm,
@@ -45594,18 +45662,11 @@ var AppProvider = ({ children }) => {
 			try {
 				savedForUid = localStorage.getItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`);
 			} catch {}
-			const savedMatch = savedForUid && savedForUid.startsWith("shared__") ? sharedFirms.find((entry) => entry.access.workspaceKey === savedForUid) : void 0;
-			if (savedMatch) {
-				setActiveFirmIdState(savedMatch.access.workspaceKey);
-				return;
-			}
-			if (!hasOwnCloudDataRef.current) {
-				const firstShared = sharedFirms[0];
-				setActiveFirmIdState(firstShared.access.workspaceKey);
-				try {
-					localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`, firstShared.access.workspaceKey);
-				} catch {}
-			}
+			const preferredEntry = (savedForUid && savedForUid.startsWith("shared__") ? sharedFirms.find((entry) => entry.access.workspaceKey === savedForUid) : void 0) || sharedFirms[0];
+			setActiveFirmIdState(preferredEntry.access.workspaceKey);
+			try {
+				localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`, preferredEntry.access.workspaceKey);
+			} catch {}
 		}
 	}, [
 		user,
@@ -46812,8 +46873,10 @@ var AppProvider = ({ children }) => {
 			sharedFirms,
 			entitlements,
 			adminProEmails,
+			appDownloadLink,
 			grantProEmail,
 			revokeProEmail,
+			updateAppDownloadLink,
 			isPharmacy,
 			itemLabel,
 			itemNameLabel,
@@ -48641,26 +48704,26 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 					className: "flex flex-col gap-4 pb-6",
 					children: [
 						sharedFirms.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex flex-col gap-2",
+							className: "p-3 rounded-2xl bg-emerald-50/85 dark:bg-emerald-950/30 border-2 border-emerald-400/75 dark:border-emerald-600/60 flex flex-col gap-2.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center justify-between",
+								className: "flex items-center justify-between gap-2",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-									className: "text-[11.5px] font-bold uppercase tracking-wider text-light-primary dark:text-dark-primary flex items-center gap-1.5",
+									className: "text-[11.5px] font-bold uppercase tracking-wider text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "material-symbols-outlined text-[16px]",
 										"aria-hidden": "true",
 										children: "group"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Shared With Me" })]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[11px] font-semibold text-emerald-700 dark:text-emerald-400",
-									children: "Live Cloud Sync"
+									className: "px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wide",
+									children: "Assigned · Live Sync"
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "flex flex-col gap-2",
 								children: sharedFirms.map(({ firm, access }) => {
 									const isCurrent = access.workspaceKey === activeFirmId;
 									const badgeText = access.role.toUpperCase();
-									const badgeCls = access.role === "owner" ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200" : access.role === "editor" ? "bg-blue-100 text-blue-900 dark:bg-blue-900/50 dark:text-blue-200" : "bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200";
+									const badgeCls = access.role === "owner" ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200" : access.role === "editor" ? "bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200" : "bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200";
 									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										onClick: () => {
@@ -48668,7 +48731,7 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 											setActiveFirm(access.workspaceKey);
 											setFirmSwitcherOpen(false);
 										},
-										className: `w-full p-3 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${isCurrent ? "bg-light-primary/10 border-light-primary dark:border-dark-primary" : "bg-light-surface-container-low dark:bg-dark-surface-container border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary/60"}`,
+										className: `w-full p-3 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${isCurrent ? "bg-white dark:bg-dark-surface-container-low border-2 border-emerald-600 dark:border-emerald-400 shadow-xs" : "bg-white/90 dark:bg-dark-surface-container border-emerald-300/80 dark:border-emerald-700/60 hover:border-emerald-500"}`,
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "min-w-0",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
@@ -48684,7 +48747,7 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 												className: `px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeCls}`,
 												children: badgeText
 											}), isCurrent && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary",
+												className: "material-symbols-outlined text-[18px] text-emerald-600 dark:text-emerald-400",
 												"aria-hidden": "true",
 												children: "check_circle"
 											})]
@@ -48923,13 +48986,139 @@ var BusinessSelectionView = () => {
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", {
 				className: "flex-1 w-full max-w-[440px] md:max-w-[960px] mx-auto px-4 md:px-6 py-6 flex flex-col gap-5",
 				children: [
+					sharedFirms.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+						className: "p-4 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/25 border-2 border-emerald-400/70 dark:border-emerald-600/60 flex flex-col gap-3.5 shadow-sm",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "flex flex-wrap items-center justify-between gap-2",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "w-8 h-8 rounded-lg bg-emerald-600 text-white inline-flex items-center justify-center shrink-0",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[19px]",
+										"aria-hidden": "true",
+										children: "group"
+									})
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2 flex-wrap",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+										className: "font-headline text-title-lg text-emerald-950 dark:text-emerald-100 leading-tight",
+										children: "Shared With Me"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10.5px] font-bold uppercase tracking-wide shadow-xs",
+										children: "Assigned Firm · Auto-Synced"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+									className: "text-[12px] text-emerald-900/80 dark:text-emerald-200/80",
+									children: [
+										sharedFirms.length,
+										" ",
+										sharedFirms.length === 1 ? "business" : "businesses",
+										" shared with your account · Live Cloud Sync"
+									]
+								})] })]
+							})
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch",
+							children: sharedFirms.map(({ firm, access }) => {
+								const isActive = access.workspaceKey === activeFirmId;
+								const roleLabel = access.role === "owner" ? "OWNER" : access.role === "editor" ? "EDITOR" : "VIEWER";
+								const roleBadgeClass = access.role === "owner" ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200" : access.role === "editor" ? "bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200" : "bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200";
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+									className: `p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${isActive ? "border-2 border-emerald-600 dark:border-emerald-400 shadow-sm" : "border border-emerald-300/80 dark:border-emerald-700/60"}`,
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex flex-col gap-3",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
+											className: "flex items-start justify-between gap-3",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex items-center gap-3 min-w-0",
+												children: [firm.logoDataUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "w-11 h-11 rounded-md bg-white border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center p-1 shrink-0 overflow-hidden",
+													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+														src: firm.logoDataUrl,
+														alt: `${firm.name} logo`,
+														className: "w-full h-full object-contain"
+													})
+												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: `w-11 h-11 rounded-md flex items-center justify-center font-headline text-title-lg shrink-0 ${isActive ? "bg-emerald-600 text-white" : "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200"}`,
+													children: firm.initials
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "min-w-0",
+													children: [
+														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+															className: "font-body text-label-sm text-emerald-700 dark:text-emerald-400 font-semibold",
+															children: ["Shared Firm · ", firm.businessType]
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+															className: "font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface leading-snug truncate",
+															children: firm.name
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+															className: "font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
+															children: access.ownerEmail ? `By ${access.ownerEmail}` : `Owner: ${firm.owner}`
+														})
+													]
+												})]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex flex-col items-end gap-1 shrink-0",
+												children: [isActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "px-2 py-0.5 rounded bg-emerald-600 text-white font-body text-label-sm font-bold",
+													children: "Active"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: `px-2 py-0.5 rounded text-[10.5px] font-bold ${roleBadgeClass}`,
+													children: roleLabel
+												})]
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "grid grid-cols-2 gap-2.5 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+												children: "GSTIN"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all",
+												children: firm.gstin || "Unregistered"
+											})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+												children: "Permissions"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-body text-body-sm text-light-on-surface dark:text-dark-on-surface",
+												children: access.role === "owner" ? "Full Access" : access.role === "editor" ? "Create & Edit" : "View & Export Only"
+											})] })]
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", {
+										className: "flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[15px]",
+												"aria-hidden": "true",
+												children: "cloud_done"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Cloud Sync" })]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => {
+												setActiveFirm(access.workspaceKey);
+												navigate("dashboard");
+											},
+											className: `inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${isActive ? "bg-emerald-600 text-white" : "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary"}`,
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isActive ? "Open Dashboard" : "Switch to Firm" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-title-md",
+												"aria-hidden": "true",
+												children: "arrow_forward"
+											})]
+										})]
+									})]
+								}, access.workspaceKey);
+							})
+						})]
+					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-wrap items-center justify-between gap-2",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
 								className: "font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface",
-								children: t("Select Business Profile", "व्यापार प्रोफ़ाइल चुनें")
+								children: sharedFirms.length > 0 ? t("My Personal Firms", "मेरी व्यक्तिगत फ़र्में") : t("Select Business Profile", "व्यापार प्रोफ़ाइल चुनें")
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-center gap-2",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -49113,123 +49302,6 @@ var BusinessSelectionView = () => {
 								"aria-hidden": "true",
 								children: "add_circle"
 							})]
-						})]
-					}),
-					sharedFirms.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-						className: "flex flex-col gap-3 pt-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center justify-between gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-2",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-light-primary dark:text-dark-primary text-[22px]",
-									"aria-hidden": "true",
-									children: "group"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-									className: "font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface",
-									children: "Shared With Me"
-								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "text-label-sm text-light-secondary dark:text-dark-secondary font-medium",
-								children: [
-									sharedFirms.length,
-									" Shared ",
-									sharedFirms.length === 1 ? "Firm" : "Firms",
-									" · Live Sync"
-								]
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch",
-							children: sharedFirms.map(({ firm, access }) => {
-								const isActive = access.workspaceKey === activeFirmId;
-								const roleLabel = access.role === "owner" ? "OWNER" : access.role === "editor" ? "EDITOR" : "VIEWER";
-								const roleBadgeClass = access.role === "owner" ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" : access.role === "editor" ? "bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300";
-								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
-									className: `p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${isActive ? "border-2 border-light-primary dark:border-dark-primary shadow-sm" : "border border-light-outline-variant dark:border-dark-outline-variant"}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex flex-col gap-3",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
-											className: "flex items-start justify-between gap-3",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex items-center gap-3 min-w-0",
-												children: [firm.logoDataUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-													className: "w-11 h-11 rounded-md bg-white border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center p-1 shrink-0 overflow-hidden",
-													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-														src: firm.logoDataUrl,
-														alt: `${firm.name} logo`,
-														className: "w-full h-full object-contain"
-													})
-												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-													className: `w-11 h-11 rounded-md flex items-center justify-center font-headline text-title-lg shrink-0 ${isActive ? "bg-light-primary text-light-on-primary" : "bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container"}`,
-													children: firm.initials
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													className: "min-w-0",
-													children: [
-														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-															className: "font-body text-label-sm text-light-secondary dark:text-dark-secondary",
-															children: ["Shared Firm · ", firm.businessType]
-														}),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-															className: "font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface leading-snug truncate",
-															children: firm.name
-														}),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-															className: "font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
-															children: access.ownerEmail ? `By ${access.ownerEmail}` : `Owner: ${firm.owner}`
-														})
-													]
-												})]
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex flex-col items-end gap-1 shrink-0",
-												children: [isActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm",
-													children: "Active"
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: `px-2 py-0.5 rounded text-[10.5px] font-bold ${roleBadgeClass}`,
-													children: roleLabel
-												})]
-											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "grid grid-cols-2 gap-2.5 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
-												children: "GSTIN"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all",
-												children: firm.gstin || "Unregistered"
-											})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
-												children: "Permissions"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "font-body text-body-sm text-light-on-surface dark:text-dark-on-surface",
-												children: access.role === "owner" ? "Full Access" : access.role === "editor" ? "Create & Edit" : "View & Export Only"
-											})] })]
-										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", {
-										className: "flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "material-symbols-outlined text-[15px]",
-												"aria-hidden": "true",
-												children: "cloud_done"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Cloud Sync" })]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-											type: "button",
-											onClick: () => {
-												setActiveFirm(access.workspaceKey);
-												navigate("dashboard");
-											},
-											className: `inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${isActive ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container"}`,
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isActive ? "Open Dashboard" : "Switch to Firm" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "material-symbols-outlined text-title-md",
-												"aria-hidden": "true",
-												children: "arrow_forward"
-											})]
-										})]
-									})]
-								}, access.workspaceKey);
-							})
 						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -65902,11 +65974,11 @@ var init_preload_helper = __esmMin((() => {
 }));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
 init_preload_helper();
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-wCLNeJ-D.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-DKMo5hUj.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/share/dist/esm/index.js
 init_preload_helper();
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-DEnOsRIR.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-OkGMynYO.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@babel/runtime/helpers/esm/typeof.js
 function _typeof(o) {
 	"@babel/helpers - typeof";
@@ -80162,14 +80234,14 @@ var init_jspdf_es_min = __esmMin((() => {
 		}, t.loadImageFile = t.loadFile;
 	}(E.API), function(e) {
 		function r() {
-			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-BUgqyQxD.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-Slez8zIn.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
 			}));
 		}
 		function i() {
-			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-C837X5Sd.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-CGwlw1CV.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load dompurify: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -81527,7 +81599,7 @@ var init_jspdf_es_min = __esmMin((() => {
 		* ====================================================================
 		*/
 		function e() {
-			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-Cv5IBwha.js"), [])).catch((function(t) {
+			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-DSC4hFay.js"), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -107477,7 +107549,7 @@ async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
 	const processedUrl = await preprocessImageForOcr(imageDataUrl);
 	onProgress?.(18, "Loading on-device OCR engine...");
 	const { recognize } = await __vitePreload(async () => {
-		const { recognize } = await import("./src-WOceNXOJ.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
+		const { recognize } = await import("./src-ab0deWaD.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
 		return { recognize };
 	}, []);
 	const result = await recognize(processedUrl, "eng", { logger: (m) => {
@@ -124289,9 +124361,31 @@ function roleBadgeClasses(role) {
 	if (role === "editor") return "bg-blue-100 text-blue-900 dark:bg-blue-900/50 dark:text-blue-200";
 	return "bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200";
 }
+async function copyTextToClipboard(text) {
+	try {
+		if (navigator.clipboard && navigator.clipboard.writeText) {
+			await navigator.clipboard.writeText(text);
+			return true;
+		}
+	} catch {}
+	try {
+		const textarea = document.createElement("textarea");
+		textarea.value = text;
+		textarea.setAttribute("readonly", "");
+		textarea.style.position = "fixed";
+		textarea.style.opacity = "0";
+		document.body.appendChild(textarea);
+		textarea.select();
+		const ok = document.execCommand("copy");
+		document.body.removeChild(textarea);
+		return ok;
+	} catch {
+		return false;
+	}
+}
 var TeamAccessSection = () => {
 	const { user, openAuthPrompt } = useAuth();
-	const { activeFirm, activeFirmAccess, activeFirmRole, workspace, showToast } = useApp();
+	const { activeFirm, activeFirmAccess, activeFirmRole, appDownloadLink, workspace, showToast } = useApp();
 	const [members, setMembers] = (0, import_react.useState)([]);
 	const [memberEmail, setMemberEmail] = (0, import_react.useState)("");
 	const [memberRole, setMemberRole] = (0, import_react.useState)("editor");
@@ -124299,10 +124393,15 @@ var TeamAccessSection = () => {
 	const [syncingAll, setSyncingAll] = (0, import_react.useState)(false);
 	const [busyId, setBusyId] = (0, import_react.useState)(null);
 	const [errorMsg, setErrorMsg] = (0, import_react.useState)(null);
+	const [copiedEmail, setCopiedEmail] = (0, import_react.useState)(null);
+	const [recentInvite, setRecentInvite] = (0, import_react.useState)(null);
 	const isFirmOwner = Boolean(user && activeFirmRole === "owner");
 	const targetOwnerUid = activeFirmAccess.isShared ? activeFirmAccess.ownerUid : user?.uid || "";
 	const targetOwnerEmail = activeFirmAccess.isShared ? activeFirmAccess.ownerEmail || user?.email : user?.email;
 	const targetFirmId = activeFirmAccess.firmId;
+	(0, import_react.useEffect)(() => {
+		setRecentInvite(null);
+	}, [targetFirmId]);
 	(0, import_react.useEffect)(() => {
 		if (!isFirmOwner || !targetOwnerUid || !targetFirmId) {
 			setMembers([]);
@@ -124326,6 +124425,15 @@ var TeamAccessSection = () => {
 		if (!targetOwnerUid || !targetFirmId) return;
 		await pushSharedFirmWorkspace(targetOwnerUid, targetFirmId, workspace, SESSION_CLIENT_ID);
 	};
+	const handleCopyEmail = async (email) => {
+		if (await copyTextToClipboard(email)) {
+			setCopiedEmail(email);
+			showToast("Gmail copied!");
+			window.setTimeout(() => {
+				setCopiedEmail((curr) => curr === email ? null : curr);
+			}, 2e3);
+		} else showToast("Unable to copy email");
+	};
 	const handleAddMember = async (e) => {
 		e.preventDefault();
 		if (!user?.uid || !isFirmOwner || !targetOwnerUid) return;
@@ -124342,6 +124450,11 @@ var TeamAccessSection = () => {
 				role: memberRole
 			});
 			setMemberEmail("");
+			setRecentInvite({
+				memberEmail: saved.memberEmail,
+				role: saved.role,
+				firmName: activeFirm.name
+			});
 			showToast(`Shared ${activeFirm.name} with ${saved.memberEmail} (${saved.role.toUpperCase()})`);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Unable to save team member to Firestore";
@@ -124364,6 +124477,11 @@ var TeamAccessSection = () => {
 				memberEmail: member.memberEmail,
 				role: nextRole
 			});
+			if (recentInvite?.memberEmail === member.memberEmail) setRecentInvite({
+				memberEmail: member.memberEmail,
+				role: nextRole,
+				firmName: activeFirm.name
+			});
 			showToast(`Updated ${member.memberEmail} role to ${nextRole.toUpperCase()}`);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Unable to update role";
@@ -124383,6 +124501,7 @@ var TeamAccessSection = () => {
 				firmId: member.firmId,
 				memberEmail: member.memberEmail
 			});
+			if (recentInvite?.memberEmail === member.memberEmail) setRecentInvite(null);
 			showToast(`Removed ${member.memberEmail} from ${activeFirm.name}`);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Unable to remove member";
@@ -124523,12 +124642,58 @@ var TeamAccessSection = () => {
 								className: "material-symbols-outlined text-[18px]",
 								"aria-hidden": "true",
 								children: "person_add"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: saving ? "Saving..." : "Add" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: saving ? "Saving..." : "+ Add" })]
 						})
 					]
 				}), errorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 					className: "text-[12px] font-semibold text-light-error bg-light-error-container/40 px-3 py-2 rounded-lg",
 					children: errorMsg
+				})]
+			}),
+			recentInvite && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				role: "status",
+				className: "p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-400/80 dark:border-emerald-600/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[12px] font-bold text-emerald-950 dark:text-emerald-100",
+						children: "Access granted! Send invite on WhatsApp now:"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "text-[12px] text-emerald-900 dark:text-emerald-200 break-all",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: recentInvite.memberEmail }),
+							" · ",
+							recentInvite.role.toUpperCase()
+						]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-2 shrink-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+						href: buildWhatsAppTeamInviteUrl({
+							memberEmail: recentInvite.memberEmail,
+							role: recentInvite.role,
+							firmName: recentInvite.firmName,
+							appDownloadLink
+						}),
+						target: "_blank",
+						rel: "noopener noreferrer",
+						className: "min-h-[38px] px-3.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-white text-[12px] font-bold inline-flex items-center gap-1.5 shadow-xs",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[17px]",
+							"aria-hidden": "true",
+							children: "chat"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "WhatsApp Invite" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setRecentInvite(null),
+						"aria-label": "Dismiss quick invite banner",
+						className: "w-8 h-8 rounded-lg text-emerald-900 dark:text-emerald-200 hover:bg-emerald-200/50 dark:hover:bg-emerald-900/50 inline-flex items-center justify-center",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[18px]",
+							"aria-hidden": "true",
+							children: "close"
+						})
+					})]
 				})]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -124545,11 +124710,11 @@ var TeamAccessSection = () => {
 				}, opt.value))
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex flex-col gap-2",
+				className: "flex flex-col gap-2.5",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex items-center justify-between text-[11.5px] font-semibold text-light-on-surface-variant",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-						"Shared Members (",
+						"Registered Team Members (",
 						members.length,
 						")"
 					] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Synced live via Firestore sharedAccess" })]
@@ -124561,54 +124726,102 @@ var TeamAccessSection = () => {
 						" yet. Enter a Gmail above to grant OWNER, EDITOR, or VIEWER access."
 					]
 				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex flex-col gap-2",
-					children: members.map((member) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "min-w-0",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-								className: "text-[13px] font-bold text-light-on-surface dark:text-dark-on-surface truncate",
-								children: member.memberEmail
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-								className: "text-[11px] text-light-on-surface-variant",
-								children: ["Live access to ", activeFirm.name]
+					className: "flex flex-col gap-2.5",
+					children: members.map((member) => {
+						const whatsappUrl = buildWhatsAppTeamInviteUrl({
+							memberEmail: member.memberEmail,
+							role: member.role,
+							firmName: activeFirm.name,
+							appDownloadLink
+						});
+						const isCopied = copiedEmail === member.memberEmail;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+							className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/80 dark:border-dark-outline-variant flex flex-col gap-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex flex-wrap items-start justify-between gap-2",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "min-w-0 flex-1 flex flex-col gap-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex flex-wrap items-center gap-1.5",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: `px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${roleBadgeClasses(member.role)}`,
+											children: member.role.toUpperCase()
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "text-[11px] text-light-on-surface-variant",
+											children: ["Registered Gmail · ", activeFirm.name]
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center gap-2 flex-wrap",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-[14px] font-bold text-light-on-surface dark:text-dark-on-surface break-all select-all",
+											children: member.memberEmail
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: (e) => {
+												triggerActionFeedback(e);
+												handleCopyEmail(member.memberEmail);
+											},
+											"aria-label": `Copy ${member.memberEmail}`,
+											title: "Copy Email",
+											className: `min-h-[30px] px-2.5 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 transition-colors shrink-0 ${isCopied ? "bg-emerald-100 border-emerald-400 text-emerald-900 dark:bg-emerald-900/50 dark:border-emerald-600 dark:text-emerald-200" : "bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant dark:border-dark-outline-variant text-light-primary dark:text-dark-primary hover:bg-light-surface-container"}`,
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[15px]",
+												"aria-hidden": "true",
+												children: isCopied ? "check" : "content_copy"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isCopied ? "Copied" : "Copy Email" })]
+										})]
+									})]
+								})
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+									href: whatsappUrl,
+									target: "_blank",
+									rel: "noopener noreferrer",
+									className: "min-h-[38px] px-3.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-white text-[12px] font-bold inline-flex items-center gap-1.5 shadow-xs shrink-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[17px]",
+										"aria-hidden": "true",
+										children: "chat"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "WhatsApp Invite" })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2 shrink-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+										value: member.role,
+										disabled: busyId === member.id,
+										onChange: (e) => handleRoleChange(member, e.target.value),
+										"aria-label": `Change role for ${member.memberEmail}`,
+										className: "h-9 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[12px] font-bold",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+												value: "owner",
+												children: "OWNER"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+												value: "editor",
+												children: "EDITOR"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+												value: "viewer",
+												children: "VIEWER"
+											})
+										]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										disabled: busyId === member.id,
+										onClick: () => handleRemoveMember(member),
+										"aria-label": `Remove ${member.memberEmail}`,
+										className: "h-9 px-2.5 rounded-lg border border-light-error/40 text-light-error hover:bg-light-error-container/30 text-[12px] font-bold inline-flex items-center gap-1 disabled:opacity-50",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-[16px]",
+											"aria-hidden": "true",
+											children: "person_remove"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remove" })]
+									})]
+								})]
 							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-2 shrink-0",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
-								value: member.role,
-								disabled: busyId === member.id,
-								onChange: (e) => handleRoleChange(member, e.target.value),
-								"aria-label": `Change role for ${member.memberEmail}`,
-								className: "h-9 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[12px] font-bold",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "owner",
-										children: "OWNER"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "editor",
-										children: "EDITOR"
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "viewer",
-										children: "VIEWER"
-									})
-								]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								disabled: busyId === member.id,
-								onClick: () => handleRemoveMember(member),
-								"aria-label": `Remove ${member.memberEmail}`,
-								className: "h-9 px-2.5 rounded-lg border border-light-error/40 text-light-error hover:bg-light-error-container/30 text-[12px] font-bold inline-flex items-center gap-1 disabled:opacity-50",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-[16px]",
-									"aria-hidden": "true",
-									children: "person_remove"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remove" })]
-							})]
-						})]
-					}, member.id))
+						}, member.id);
+					})
 				})]
 			})
 		] })]
@@ -124623,11 +124836,18 @@ var TeamAccessSection = () => {
 */
 var SuperAdminConsole = () => {
 	const { user } = useAuth();
-	const { adminProEmails, grantProEmail, revokeProEmail, showToast } = useApp();
+	const { adminProEmails, appDownloadLink, grantProEmail, revokeProEmail, updateAppDownloadLink, showToast } = useApp();
 	const [newEmail, setNewEmail] = (0, import_react.useState)("");
 	const [submitting, setSubmitting] = (0, import_react.useState)(false);
 	const [removingEmail, setRemovingEmail] = (0, import_react.useState)(null);
 	const [errorMsg, setErrorMsg] = (0, import_react.useState)(null);
+	const [linkInput, setLinkInput] = (0, import_react.useState)(appDownloadLink || "https://my-invoice-831f1.web.app");
+	const [savingLink, setSavingLink] = (0, import_react.useState)(false);
+	const [linkErrorMsg, setLinkErrorMsg] = (0, import_react.useState)(null);
+	const [linkSavedNote, setLinkSavedNote] = (0, import_react.useState)(false);
+	(0, import_react.useEffect)(() => {
+		setLinkInput(appDownloadLink || "https://my-invoice-831f1.web.app");
+	}, [appDownloadLink]);
 	if (!isRootMasterAdminEmail(user?.email)) return null;
 	const handleGrantPro = async (e) => {
 		e.preventDefault();
@@ -124661,8 +124881,25 @@ var SuperAdminConsole = () => {
 			setRemovingEmail(null);
 		}
 	};
+	const handleSaveDownloadLink = async (e) => {
+		e.preventDefault();
+		setLinkErrorMsg(null);
+		setLinkSavedNote(false);
+		setSavingLink(true);
+		try {
+			await updateAppDownloadLink(linkInput);
+			setLinkSavedNote(true);
+			window.setTimeout(() => setLinkSavedNote(false), 3e3);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Unable to save App Download Link";
+			setLinkErrorMsg(msg);
+			showToast(msg);
+		} finally {
+			setSavingLink(false);
+		}
+	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-		className: "p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#0F2C59] text-white border border-amber-400/40 shadow-md flex flex-col gap-3.5",
+		className: "p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#0F2C59] text-white border border-amber-400/40 shadow-md flex flex-col gap-4",
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 				className: "flex items-start justify-between gap-2",
@@ -124695,6 +124932,64 @@ var SuperAdminConsole = () => {
 						})]
 					})]
 				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+				onSubmit: handleSaveDownloadLink,
+				className: "p-3 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-2",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							htmlFor: "super-admin-app-download-link",
+							className: "text-[12px] font-bold text-amber-200 flex items-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[16px]",
+								"aria-hidden": "true",
+								children: "link"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "App Download / Play Store Link" })]
+						}), linkSavedNote && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[11px] font-bold text-emerald-300",
+							children: "Saved to Firestore"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-col sm:flex-row gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							id: "super-admin-app-download-link",
+							type: "url",
+							value: linkInput,
+							onChange: (e) => setLinkInput(e.target.value),
+							placeholder: DEFAULT_APP_DOWNLOAD_LINK,
+							className: "flex-1 min-h-[42px] px-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 font-mono text-[12.5px] focus:outline-none focus:ring-2 focus:ring-emerald-300/60",
+							required: true
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "submit",
+							disabled: savingLink,
+							onClick: (e) => triggerActionFeedback(e),
+							className: "min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[17px]",
+								"aria-hidden": "true",
+								children: "save"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: savingLink ? "Saving..." : "Save Link" })]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "text-[11px] text-slate-300 leading-snug",
+						children: [
+							"Stored in ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
+								className: "px-1 py-0.5 rounded bg-white/10 font-mono text-[10.5px]",
+								children: "config/admins.appDownloadLink"
+							}),
+							" and used automatically in all Team WhatsApp Invites."
+						]
+					}),
+					linkErrorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[11.5px] font-semibold text-rose-300",
+						children: linkErrorMsg
+					})
+				]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 				className: "text-[12px] text-slate-200 leading-relaxed",
