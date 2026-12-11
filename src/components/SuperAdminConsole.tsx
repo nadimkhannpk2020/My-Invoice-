@@ -10,7 +10,7 @@ import { triggerActionFeedback } from '../utils/haptics';
 /**
  * Hidden Dynamic Super Admin Console.
  * STRICT VISIBILITY RULE: Renders ONLY when
- * `currentUser?.email?.toLowerCase() === 'nadimkhannnpk2020@gmail.com'`.
+ * `currentUser?.email?.toLowerCase() === 'nadimkhannpk2020@gmail.com'`.
  * Completely invisible (returns null) for all regular users and added Pro users.
  */
 export const SuperAdminConsole: React.FC = () => {

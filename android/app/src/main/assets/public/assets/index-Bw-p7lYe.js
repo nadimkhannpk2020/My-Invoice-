@@ -44514,7 +44514,7 @@ function subscribeSharedFirmWorkspace(ownerUid, firmId, clientId, callbacks) {
 * Permanent Root Master Admin email — the ONLY account allowed to render
 * the hidden Super Admin Console UI and manage Firestore `config/admins`.
 */
-var ROOT_MASTER_ADMIN_EMAIL = "nadimkhannnpk2020@gmail.com";
+var ROOT_MASTER_ADMIN_EMAIL = "nadimkhannpk2020@gmail.com";
 function normalizeEmail(email) {
 	return (email || "").trim().toLowerCase();
 }
@@ -44621,7 +44621,7 @@ async function addProEmailToAdmins(emailToAdd, actorEmail) {
 async function removeProEmailFromAdmins(emailToRemove, actorEmail) {
 	if (!isRootMasterAdminEmail(actorEmail)) throw new Error("Unauthorized: only the Root Master Admin can modify Lifetime Pro access.");
 	const clean = normalizeEmail(emailToRemove);
-	if (clean === "nadimkhannnpk2020@gmail.com") throw new Error("The permanent Root Master Admin account cannot be removed.");
+	if (clean === "nadimkhannpk2020@gmail.com") throw new Error("The permanent Root Master Admin account cannot be removed.");
 	await setDoc(getAdminsConfigDocRef(), {
 		proEmails: arrayRemove(clean),
 		updatedBy: normalizeEmail(actorEmail),
@@ -65537,11 +65537,11 @@ var init_preload_helper = __esmMin((() => {
 }));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
 init_preload_helper();
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-CriRvBd3.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-Ba20K8X0.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/share/dist/esm/index.js
 init_preload_helper();
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-YHtHHXSv.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-0P7MLDZB.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@babel/runtime/helpers/esm/typeof.js
 function _typeof(o) {
 	"@babel/helpers - typeof";
@@ -79797,14 +79797,14 @@ var init_jspdf_es_min = __esmMin((() => {
 		}, t.loadImageFile = t.loadFile;
 	}(E.API), function(e) {
 		function r() {
-			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-D85Kbt34.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-BoeSkEEj.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
 			}));
 		}
 		function i() {
-			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-GzSN0ZV6.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-5ysAijLQ.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load dompurify: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -81162,7 +81162,7 @@ var init_jspdf_es_min = __esmMin((() => {
 		* ====================================================================
 		*/
 		function e() {
-			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-DJaVrjaP.js"), [])).catch((function(t) {
+			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-BcrbQH64.js"), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -107111,7 +107111,7 @@ async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
 	const processedUrl = await preprocessImageForOcr(imageDataUrl);
 	onProgress?.(18, "Loading on-device OCR engine...");
 	const { recognize } = await __vitePreload(async () => {
-		const { recognize } = await import("./src-tHIAxv3o.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
+		const { recognize } = await import("./src-D8wPUipn.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
 		return { recognize };
 	}, []);
 	const result = await recognize(processedUrl, "eng", { logger: (m) => {
@@ -124201,7 +124201,7 @@ var TeamAccessSection = () => {
 /**
 * Hidden Dynamic Super Admin Console.
 * STRICT VISIBILITY RULE: Renders ONLY when
-* `currentUser?.email?.toLowerCase() === 'nadimkhannnpk2020@gmail.com'`.
+* `currentUser?.email?.toLowerCase() === 'nadimkhannpk2020@gmail.com'`.
 * Completely invisible (returns null) for all regular users and added Pro users.
 */
 var SuperAdminConsole = () => {
@@ -124348,7 +124348,7 @@ var SuperAdminConsole = () => {
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "text-[12.5px] font-mono text-white truncate",
 							children: proEmail
-						}), proEmail !== "nadimkhannnpk2020@gmail.com" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						}), proEmail !== "nadimkhannpk2020@gmail.com" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							disabled: removingEmail === proEmail,
 							onClick: () => handleRevokePro(proEmail),

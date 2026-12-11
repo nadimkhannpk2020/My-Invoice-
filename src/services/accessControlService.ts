@@ -25,7 +25,7 @@ import {
  * Permanent Root Master Admin email — the ONLY account allowed to render
  * the hidden Super Admin Console UI and manage Firestore `config/admins`.
  */
-export const ROOT_MASTER_ADMIN_EMAIL = 'nadimkhannnpk2020@gmail.com';
+export const ROOT_MASTER_ADMIN_EMAIL = 'nadimkhannpk2020@gmail.com';
 export const MAX_FREE_FIRMS = 1;
 export const MAX_PRO_FIRMS = 8;
 
