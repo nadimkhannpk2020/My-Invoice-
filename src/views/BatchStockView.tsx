@@ -55,6 +55,7 @@ export const BatchStockView: React.FC = () => {
     setStockFilter,
     adjustBatchStock,
     updateBatchRack,
+    canCreateOrEdit,
     showToast,
   } = useApp();
   const [search, setSearch] = useState('');
@@ -635,23 +636,32 @@ export const BatchStockView: React.FC = () => {
                         {isLow ? 'Low Stock' : 'In Stock'}
                       </span>
                     )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openRackModal(b, effectiveRack);
-                      }}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
-                        effectiveRack
-                          ? 'bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
-                          : 'border-dashed border-light-outline-variant text-light-on-surface-variant hover:border-light-primary hover:text-light-primary'
-                      }`}
-                    >
-                      <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
-                        shelves
+                    {canCreateOrEdit ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openRackModal(b, effectiveRack);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                          effectiveRack
+                            ? 'bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
+                            : 'border-dashed border-light-outline-variant text-light-on-surface-variant hover:border-light-primary hover:text-light-primary'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                          shelves
+                        </span>
+                        <span>{effectiveRack ? `Rack: ${effectiveRack}` : '+ Rack'}</span>
+                      </button>
+                    ) : effectiveRack ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container">
+                        <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                          shelves
+                        </span>
+                        <span>Rack: {effectiveRack}</span>
                       </span>
-                      <span>{effectiveRack ? `Rack: ${effectiveRack}` : '+ Rack'}</span>
-                    </button>
+                    ) : null}
                   </div>
                 </div>
 
@@ -721,34 +731,36 @@ export const BatchStockView: React.FC = () => {
                 </div>
 
                 {/* Dedicated Separate + Add Stock & - Reduce Stock Action Buttons */}
-                <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openStockModal(b, 'add');
-                    }}
-                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-success-container text-on-success-container border border-success/30 text-label-md font-semibold hover:opacity-90 transition-opacity"
-                  >
-                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                      add_circle
-                    </span>
-                    <span>+ Add Stock</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openStockModal(b, 'reduce');
-                    }}
-                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold hover:opacity-90 transition-opacity"
-                  >
-                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                      remove_circle
-                    </span>
-                    <span>− Reduce Stock</span>
-                  </button>
-                </div>
+                {canCreateOrEdit && (
+                  <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openStockModal(b, 'add');
+                      }}
+                      className="min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-success-container text-on-success-container border border-success/30 text-label-md font-semibold hover:opacity-90 transition-opacity"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        add_circle
+                      </span>
+                      <span>+ Add Stock</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openStockModal(b, 'reduce');
+                      }}
+                      className="min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold hover:opacity-90 transition-opacity"
+                    >
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        remove_circle
+                      </span>
+                      <span>− Reduce Stock</span>
+                    </button>
+                  </div>
+                )}
               </article>
             );
           })}
@@ -902,7 +914,7 @@ export const BatchStockView: React.FC = () => {
         fullScreenMobile
         maxWidthClass="max-w-xl"
         stickyFooter={
-          activeDetail && (
+          activeDetail && canCreateOrEdit ? (
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
@@ -948,7 +960,7 @@ export const BatchStockView: React.FC = () => {
                 <span>Rack</span>
               </button>
             </div>
-          )
+          ) : undefined
         }
       >
         {activeDetail && (

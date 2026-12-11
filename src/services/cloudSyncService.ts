@@ -5,6 +5,7 @@ import {
   getDocs,
   onSnapshot,
   serverTimestamp,
+  setDoc,
   Unsubscribe,
   writeBatch,
 } from 'firebase/firestore';
@@ -355,3 +356,59 @@ export function subscribeUserCloudState(
     unsubFirms();
   };
 }
+
+/**
+ * Pushes a single shared firm workspace directly to the owner's primary Firestore path
+ * `users/{ownerUid}/firms/{firmId}` (used only by Owner / Editor roles).
+ */
+export async function pushSharedFirmWorkspace(
+  ownerUid: string,
+  firmId: string,
+  workspace: FirmWorkspaceData,
+  clientId: string = SESSION_CLIENT_ID
+): Promise<number> {
+  const nowMs = Date.now();
+  await setDoc(getFirmDocRef(ownerUid, firmId), {
+    ...stripUndefined(workspace),
+    firmId,
+    updatedAtMs: nowMs,
+    lastWriterClientId: clientId,
+    serverUpdatedAt: serverTimestamp(),
+  });
+  return nowMs;
+}
+
+/**
+ * Subscribes to live two-way updates for a single shared firm stored at
+ * `users/{ownerUid}/firms/{firmId}` so team members always stay synced with the owner.
+ */
+export function subscribeSharedFirmWorkspace(
+  ownerUid: string,
+  firmId: string,
+  clientId: string,
+  callbacks: {
+    onData: (workspace: FirmWorkspaceData, isRemoteEcho: boolean) => void;
+    onMetadataChange?: (info: { fromCache: boolean; hasPendingWrites: boolean }) => void;
+    onError?: (error: Error) => void;
+  }
+): Unsubscribe {
+  return onSnapshot(
+    getFirmDocRef(ownerUid, firmId),
+    { includeMetadataChanges: true },
+    (snap) => {
+      callbacks.onMetadataChange?.({
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      });
+      if (!snap.exists()) return;
+      if (snap.metadata.hasPendingWrites) return;
+      const raw = snap.data() as Record<string, unknown>;
+      const isSameClientEcho = raw.lastWriterClientId === clientId;
+      callbacks.onData(extractWorkspaceData(raw), isSameClientEcho);
+    },
+    (err) => {
+      callbacks.onError?.(err);
+    }
+  );
+}
+

@@ -462,3 +462,41 @@ export interface ScannedPurchaseDraft {
     rackLocation?: string;
   }>;
 }
+
+export type FirmAccessRole = 'owner' | 'editor' | 'viewer';
+export type SubscriptionPlan = 'free' | 'pro';
+
+export interface UserEntitlements {
+  isRootMasterAdmin: boolean;
+  isSuperAdmin: boolean;
+  plan: SubscriptionPlan;
+  maxFreeFirms: number;
+  maxAllowedFirms: number;
+  adsEnabled: boolean;
+  multiUserEnabled: boolean;
+  desktopSyncEnabled: boolean;
+  planLabel: string;
+}
+
+export interface SharedAccessRecord {
+  id: string;
+  memberEmail: string;
+  ownerUid: string;
+  ownerEmail?: string;
+  firmId: string;
+  firmName: string;
+  firmProfile?: FirmProfile;
+  role: FirmAccessRole;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface FirmAccessDescriptor {
+  workspaceKey: string;
+  firmId: string;
+  ownerUid: string;
+  ownerEmail?: string;
+  role: FirmAccessRole;
+  isShared: boolean;
+}
+

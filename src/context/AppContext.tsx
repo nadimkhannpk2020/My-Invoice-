@@ -5,6 +5,8 @@ import {
   ColumnTarget,
   Customer,
   DeliveryChallanRecord,
+  FirmAccessDescriptor,
+  FirmAccessRole,
   FirmIndustryType,
   FirmProfile,
   FirmWorkspaceData,
@@ -19,7 +21,9 @@ import {
   SalesInvoiceRecord,
   ScannedPurchaseDraft,
   ScreenId,
+  SharedAccessRecord,
   Supplier,
+  UserEntitlements,
   VisitingCardRecord,
 } from '../types';
 import {
@@ -52,9 +56,20 @@ import {
   loadUserCloudState,
   pushChangedCloudState,
   pushFullCloudState,
+  pushSharedFirmWorkspace,
   SESSION_CLIENT_ID,
+  subscribeSharedFirmWorkspace,
   subscribeUserCloudState,
 } from '../services/cloudSyncService';
+import {
+  addProEmailToAdmins,
+  buildSharedWorkspaceKey,
+  computeUserEntitlements,
+  removeProEmailFromAdmins,
+  subscribeAdminProEmails,
+  subscribeSharedFirmsForMember,
+  syncSharedAccessFirmProfile,
+} from '../services/accessControlService';
 
 const STORAGE_KEY = 'my_invoice_erp_state_v1';
 
@@ -66,6 +81,18 @@ interface AppContextValue {
   firms: FirmProfile[];
   activeFirmId: string;
   activeFirm: FirmProfile;
+  activeFirmAccess: FirmAccessDescriptor;
+  activeFirmRole: FirmAccessRole;
+  isActiveFirmShared: boolean;
+  canCreateOrEdit: boolean;
+  canDeleteRecords: boolean;
+  canManageFirmSettings: boolean;
+  allAccessibleFirms: Array<{ firm: FirmProfile; access: FirmAccessDescriptor }>;
+  sharedFirms: Array<{ firm: FirmProfile; access: FirmAccessDescriptor }>;
+  entitlements: UserEntitlements;
+  adminProEmails: string[];
+  grantProEmail: (email: string) => Promise<void>;
+  revokeProEmail: (email: string) => Promise<void>;
   isPharmacy: boolean;
   itemLabel: string;
   itemNameLabel: string;
@@ -464,10 +491,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastPushedFirmFpsRef = useRef<Record<string, string>>({});
   const pushDebounceRef = useRef<number | null>(null);
 
+  // Dynamic Super Admin (config/admins.proEmails) & Multi-User Shared Firms state
+  const [adminProEmails, setAdminProEmails] = useState<string[]>([]);
+  const [sharedAccessRecords, setSharedAccessRecords] = useState<SharedAccessRecord[]>([]);
+  const [sharedWorkspaces, setSharedWorkspaces] = useState<Record<string, FirmWorkspaceData>>({});
+  const lastPushedSharedFirmFpsRef = useRef<Record<string, string>>({});
+  const sharedPushTimersRef = useRef<Record<string, number>>({});
+
+  const entitlements: UserEntitlements = useMemo(
+    () => computeUserEntitlements(user?.email, adminProEmails),
+    [user?.email, adminProEmails]
+  );
+
+  // Always keep persisted own-firm activeFirmId pointing to an owned firm so shared firms never leak into personal meta
+  const ownActiveFirmId = useMemo(
+    () => (firms.some((f) => f.id === activeFirmId) ? activeFirmId : firms[0]?.id || 'firm-1'),
+    [firms, activeFirmId]
+  );
+
   const currentPersistedPayload: PersistedState = useMemo(
     () => ({
       firms,
-      activeFirmId,
+      activeFirmId: ownActiveFirmId,
       workspaces,
       darkMode,
       language,
@@ -480,7 +525,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }),
     [
       firms,
-      activeFirmId,
+      ownActiveFirmId,
       workspaces,
       darkMode,
       language,
@@ -865,31 +910,182 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     triggerHaptic('warning');
   };
 
-  const activeFirm = useMemo(
-    () => firms.find((f) => f.id === activeFirmId) || firms[0],
-    [firms, activeFirmId]
+  // Subscribe to Firestore `config/admins` (proEmails) whenever a user is signed in
+  useEffect(() => {
+    if (!user) {
+      setAdminProEmails([]);
+      return;
+    }
+    const unsub = subscribeAdminProEmails((emails) => {
+      setAdminProEmails(emails);
+    });
+    return () => unsub();
+  }, [user]);
+
+  // Subscribe to Firestore `sharedAccess` for firms shared WITH this user's email
+  useEffect(() => {
+    if (!user?.email) {
+      setSharedAccessRecords([]);
+      setSharedWorkspaces({});
+      lastPushedSharedFirmFpsRef.current = {};
+      return;
+    }
+    const unsub = subscribeSharedFirmsForMember(user.email, (records) => {
+      setSharedAccessRecords(records);
+    });
+    return () => unsub();
+  }, [user?.email]);
+
+  // Subscribe live to each shared firm's workspace at `users/{ownerUid}/firms/{firmId}`
+  useEffect(() => {
+    if (!user || sharedAccessRecords.length === 0) return;
+
+    const unsubs: Array<() => void> = [];
+    for (const rec of sharedAccessRecords) {
+      if (rec.ownerUid === user.uid) continue;
+      const wsKey = buildSharedWorkspaceKey(rec.ownerUid, rec.firmId);
+      const unsub = subscribeSharedFirmWorkspace(rec.ownerUid, rec.firmId, SESSION_CLIENT_ID, {
+        onData: (ws, isSameClientEcho) => {
+          if (isSameClientEcho && lastPushedSharedFirmFpsRef.current[wsKey]) return;
+          lastPushedSharedFirmFpsRef.current[wsKey] = JSON.stringify(ws);
+          setSharedWorkspaces((prev) => ({
+            ...prev,
+            [wsKey]: ws,
+          }));
+          setLastCloudSyncAt(formatSyncTime());
+        },
+        onError: () => {
+          // Graceful degradation if owner revoked access or offline
+        },
+      });
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [user, sharedAccessRecords]);
+
+  const grantProEmail = useCallback(
+    async (email: string) => {
+      const added = await addProEmailToAdmins(email, user?.email);
+      showToast(`Granted Lifetime Pro access to ${added}`);
+    },
+    [user?.email]
   );
+
+  const revokeProEmail = useCallback(
+    async (email: string) => {
+      const removed = await removeProEmailFromAdmins(email, user?.email);
+      showToast(`Removed ${removed} from Lifetime Pro list`);
+    },
+    [user?.email]
+  );
+
+  const ownedFirmEntries = useMemo(
+    () =>
+      firms.map((firm) => ({
+        firm,
+        access: {
+          workspaceKey: firm.id,
+          firmId: firm.id,
+          ownerUid: user?.uid || 'local',
+          ownerEmail: user?.email || undefined,
+          role: 'owner' as FirmAccessRole,
+          isShared: false,
+        },
+      })),
+    [firms, user?.uid, user?.email]
+  );
+
+  const sharedFirms = useMemo(() => {
+    if (!user) return [];
+    return sharedAccessRecords
+      .filter((rec) => rec.ownerUid !== user.uid)
+      .map((rec) => {
+        const wsKey = buildSharedWorkspaceKey(rec.ownerUid, rec.firmId);
+        const baseProfile = rec.firmProfile;
+        const firm: FirmProfile = baseProfile
+          ? {
+              ...baseProfile,
+              id: wsKey,
+              name: rec.firmName || baseProfile.name,
+            }
+          : {
+              id: wsKey,
+              slotNumber: 1,
+              firmType: 'general',
+              initials: (rec.firmName || 'SH').trim().slice(0, 2).toUpperCase() || 'SH',
+              name: rec.firmName || 'Shared Business',
+              businessType: 'General Trade',
+              owner: rec.ownerEmail || 'Firm Owner',
+              fy: activeFy === 'ALL' ? 'FY 2026-27' : activeFy,
+              gstin: '',
+              drugLicence: '',
+              invoicePrefix: 'INV/26-27/',
+              bankName: '',
+              bankAccount: '',
+              address: '',
+              jurisdiction: '',
+            };
+        return {
+          firm,
+          access: {
+            workspaceKey: wsKey,
+            firmId: rec.firmId,
+            ownerUid: rec.ownerUid,
+            ownerEmail: rec.ownerEmail,
+            role: rec.role,
+            isShared: true,
+          } as FirmAccessDescriptor,
+        };
+      });
+  }, [user, sharedAccessRecords, activeFy]);
+
+  const allAccessibleFirms = useMemo(
+    () => [...ownedFirmEntries, ...sharedFirms],
+    [ownedFirmEntries, sharedFirms]
+  );
+
+  const activeFirmEntry = useMemo(
+    () =>
+      allAccessibleFirms.find((entry) => entry.access.workspaceKey === activeFirmId) ||
+      allAccessibleFirms[0],
+    [allAccessibleFirms, activeFirmId]
+  );
+
+  const activeFirm = activeFirmEntry.firm;
+  const activeFirmAccess = activeFirmEntry.access;
+  const activeFirmRole: FirmAccessRole = activeFirmAccess.role;
+  const isActiveFirmShared = activeFirmAccess.isShared;
+  const canCreateOrEdit = activeFirmRole === 'owner' || activeFirmRole === 'editor';
+  const canDeleteRecords = activeFirmRole === 'owner';
+  const canManageFirmSettings = activeFirmRole === 'owner';
 
   const isPharmacy = useMemo(() => isPharmacyFirm(activeFirm), [activeFirm]);
   const itemLabel = isPharmacy ? 'Medicine' : 'Product';
   const itemNameLabel = isPharmacy ? 'Medicine Name' : 'Product Name';
 
-  const workspace = useMemo(
-    () =>
-      workspaces[activeFirm.id] ||
+  const workspace = useMemo(() => {
+    const map = isActiveFirmShared ? sharedWorkspaces : workspaces;
+    return (
+      map[activeFirm.id] ||
       createEmptyWorkspace(
         activeFirm.name,
         activeFirm.drugLicence,
         activeFirm.firmType || (activeFirm.slotNumber === 1 ? 'pharmacy' : 'general')
-      ),
-    [workspaces, activeFirm]
-  );
+      )
+    );
+  }, [isActiveFirmShared, sharedWorkspaces, workspaces, activeFirm]);
 
   const availableFys = useMemo(() => {
     const set = new Set<string>(DEFAULT_FINANCIAL_YEARS);
     firms.forEach((f) => {
       if (f.fy) set.add(normalizeFyLabel(f.fy));
     });
+    if (activeFirm.fy) {
+      set.add(normalizeFyLabel(activeFirm.fy));
+    }
     customFys.forEach((fy) => {
       if (fy && fy !== 'ALL') set.add(normalizeFyLabel(fy));
     });
@@ -906,7 +1102,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       set.add(normalizeFyLabel(activeFy));
     }
     return Array.from(set).sort();
-  }, [firms, customFys, workspace.salesInvoices, workspace.purchaseEntries, workspace.returnNotes, activeFy]);
+  }, [firms, activeFirm.fy, customFys, workspace.salesInvoices, workspace.purchaseEntries, workspace.returnNotes, activeFy]);
 
   const setActiveFy = (fy: string) => {
     const normalized = fy === 'ALL' ? 'ALL' : normalizeFyLabel(fy);
@@ -925,6 +1121,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateWorkspace = (updater: (prev: FirmWorkspaceData) => FirmWorkspaceData) => {
+    if (!canCreateOrEdit) {
+      showToast('View-Only Mode: editing is disabled for this firm');
+      return;
+    }
+
+    if (isActiveFirmShared) {
+      const wsKey = activeFirmAccess.workspaceKey;
+      const targetOwnerUid = activeFirmAccess.ownerUid;
+      const targetFirmId = activeFirmAccess.firmId;
+
+      setSharedWorkspaces((prev) => {
+        const currentWs =
+          prev[wsKey] ||
+          createEmptyWorkspace(
+            activeFirm.name,
+            activeFirm.drugLicence,
+            activeFirm.firmType || (activeFirm.slotNumber === 1 ? 'pharmacy' : 'general')
+          );
+        const nextWs = updater(currentWs);
+
+        if (user) {
+          if (sharedPushTimersRef.current[wsKey]) {
+            window.clearTimeout(sharedPushTimersRef.current[wsKey]);
+          }
+          const fp = JSON.stringify(nextWs);
+          sharedPushTimersRef.current[wsKey] = window.setTimeout(() => {
+            lastPushedSharedFirmFpsRef.current[wsKey] = fp;
+            setCloudSyncState(navigator.onLine ? 'syncing' : 'offline-pending');
+            pushSharedFirmWorkspace(targetOwnerUid, targetFirmId, nextWs, SESSION_CLIENT_ID)
+              .then(() => {
+                setCloudSyncState('synced');
+                setLastCloudSyncAt(formatSyncTime());
+              })
+              .catch((err) => {
+                setCloudSyncState('error');
+                setCloudSyncError(err instanceof Error ? err.message : 'Shared firm sync failed');
+              });
+          }, 550);
+        }
+
+        return {
+          ...prev,
+          [wsKey]: nextWs,
+        };
+      });
+      return;
+    }
+
     setWorkspaces((prev) => ({
       ...prev,
       [activeFirm.id]: updater(
@@ -980,11 +1224,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setActiveFirm = (firmId: string) => {
     setActiveFirmIdState(firmId);
-    const ws = workspaces[firmId];
+    const ws = sharedWorkspaces[firmId] || workspaces[firmId];
     if (ws) {
       setSelectedCustomerId(ws.customers[0]?.id ?? '');
       setSelectedSupplierId(ws.suppliers[0]?.id ?? '');
       setSelectedInvoiceId(ws.salesInvoices[0]?.id ?? '');
+    } else {
+      setSelectedCustomerId('');
+      setSelectedSupplierId('');
+      setSelectedInvoiceId('');
     }
     setEditingMedicineId(null);
     setEditingInvoiceId(null);
@@ -994,6 +1242,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const saveFirmProfile = (firm: FirmProfile) => {
+    const targetAccess = allAccessibleFirms.find((entry) => entry.access.workspaceKey === firm.id)?.access;
+    if (targetAccess?.isShared && targetAccess.role !== 'owner') {
+      showToast('Only the Firm Owner can edit firm, bank, or QR settings');
+      return;
+    }
+    if (targetAccess?.isShared) {
+      showToast('Firm settings can only be modified from the primary Owner account');
+      return;
+    }
     const resolvedType: FirmIndustryType =
       firm.firmType ||
       (firm.slotNumber === 1 || firm.slotNumber === 6
@@ -1038,6 +1295,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ),
       };
     });
+    if (user?.uid) {
+      void syncSharedAccessFirmProfile(user.uid, normalizedFirm);
+    }
     showToast(`Saved profile for ${normalizedFirm.name}`);
     triggerSaveSuccess('Business Profile Saved!', normalizedFirm.name);
   };
@@ -1050,6 +1310,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     inv: Omit<SalesInvoiceRecord, 'id'>,
     existingInvoiceId?: string | null
   ): SalesInvoiceRecord | null => {
+    if (!canCreateOrEdit) {
+      showToast('View-Only Mode: saving invoices is disabled for this firm');
+      return null;
+    }
     const cleanInvoiceNo = inv.invoiceNo.trim();
     const resolvedFy = inv.fy ? normalizeFyLabel(inv.fy) : getFinancialYearFromDate(inv.date);
 
@@ -1219,6 +1483,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteSalesInvoice = (invoiceId: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only the Firm Owner can delete saved invoices');
+      return;
+    }
     const existingRecord = workspace.salesInvoices.find((s) => s.id === invoiceId);
     if (!existingRecord) return;
     updateWorkspace((prev) => {
@@ -1288,6 +1556,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pur: Omit<PurchaseEntryRecord, 'id'>,
     existingPurchaseId?: string | null
   ): PurchaseEntryRecord | null => {
+    if (!canCreateOrEdit) {
+      showToast('View-Only Mode: saving purchase entries is disabled for this firm');
+      return null;
+    }
     const resolvedFy = pur.fy ? normalizeFyLabel(pur.fy) : getFinancialYearFromDate(pur.date);
     const cleanBillNo = (pur.supplierInvNo || '').trim();
 
@@ -1577,6 +1849,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deletePurchaseEntry = (purchaseId: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only the Firm Owner can delete saved purchase entries');
+      return;
+    }
     const existingRecord = workspace.purchaseEntries.find((p) => p.id === purchaseId);
     if (!existingRecord) return;
     updateWorkspace((prev) => {
@@ -1762,6 +2038,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteCustomer = (id: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only the Firm Owner can delete customers');
+      return;
+    }
     const existing = workspace.customers.find((c) => c.id === id);
     if (!existing) return;
     updateWorkspace((prev) => ({
@@ -2307,6 +2587,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteVisitingCard = (cardId: string) => {
+    if (!canDeleteRecords) {
+      showToast('Only the Firm Owner can delete visiting cards');
+      return;
+    }
     updateWorkspace((prev) => ({
       ...prev,
       visitingCards: (prev.visitingCards || []).filter((c) => c.id !== cardId),
@@ -2324,6 +2608,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         firms,
         activeFirmId: activeFirm.id,
         activeFirm,
+        activeFirmAccess,
+        activeFirmRole,
+        isActiveFirmShared,
+        canCreateOrEdit,
+        canDeleteRecords,
+        canManageFirmSettings,
+        allAccessibleFirms,
+        sharedFirms,
+        entitlements,
+        adminProEmails,
+        grantProEmail,
+        revokeProEmail,
         isPharmacy,
         itemLabel,
         itemNameLabel,

@@ -49,6 +49,7 @@ export const BillingDocsView: React.FC = () => {
     addReturnNote,
     saveStateNow,
     triggerSaveSuccess,
+    canCreateOrEdit,
     navigate,
     showToast,
     t,
@@ -986,13 +987,15 @@ export const BillingDocsView: React.FC = () => {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={createNewQuotationDraft}
-                  className="px-2.5 py-1.5 rounded-md border border-light-outline-variant text-label-sm"
-                >
-                  + New Quote
-                </button>
+                {canCreateOrEdit && (
+                  <button
+                    type="button"
+                    onClick={createNewQuotationDraft}
+                    className="px-2.5 py-1.5 rounded-md border border-light-outline-variant text-label-sm"
+                  >
+                    + New Quote
+                  </button>
+                )}
                 {quoteDraft && (
                   <>
                     <button
@@ -1008,27 +1011,31 @@ export const BillingDocsView: React.FC = () => {
                       </span>
                       <span>Preview</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        triggerActionFeedback(e);
-                        handleSaveQuoteDraft();
-                      }}
-                      className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-medium"
-                    >
-                      Save Quote
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        triggerActionFeedback(e);
-                        const saved = saveQuotation(recalcQuote(quoteDraft));
-                        convertQuotationToInvoice(saved.id);
-                      }}
-                      className="px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-sm font-medium"
-                    >
-                      Convert to Invoice
-                    </button>
+                    {canCreateOrEdit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            triggerActionFeedback(e);
+                            handleSaveQuoteDraft();
+                          }}
+                          className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-medium"
+                        >
+                          Save Quote
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            triggerActionFeedback(e);
+                            const saved = saveQuotation(recalcQuote(quoteDraft));
+                            convertQuotationToInvoice(saved.id);
+                          }}
+                          className="px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-sm font-medium"
+                        >
+                          Convert to Invoice
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
               </div>
@@ -1267,13 +1274,15 @@ export const BillingDocsView: React.FC = () => {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={createNewChallanDraft}
-                  className="px-2.5 py-1 rounded-md border border-light-outline-variant text-label-sm"
-                >
-                  + New Challan
-                </button>
+                {canCreateOrEdit && (
+                  <button
+                    type="button"
+                    onClick={createNewChallanDraft}
+                    className="px-2.5 py-1 rounded-md border border-light-outline-variant text-label-sm"
+                  >
+                    + New Challan
+                  </button>
+                )}
                 {challanDraft && (
                   <>
                     <button
@@ -1289,32 +1298,36 @@ export const BillingDocsView: React.FC = () => {
                       </span>
                       <span>Preview</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setChallanDraft({
-                          ...challanDraft,
-                          status: challanDraft.status === 'In Transit' ? 'Delivered' : 'In Transit',
-                        })
-                      }
-                      className={`px-2.5 py-1 rounded-full text-label-sm ${
-                        challanDraft.status === 'Delivered'
-                          ? 'bg-success-container text-on-success-container'
-                          : 'bg-light-secondary-container text-light-on-secondary-container'
-                      }`}
-                    >
-                      {challanDraft.status}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        triggerActionFeedback(e);
-                        handleSaveChallanDraft();
-                      }}
-                      className="px-3 py-1 rounded-md bg-light-primary text-light-on-primary text-label-sm font-medium"
-                    >
-                      Save Challan
-                    </button>
+                    {canCreateOrEdit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setChallanDraft({
+                              ...challanDraft,
+                              status: challanDraft.status === 'In Transit' ? 'Delivered' : 'In Transit',
+                            })
+                          }
+                          className={`px-2.5 py-1 rounded-full text-label-sm ${
+                            challanDraft.status === 'Delivered'
+                              ? 'bg-success-container text-on-success-container'
+                              : 'bg-light-secondary-container text-light-on-secondary-container'
+                          }`}
+                        >
+                          {challanDraft.status}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            triggerActionFeedback(e);
+                            handleSaveChallanDraft();
+                          }}
+                          className="px-3 py-1 rounded-md bg-light-primary text-light-on-primary text-label-sm font-medium"
+                        >
+                          Save Challan
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
               </div>
@@ -1505,13 +1518,15 @@ export const BillingDocsView: React.FC = () => {
                 </span>
                 <span>Preview</span>
               </button>
-              <button
-                type="button"
-                onClick={() => openNoteModal('credit')}
-                className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
-              >
-                + New CN
-              </button>
+              {canCreateOrEdit && (
+                <button
+                  type="button"
+                  onClick={() => openNoteModal('credit')}
+                  className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+                >
+                  + New CN
+                </button>
+              )}
             </div>
           </div>
 
@@ -1587,13 +1602,15 @@ export const BillingDocsView: React.FC = () => {
                 </span>
                 <span>Preview</span>
               </button>
-              <button
-                type="button"
-                onClick={() => openNoteModal('debit')}
-                className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
-              >
-                + New DN
-              </button>
+              {canCreateOrEdit && (
+                <button
+                  type="button"
+                  onClick={() => openNoteModal('debit')}
+                  className="px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+                >
+                  + New DN
+                </button>
+              )}
             </div>
           </div>
 
@@ -1712,20 +1729,22 @@ export const BillingDocsView: React.FC = () => {
                   </span>
                   <span>Preview</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    triggerActionFeedback(e);
-                    saveLetterPad({
-                      ...workspace.letterPad,
-                      toSubject: letterTo,
-                      body: letterBody,
-                    });
-                  }}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
-                >
-                  Save Draft
-                </button>
+                {canCreateOrEdit && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      triggerActionFeedback(e);
+                      saveLetterPad({
+                        ...workspace.letterPad,
+                        toSubject: letterTo,
+                        body: letterBody,
+                      });
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-light-secondary text-light-on-secondary text-label-md font-semibold"
+                  >
+                    Save Draft
+                  </button>
+                )}
               </div>
               <div className="text-right text-[11px]">
                 <p className="font-semibold text-light-primary dark:text-dark-primary">

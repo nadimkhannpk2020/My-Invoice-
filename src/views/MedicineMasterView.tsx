@@ -9,7 +9,17 @@ import { parseItemMasterVoiceCommand } from '../utils/voiceCommandUtils';
 import { normText } from '../utils/stockSyncUtils';
 
 export const MedicineMasterView: React.FC = () => {
-  const { activeFirm, isPharmacy, itemLabel, workspace, navigate, saveMedicine, language, showToast } = useApp();
+  const {
+    activeFirm,
+    isPharmacy,
+    itemLabel,
+    workspace,
+    navigate,
+    saveMedicine,
+    canCreateOrEdit,
+    language,
+    showToast,
+  } = useApp();
   const [search, setSearch] = useState('');
   const [schFilter, setSchFilter] = useState<'ALL' | DrugSchedule>('ALL');
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
@@ -146,16 +156,18 @@ export const MedicineMasterView: React.FC = () => {
       showBottomNav
       headerRight={
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setVoiceModalOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              mic
-            </span>
-            <span className="hidden sm:inline">Voice</span>
-          </button>
+          {canCreateOrEdit && (
+            <button
+              type="button"
+              onClick={() => setVoiceModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                mic
+              </span>
+              <span className="hidden sm:inline">Voice</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCsv}
@@ -166,16 +178,18 @@ export const MedicineMasterView: React.FC = () => {
             </span>
             <span className="hidden sm:inline">Excel</span>
           </button>
-          <button
-            type="button"
-            onClick={() => navigate('add-medicine', { medicineId: undefined })}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              add
-            </span>
-            <span>Add</span>
-          </button>
+          {canCreateOrEdit && (
+            <button
+              type="button"
+              onClick={() => navigate('add-medicine', { medicineId: undefined })}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                add
+              </span>
+              <span>Add</span>
+            </button>
+          )}
         </div>
       }
     >
@@ -234,8 +248,12 @@ export const MedicineMasterView: React.FC = () => {
           return (
           <article
             key={m.id}
-            onClick={() => navigate('add-medicine', { medicineId: m.id })}
-            className="cursor-pointer p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary transition-colors flex flex-col gap-2"
+            onClick={() => {
+              if (canCreateOrEdit) {
+                navigate('add-medicine', { medicineId: m.id });
+              }
+            }}
+            className={`${canCreateOrEdit ? 'cursor-pointer hover:border-light-primary' : ''} p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant transition-colors flex flex-col gap-2`}
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -279,24 +297,33 @@ export const MedicineMasterView: React.FC = () => {
                     {m.code}
                   </span>
                 )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setRackItem(m);
-                    setRackInput(m.rackLocation || '');
-                  }}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
-                    m.rackLocation
-                      ? 'bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
-                      : 'border-dashed border-light-outline-variant text-light-on-surface-variant hover:border-light-primary hover:text-light-primary'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
-                    shelves
+                {canCreateOrEdit ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setRackItem(m);
+                      setRackInput(m.rackLocation || '');
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                      m.rackLocation
+                        ? 'bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
+                        : 'border-dashed border-light-outline-variant text-light-on-surface-variant hover:border-light-primary hover:text-light-primary'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                      shelves
+                    </span>
+                    <span>{m.rackLocation ? `Rack: ${m.rackLocation}` : '+ Rack'}</span>
+                  </button>
+                ) : m.rackLocation ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container">
+                    <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                      shelves
+                    </span>
+                    <span>Rack: {m.rackLocation}</span>
                   </span>
-                  <span>{m.rackLocation ? `Rack: ${m.rackLocation}` : '+ Rack'}</span>
-                </button>
+                ) : null}
               </div>
             </div>
 

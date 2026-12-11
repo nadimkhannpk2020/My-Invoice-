@@ -149,6 +149,9 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     screen,
     navigate,
     activeFirm,
+    activeFirmRole,
+    isActiveFirmShared,
+    activeFirmAccess,
     isPharmacy,
     activeFy,
     availableFys,
@@ -164,6 +167,9 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     errorAlert,
     clearErrorAlert,
   } = useApp();
+
+  const roleLabel =
+    activeFirmRole === 'owner' ? 'Owner' : activeFirmRole === 'editor' ? 'Editor' : 'Viewer';
 
   const sidebarGroups = React.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
 
@@ -286,7 +292,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           >
             <div className="min-w-0">
               <span className="block text-[10px] text-light-on-primary-container leading-none">
-                {t('Active Firm', 'सक्रिय फर्म')} · {activeFy === 'ALL' ? 'All FYs' : activeFy}
+                {isActiveFirmShared ? `Shared · ${roleLabel}` : t('Active Firm', 'सक्रिय फर्म')} ·{' '}
+                {activeFy === 'ALL' ? 'All FYs' : activeFy}
               </span>
               <span className="block text-[15px] font-bold text-white leading-snug break-words mt-1">
                 {activeFirm.name}
@@ -426,9 +433,16 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                     firmGlowActive ? 'animate-firm-glow' : ''
                   }`}
                 >
-                  <span className="font-headline text-[14.5px] font-bold text-light-on-primary leading-tight truncate">
-                    {activeFirm.name}
-                  </span>
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <span className="font-headline text-[14.5px] font-bold text-light-on-primary leading-tight truncate">
+                      {activeFirm.name}
+                    </span>
+                    {isActiveFirmShared && (
+                      <span className="px-1.5 py-0.5 rounded bg-white/20 text-[9.5px] font-bold uppercase tracking-wide text-white shrink-0">
+                        {roleLabel}
+                      </span>
+                    )}
+                  </div>
                   <span className="material-symbols-outlined text-[18px] shrink-0 opacity-90" aria-hidden="true">
                     unfold_more
                   </span>
@@ -442,6 +456,11 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                   <h1 className="font-headline text-[17px] font-bold leading-tight truncate text-white">
                     {activeFirm.name}
                   </h1>
+                  {isActiveFirmShared && (
+                    <span className="px-2 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10.5px] font-bold text-white shrink-0">
+                      Shared · {roleLabel}
+                    </span>
+                  )}
                   {subtitle && (
                     <span className="font-body text-[11.5px] text-light-on-primary-container truncate hidden lg:inline">
                       · {subtitle}
@@ -561,6 +580,24 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           }`}
         >
           <div key={screen} className="animate-page-enter flex flex-col gap-4 md:gap-6">
+            {activeFirmRole === 'viewer' && (
+              <div
+                role="status"
+                className="no-print px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/70 dark:border-amber-700/60 flex items-center justify-between gap-2 text-amber-900 dark:text-amber-200"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
+                    visibility
+                  </span>
+                  <span className="text-[12px] font-bold shrink-0">View-Only Mode</span>
+                  <span className="text-[11.5px] opacity-85 truncate">
+                    {activeFirmAccess.ownerEmail
+                      ? `Shared by ${activeFirmAccess.ownerEmail} · View reports, stock, ledgers & export PDFs`
+                      : 'Read-only access · View reports, stock, ledgers & export PDFs'}
+                  </span>
+                </div>
+              </div>
+            )}
             {children}
           </div>
         </main>

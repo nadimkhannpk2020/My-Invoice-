@@ -65,6 +65,7 @@ export const SalesInvoiceView: React.FC = () => {
     toggleQuickColumn,
     addCustomColumn,
     addCustomer,
+    canCreateOrEdit,
     language,
     showToast,
   } = useApp();
@@ -817,19 +818,21 @@ export const SalesInvoiceView: React.FC = () => {
       prominentBack
       headerRight={
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={(e) => {
-              triggerActionFeedback(e);
-              handleRequestNewInvoice();
-            }}
-            className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95 shrink-0"
-          >
-            <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
-              add
-            </span>
-            <span>New</span>
-          </button>
+          {canCreateOrEdit && (
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleRequestNewInvoice();
+              }}
+              className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95 shrink-0"
+            >
+              <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
+                add
+              </span>
+              <span>New</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => navigate('column-manager')}
@@ -845,19 +848,21 @@ export const SalesInvoiceView: React.FC = () => {
       }
       stickyFooter={
         <div className="flex items-center gap-1.5 sm:gap-2 w-full">
-          <button
-            type="button"
-            onClick={(e) => {
-              triggerActionFeedback(e);
-              openChallanGenerator();
-            }}
-            className="flex-[1.25] min-w-0 min-h-[46px] px-2 sm:px-3 py-2 rounded-xl bg-[#0F766E] text-white font-body text-[11.5px] sm:text-[13px] font-bold inline-flex items-center justify-center gap-1 sm:gap-1.5 shadow-sm hover:opacity-95"
-          >
-            <span className="material-symbols-outlined text-[18px] sm:text-[19px] shrink-0" aria-hidden="true">
-              local_shipping
-            </span>
-            <span className="truncate">Delivery Challan</span>
-          </button>
+          {canCreateOrEdit && (
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                openChallanGenerator();
+              }}
+              className="flex-[1.25] min-w-0 min-h-[46px] px-2 sm:px-3 py-2 rounded-xl bg-[#0F766E] text-white font-body text-[11.5px] sm:text-[13px] font-bold inline-flex items-center justify-center gap-1 sm:gap-1.5 shadow-sm hover:opacity-95"
+            >
+              <span className="material-symbols-outlined text-[18px] sm:text-[19px] shrink-0" aria-hidden="true">
+                local_shipping
+              </span>
+              <span className="truncate">Delivery Challan</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={(e) => {
@@ -871,19 +876,21 @@ export const SalesInvoiceView: React.FC = () => {
             </span>
             <span className="truncate">Preview</span>
           </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              triggerActionFeedback(e);
-              handleSaveOnly();
-            }}
-            className="flex-1 min-w-0 min-h-[46px] inline-flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-2 sm:px-3 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[12px] sm:text-[13px] font-bold shadow-sm"
-          >
-            <span className="material-symbols-outlined text-[18px] sm:text-[19px] shrink-0" aria-hidden="true">
-              save
-            </span>
-            <span className="truncate">{editingInvoiceId ? 'Update' : 'Save'}</span>
-          </button>
+          {canCreateOrEdit && (
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleSaveOnly();
+              }}
+              className="flex-1 min-w-0 min-h-[46px] inline-flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-2 sm:px-3 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[12px] sm:text-[13px] font-bold shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[18px] sm:text-[19px] shrink-0" aria-hidden="true">
+                save
+              </span>
+              <span className="truncate">{editingInvoiceId ? 'Update' : 'Save'}</span>
+            </button>
+          )}
         </div>
       }
     >
@@ -893,16 +900,18 @@ export const SalesInvoiceView: React.FC = () => {
           Need Quote, Challan, CN/DN or Letter Pad?
         </span>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setVoiceModalOpen(true)}
-            className="inline-flex items-center gap-1 px-3 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-sm font-semibold hover:opacity-90"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              mic
-            </span>
-            <span>Voice Bill</span>
-          </button>
+          {canCreateOrEdit && (
+            <button
+              type="button"
+              onClick={() => setVoiceModalOpen(true)}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-sm font-semibold hover:opacity-90"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                mic
+              </span>
+              <span>Voice Bill</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => navigate('billing-docs')}
@@ -1149,27 +1158,31 @@ export const SalesInvoiceView: React.FC = () => {
               className="w-full min-h-[50px] pl-10 pr-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
             />
           </div>
-          <button
-            type="button"
-            onClick={() => setVoiceModalOpen(true)}
-            title="Speak customer & items to add"
-            className="inline-flex items-center justify-center gap-1 min-h-[50px] px-3.5 rounded-xl border border-light-primary/40 bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary font-body text-label-md shrink-0 hover:bg-light-surface-container"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              mic
-            </span>
-            <span className="hidden sm:inline">Voice</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openAddItemModal(undefined, searchQuery.trim())}
-            className="inline-flex items-center justify-center gap-1 min-h-[50px] px-4 rounded-xl bg-light-secondary text-light-on-secondary font-body text-label-md shrink-0 font-semibold"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              add
-            </span>
-            <span>Add Item</span>
-          </button>
+          {canCreateOrEdit && (
+            <>
+              <button
+                type="button"
+                onClick={() => setVoiceModalOpen(true)}
+                title="Speak customer & items to add"
+                className="inline-flex items-center justify-center gap-1 min-h-[50px] px-3.5 rounded-xl border border-light-primary/40 bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary font-body text-label-md shrink-0 hover:bg-light-surface-container"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  mic
+                </span>
+                <span className="hidden sm:inline">Voice</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openAddItemModal(undefined, searchQuery.trim())}
+                className="inline-flex items-center justify-center gap-1 min-h-[50px] px-4 rounded-xl bg-light-secondary text-light-on-secondary font-body text-label-md shrink-0 font-semibold"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  add
+                </span>
+                <span>Add Item</span>
+              </button>
+            </>
+          )}
         </div>
 
         {(matchingMedicines.length > 0 || searchQuery.trim().length > 0) && (

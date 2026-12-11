@@ -17,6 +17,7 @@ export const AddMedicineView: React.FC = () => {
     itemLabel,
     editingMedicineId,
     saveMedicine,
+    canCreateOrEdit,
     navigate,
     language,
     showToast,
@@ -132,41 +133,45 @@ export const AddMedicineView: React.FC = () => {
       subtitle={`${itemLabel} Master · SKU Setup`}
       backTo="medicine-master"
       headerRight={
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setVoiceModalOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-semibold"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              mic
-            </span>
-            <span>Voice Fill</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const generated = `890${Math.floor(1000000000 + Math.random() * 8999999999)}`;
-              setBarcode(generated);
-              showToast(`Scanned/generated barcode ${generated}`);
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              qr_code_scanner
-            </span>
-            <span>Scan</span>
-          </button>
-        </div>
+        canCreateOrEdit ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setVoiceModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-semibold"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                mic
+              </span>
+              <span>Voice Fill</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const generated = `890${Math.floor(1000000000 + Math.random() * 8999999999)}`;
+                setBarcode(generated);
+                showToast(`Scanned/generated barcode ${generated}`);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-primary-container text-light-on-primary text-label-sm"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                qr_code_scanner
+              </span>
+              <span>Scan</span>
+            </button>
+          </div>
+        ) : undefined
       }
       stickyFooter={
-        <button
-          type="submit"
-          form="add-medicine-form"
-          className="w-full min-h-[52px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-title-sm font-bold shadow-sm"
-        >
-          {existing ? `Update ${itemLabel}` : `Save ${itemLabel}`}
-        </button>
+        canCreateOrEdit ? (
+          <button
+            type="submit"
+            form="add-medicine-form"
+            className="w-full min-h-[52px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-title-sm font-bold shadow-sm"
+          >
+            {existing ? `Update ${itemLabel}` : `Save ${itemLabel}`}
+          </button>
+        ) : undefined
       }
     >
       <form id="add-medicine-form" onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4">

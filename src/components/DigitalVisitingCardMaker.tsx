@@ -171,8 +171,15 @@ function wrapCanvasLines(
 }
 
 export const DigitalVisitingCardMaker: React.FC = () => {
-  const { activeFirm, isPharmacy, workspace, saveVisitingCard, deleteVisitingCard, showToast } =
-    useApp();
+  const {
+    activeFirm,
+    isPharmacy,
+    workspace,
+    saveVisitingCard,
+    deleteVisitingCard,
+    canDeleteRecords,
+    showToast,
+  } = useApp();
 
   const [card, setCard] = useState<VisitingCardRecord>(() =>
     createBlankCard(activeFirm.logoDataUrl)
@@ -1092,16 +1099,18 @@ export const DigitalVisitingCardMaker: React.FC = () => {
                   >
                     Open
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteVisitingCard(saved.id)}
-                    aria-label="Delete saved visiting card"
-                    className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-error hover:bg-light-error-container/30"
-                  >
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                      delete
-                    </span>
-                  </button>
+                  {canDeleteRecords && (
+                    <button
+                      type="button"
+                      onClick={() => deleteVisitingCard(saved.id)}
+                      aria-label="Delete saved visiting card"
+                      className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-error hover:bg-light-error-container/30"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        delete
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

@@ -7,6 +7,8 @@ import {
   DriveUploadConfirmModal,
   PendingDriveUpload,
 } from '../components/DriveUploadConfirmModal';
+import { TeamAccessSection } from '../components/TeamAccessSection';
+import { SuperAdminConsole } from '../components/SuperAdminConsole';
 import { ComplianceHubTab, PersistedState, useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { PurchaseEntryRecord, SalesInvoiceRecord, ScreenId } from '../types';
@@ -130,6 +132,8 @@ export const MoreReportsView: React.FC = () => {
     createChallanFromInvoice,
     deleteSalesInvoice,
     deletePurchaseEntry,
+    canCreateOrEdit,
+    canDeleteRecords,
     setComplianceTab,
     showToast,
     t,
@@ -1753,6 +1757,12 @@ export const MoreReportsView: React.FC = () => {
         </div>
       </section>
 
+      {/* Firm-Level Multi-User Access (Owner / Editor / Viewer) */}
+      <TeamAccessSection />
+
+      {/* Hidden Dynamic Super Admin Console (Rendered strictly for Root Master Admin only) */}
+      <SuperAdminConsole />
+
       {/* Collapsible Section 1: All ERP Modules (Compact 2-Column Mobile Grid: 1-2, 1-2) */}
       <section className="rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm overflow-hidden">
         <button
@@ -3132,51 +3142,58 @@ export const MoreReportsView: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-              <button
-                type="button"
-                onClick={() => {
-                  const id = selectedInvoiceForModal.id;
-                  setSelectedInvoiceForModal(null);
-                  setConfirmDeleteInvId(null);
-                  navigate('sales-invoice', { editInvoiceId: id });
-                }}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md font-semibold"
+            {(canCreateOrEdit || canDeleteRecords) && (
+              <div
+                className={`grid ${canCreateOrEdit && canDeleteRecords ? 'grid-cols-2' : 'grid-cols-1'} gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60`}
               >
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                  edit
-                </span>
-                <span>Edit Invoice</span>
-              </button>
-              {confirmDeleteInvId === selectedInvoiceForModal.id ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = selectedInvoiceForModal.id;
-                    deleteSalesInvoice(id);
-                    setConfirmDeleteInvId(null);
-                    setSelectedInvoiceForModal(null);
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-red-600 text-white text-label-md font-bold"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    delete_forever
-                  </span>
-                  <span>Confirm Delete &amp; Restore Stock</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteInvId(selectedInvoiceForModal.id)}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    delete
-                  </span>
-                  <span>Delete Invoice</span>
-                </button>
-              )}
-            </div>
+                {canCreateOrEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = selectedInvoiceForModal.id;
+                      setSelectedInvoiceForModal(null);
+                      setConfirmDeleteInvId(null);
+                      navigate('sales-invoice', { editInvoiceId: id });
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md font-semibold"
+                  >
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                      edit
+                    </span>
+                    <span>Edit Invoice</span>
+                  </button>
+                )}
+                {canDeleteRecords &&
+                  (confirmDeleteInvId === selectedInvoiceForModal.id ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = selectedInvoiceForModal.id;
+                        deleteSalesInvoice(id);
+                        setConfirmDeleteInvId(null);
+                        setSelectedInvoiceForModal(null);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-red-600 text-white text-label-md font-bold"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        delete_forever
+                      </span>
+                      <span>Confirm Delete &amp; Restore Stock</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteInvId(selectedInvoiceForModal.id)}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        delete
+                      </span>
+                      <span>Delete Invoice</span>
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </Modal>
@@ -3335,51 +3352,58 @@ export const MoreReportsView: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-              <button
-                type="button"
-                onClick={() => {
-                  const id = selectedPurchaseForModal.id;
-                  setSelectedPurchaseForModal(null);
-                  setConfirmDeletePurId(null);
-                  navigate('purchase-entry', { editPurchaseId: id });
-                }}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md font-semibold"
+            {(canCreateOrEdit || canDeleteRecords) && (
+              <div
+                className={`grid ${canCreateOrEdit && canDeleteRecords ? 'grid-cols-2' : 'grid-cols-1'} gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60`}
               >
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                  edit
-                </span>
-                <span>Edit Purchase</span>
-              </button>
-              {confirmDeletePurId === selectedPurchaseForModal.id ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = selectedPurchaseForModal.id;
-                    deletePurchaseEntry(id);
-                    setConfirmDeletePurId(null);
-                    setSelectedPurchaseForModal(null);
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-red-600 text-white text-label-md font-bold"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    delete_forever
-                  </span>
-                  <span>Confirm Delete &amp; Reverse Stock</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeletePurId(selectedPurchaseForModal.id)}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold"
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                    delete
-                  </span>
-                  <span>Delete Purchase</span>
-                </button>
-              )}
-            </div>
+                {canCreateOrEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = selectedPurchaseForModal.id;
+                      setSelectedPurchaseForModal(null);
+                      setConfirmDeletePurId(null);
+                      navigate('purchase-entry', { editPurchaseId: id });
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-md font-semibold"
+                  >
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                      edit
+                    </span>
+                    <span>Edit Purchase</span>
+                  </button>
+                )}
+                {canDeleteRecords &&
+                  (confirmDeletePurId === selectedPurchaseForModal.id ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = selectedPurchaseForModal.id;
+                        deletePurchaseEntry(id);
+                        setConfirmDeletePurId(null);
+                        setSelectedPurchaseForModal(null);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-red-600 text-white text-label-md font-bold"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        delete_forever
+                      </span>
+                      <span>Confirm Delete &amp; Reverse Stock</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeletePurId(selectedPurchaseForModal.id)}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 rounded-xl bg-light-error-container text-light-on-error-container border border-light-error/30 text-label-md font-semibold"
+                    >
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        delete
+                      </span>
+                      <span>Delete Purchase</span>
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </Modal>

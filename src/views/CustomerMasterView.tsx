@@ -24,6 +24,8 @@ export const CustomerMasterView: React.FC = () => {
     addCustomer,
     updateCustomer,
     deleteCustomer,
+    canCreateOrEdit,
+    canDeleteRecords,
     language,
     showToast,
     t,
@@ -186,31 +188,33 @@ export const CustomerMasterView: React.FC = () => {
       backTo="dashboard"
       showBottomNav
       headerRight={
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setEditingCustomerId(null);
-              setVoiceModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold hover:opacity-95"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              mic
-            </span>
-            <span className="hidden sm:inline">Voice Add</span>
-          </button>
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              person_add
-            </span>
-            <span>{t('Add', 'जोड़ें')}</span>
-          </button>
-        </div>
+        canCreateOrEdit ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingCustomerId(null);
+                setVoiceModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold hover:opacity-95"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                mic
+              </span>
+              <span className="hidden sm:inline">Voice Add</span>
+            </button>
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                person_add
+              </span>
+              <span>{t('Add', 'जोड़ें')}</span>
+            </button>
+          </div>
+        ) : undefined
       }
     >
       {/* Search Bar */}
@@ -353,7 +357,15 @@ export const CustomerMasterView: React.FC = () => {
                 </div>
 
                 {/* Clear Accessible Edit & Delete Action Row */}
-                <div className="px-3.5 py-2.5 bg-light-surface-container-low/70 dark:bg-dark-surface-container/60 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 grid grid-cols-3 gap-2">
+                <div
+                  className={`px-3.5 py-2.5 bg-light-surface-container-low/70 dark:bg-dark-surface-container/60 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 grid ${
+                    canCreateOrEdit && canDeleteRecords
+                      ? 'grid-cols-3'
+                      : canCreateOrEdit
+                        ? 'grid-cols-2'
+                        : 'grid-cols-1'
+                  } gap-2`}
+                >
                   <button
                     type="button"
                     onClick={() => navigate('customer-ledger', { customerId: cust.id })}
@@ -364,28 +376,32 @@ export const CustomerMasterView: React.FC = () => {
                     </span>
                     <span>Ledger</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(cust)}
-                    aria-label={`Edit ${cust.name}`}
-                    className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-light-secondary-container/70 dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container text-label-sm font-semibold hover:opacity-90"
-                  >
-                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                      edit
-                    </span>
-                    <span>Edit</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeletingCustomer(cust)}
-                    aria-label={`Delete ${cust.name}`}
-                    className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-light-error-container/70 dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container text-label-sm font-semibold hover:opacity-90"
-                  >
-                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                      delete
-                    </span>
-                    <span>Delete</span>
-                  </button>
+                  {canCreateOrEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(cust)}
+                      aria-label={`Edit ${cust.name}`}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-light-secondary-container/70 dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container text-label-sm font-semibold hover:opacity-90"
+                    >
+                      <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                        edit
+                      </span>
+                      <span>Edit</span>
+                    </button>
+                  )}
+                  {canDeleteRecords && (
+                    <button
+                      type="button"
+                      onClick={() => setDeletingCustomer(cust)}
+                      aria-label={`Delete ${cust.name}`}
+                      className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-light-error-container/70 dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container text-label-sm font-semibold hover:opacity-90"
+                    >
+                      <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                        delete
+                      </span>
+                      <span>Delete</span>
+                    </button>
+                  )}
                 </div>
               </article>
             );

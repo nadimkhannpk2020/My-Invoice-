@@ -10,7 +10,16 @@ const LABEL_CLS =
   'text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant';
 
 export const SupplierMasterView: React.FC = () => {
-  const { workspace, isPharmacy, navigate, pendingQuickAddScreen, clearPendingQuickAdd, addSupplier, t } = useApp();
+  const {
+    workspace,
+    isPharmacy,
+    navigate,
+    pendingQuickAddScreen,
+    clearPendingQuickAdd,
+    addSupplier,
+    canCreateOrEdit,
+    t,
+  } = useApp();
   const [search, setSearch] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
 
@@ -89,16 +98,18 @@ export const SupplierMasterView: React.FC = () => {
       backTo="dashboard"
       showBottomNav
       headerRight={
-        <button
-          type="button"
-          onClick={() => setShowAddModal(true)}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
-        >
-          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-            add_business
-          </span>
-          <span>{t('Add', 'जोड़ें')}</span>
-        </button>
+        canCreateOrEdit ? (
+          <button
+            type="button"
+            onClick={() => setShowAddModal(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              add_business
+            </span>
+            <span>{t('Add', 'जोड़ें')}</span>
+          </button>
+        ) : undefined
       }
     >
       {/* Search Bar */}

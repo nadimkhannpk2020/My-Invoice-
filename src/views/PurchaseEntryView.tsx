@@ -71,6 +71,7 @@ export const PurchaseEntryView: React.FC = () => {
     toggleQuickColumn,
     addCustomColumn,
     removeCustomColumn,
+    canCreateOrEdit,
     language,
     showToast,
   } = useApp();
@@ -685,19 +686,21 @@ export const PurchaseEntryView: React.FC = () => {
               </span>
               <span>Preview</span>
             </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                triggerActionFeedback(e);
-                handleSavePurchase();
-              }}
-              className="min-h-[46px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm inline-flex items-center gap-1.5"
-            >
-              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                save
-              </span>
-              <span>{editingPurchaseId ? 'Update Stock' : 'Save & Post'}</span>
-            </button>
+            {canCreateOrEdit && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  triggerActionFeedback(e);
+                  handleSavePurchase();
+                }}
+                className="min-h-[46px] px-4 py-2 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm inline-flex items-center gap-1.5"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  save
+                </span>
+                <span>{editingPurchaseId ? 'Update Stock' : 'Save & Post'}</span>
+              </button>
+            )}
           </div>
         </div>
       }
@@ -1127,19 +1130,21 @@ export const PurchaseEntryView: React.FC = () => {
         </div>
 
         {/* Prominent Full-Width Bottom + Add Item Button */}
-        <button
-          type="button"
-          onClick={() => openAddItemModal()}
-          className="w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary dark:border-dark-secondary bg-light-secondary-container/30 dark:bg-dark-secondary-container/20 text-light-primary dark:text-dark-primary font-body text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/60 transition-colors"
-        >
-          <span
-            className="material-symbols-outlined text-title-lg text-light-secondary dark:text-dark-secondary"
-            aria-hidden="true"
+        {canCreateOrEdit && (
+          <button
+            type="button"
+            onClick={() => openAddItemModal()}
+            className="w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary dark:border-dark-secondary bg-light-secondary-container/30 dark:bg-dark-secondary-container/20 text-light-primary dark:text-dark-primary font-body text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/60 transition-colors"
           >
-            add_circle
-          </span>
-          <span>+ Add {itemLabel}</span>
-        </button>
+            <span
+              className="material-symbols-outlined text-title-lg text-light-secondary dark:text-dark-secondary"
+              aria-hidden="true"
+            >
+              add_circle
+            </span>
+            <span>+ Add {itemLabel}</span>
+          </button>
+        )}
       </section>
 
       {/* Linked Database Sync Summary */}

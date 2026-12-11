@@ -27807,6 +27807,10 @@ function __PRIVATE__queryToTarget(e, t) {
 		return __PRIVATE_newTarget(e.path, e.collectionGroup, t, e.filters, e.limit, n, r);
 	}
 }
+function __PRIVATE_queryWithAddedFilter(e, t) {
+	const n = e.filters.concat([t]);
+	return new __PRIVATE_QueryImpl(e.path, e.collectionGroup, e.explicitOrderBy.slice(), n, e.limit, e.limitType, e.startAt, e.endAt);
+}
 function __PRIVATE_queryWithLimit(e, t, n) {
 	return new __PRIVATE_QueryImpl(e.path, e.collectionGroup, e.explicitOrderBy.slice(), e.filters.slice(), t, n, e.startAt, e.endAt);
 }
@@ -38758,12 +38762,59 @@ var __PRIVATE_DeleteFieldValueImpl = class __PRIVATE_DeleteFieldValueImpl extend
 		return e instanceof __PRIVATE_DeleteFieldValueImpl;
 	}
 };
+/**
+* Creates a child context for parsing SerializableFieldValues.
+*
+* This is different than calling `ParseContext.contextWith` because it keeps
+* the fieldTransforms and fieldMask separate.
+*
+* The created context has its `dataSource` set to `UserDataSource.Argument`.
+* Although these values are used with writes, any elements in these FieldValues
+* are not considered writes since they cannot contain any FieldValue sentinels,
+* etc.
+*
+* @param fieldValue - The sentinel FieldValue for which to create a child
+*     context.
+* @param context - The parent context.
+* @param arrayElement - Whether or not the FieldValue has an array.
+*/ function __PRIVATE_createSentinelChildContext(e, t, n) {
+	return new __PRIVATE_ParseContextImpl({
+		Ec: 3,
+		bc: t.settings.bc,
+		methodName: e._methodName,
+		mc: n
+	}, t.databaseId, t.serializer, t.ignoreUndefinedProperties);
+}
 var __PRIVATE_ServerTimestampFieldValueImpl = class __PRIVATE_ServerTimestampFieldValueImpl extends FieldValue {
 	_toFieldTransform(e) {
 		return new FieldTransform(e.path, new __PRIVATE_ServerTimestampTransform());
 	}
 	isEqual(e) {
 		return e instanceof __PRIVATE_ServerTimestampFieldValueImpl;
+	}
+};
+var __PRIVATE_ArrayUnionFieldValueImpl = class __PRIVATE_ArrayUnionFieldValueImpl extends FieldValue {
+	constructor(e, t) {
+		super(e), this.vc = t;
+	}
+	_toFieldTransform(e) {
+		const t = __PRIVATE_createSentinelChildContext(this, e, !0), r = new __PRIVATE_ArrayUnionTransformOperation(this.vc.map(((e) => __PRIVATE_parseData(e, t))));
+		return new FieldTransform(e.path, r);
+	}
+	isEqual(e) {
+		return e instanceof __PRIVATE_ArrayUnionFieldValueImpl && deepEqual(this.vc, e.vc);
+	}
+};
+var __PRIVATE_ArrayRemoveFieldValueImpl = class __PRIVATE_ArrayRemoveFieldValueImpl extends FieldValue {
+	constructor(e, t) {
+		super(e), this.vc = t;
+	}
+	_toFieldTransform(e) {
+		const t = __PRIVATE_createSentinelChildContext(this, e, !0), r = new __PRIVATE_ArrayRemoveTransformOperation(this.vc.map(((e) => __PRIVATE_parseData(e, t))));
+		return new FieldTransform(e.path, r);
+	}
+	isEqual(e) {
+		return e instanceof __PRIVATE_ArrayRemoveFieldValueImpl && deepEqual(this.vc, e.vc);
 	}
 };
 /** Parse update data from an update() call. */ function __PRIVATE_parseUpdateData(e, t, n, r) {
@@ -38799,6 +38850,15 @@ var __PRIVATE_ServerTimestampFieldValueImpl = class __PRIVATE_ServerTimestampFie
 		}
 	}
 	return new ParsedUpdateData(c, new FieldMask(u), o.fieldTransforms);
+}
+/**
+* Parse a "query value" (e.g. value in a where filter or a value in a cursor
+* bound).
+*
+* @param allowArrays - Whether the query value is an array that may directly
+* contain additional arrays (e.g. the operand of an `in` query).
+*/ function __PRIVATE_parseQueryValue(e, t, n, r = !1) {
+	return __PRIVATE_parseData(n, e.Dc(r ? 4 : 3, t));
 }
 /**
 * Parses user data to Protobuf Values.
@@ -39045,21 +39105,175 @@ function __PRIVATE_createError(e, t, n, r, i) {
 	if ("L" === e.limitType && 0 === e.explicitOrderBy.length) throw new FirestoreError(N$1.UNIMPLEMENTED, "limitToLast() queries require specifying at least one orderBy() clause");
 }
 /**
-* @license
-* Copyright 2020 Google LLC
+* An `AppliableConstraint` is an abstraction of a constraint that can be applied
+* to a Firestore query.
+*/ var AppliableConstraint = class {};
+/**
+* A `QueryConstraint` is used to narrow the set of documents returned by a
+* Firestore query. `QueryConstraint`s are created by invoking {@link where},
+* {@link orderBy}, {@link (startAt:1)}, {@link (startAfter:1)}, {@link
+* (endBefore:1)}, {@link (endAt:1)}, {@link limit}, {@link limitToLast} and
+* can then be passed to {@link (query:1)} to create a new query instance that
+* also contains this `QueryConstraint`.
+*/ var QueryConstraint = class extends AppliableConstraint {};
+function query(e, t, ...n) {
+	let r = [];
+	t instanceof AppliableConstraint && r.push(t), r = r.concat(n), function __PRIVATE_validateQueryConstraintArray(e) {
+		const t = e.filter(((e) => e instanceof QueryCompositeFilterConstraint)).length, n = e.filter(((e) => e instanceof QueryFieldFilterConstraint)).length;
+		if (t > 1 || t > 0 && n > 0) throw new FirestoreError(N$1.INVALID_ARGUMENT, "InvalidQuery. When using composite filters, you cannot use more than one filter at the top level. Consider nesting the multiple filters within an `and(...)` statement. For example: change `query(query, where(...), or(...))` to `query(query, and(where(...), or(...)))`.");
+	}(r);
+	/**
+	* @license
+	* Copyright 2020 Google LLC
+	*
+	* Licensed under the Apache License, Version 2.0 (the "License");
+	* you may not use this file except in compliance with the License.
+	* You may obtain a copy of the License at
+	*
+	*   http://www.apache.org/licenses/LICENSE-2.0
+	*
+	* Unless required by applicable law or agreed to in writing, software
+	* distributed under the License is distributed on an "AS IS" BASIS,
+	* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+	* See the License for the specific language governing permissions and
+	* limitations under the License.
+	*/
+	for (const t of r) e = t._apply(e);
+	return e;
+}
+/**
+* A `QueryFieldFilterConstraint` is used to narrow the set of documents returned by
+* a Firestore query by filtering on one or more document fields.
+* `QueryFieldFilterConstraint`s are created by invoking {@link where} and can then
+* be passed to {@link (query:1)} to create a new query instance that also contains
+* this `QueryFieldFilterConstraint`.
+*/ var QueryFieldFilterConstraint = class QueryFieldFilterConstraint extends QueryConstraint {
+	/**
+	* @internal
+	*/
+	constructor(e, t, n) {
+		super(), this._field = e, this._op = t, this._value = n, this.type = "where";
+	}
+	static _create(e, t, n) {
+		return new QueryFieldFilterConstraint(e, t, n);
+	}
+	_apply(e) {
+		const t = this._parse(e);
+		return __PRIVATE_validateNewFieldFilter(e._query, t), new Query(e.firestore, e.converter, __PRIVATE_queryWithAddedFilter(e._query, t));
+	}
+	_parse(e) {
+		const t = __PRIVATE_newUserDataReader(e.firestore);
+		return function __PRIVATE_newQueryFilter(e, t, n, r, i, s, o) {
+			let _;
+			if (i.isKeyField()) {
+				if ("array-contains" === s || "array-contains-any" === s) throw new FirestoreError(N$1.INVALID_ARGUMENT, `Invalid Query. You can't perform '${s}' queries on documentId().`);
+				if ("in" === s || "not-in" === s) {
+					__PRIVATE_validateDisjunctiveFilterElements(o, s);
+					const t = [];
+					for (const n of o) t.push(__PRIVATE_parseDocumentIdValue(r, e, n));
+					_ = { arrayValue: { values: t } };
+				} else _ = __PRIVATE_parseDocumentIdValue(r, e, o);
+			} else "in" !== s && "not-in" !== s && "array-contains-any" !== s || __PRIVATE_validateDisjunctiveFilterElements(o, s), _ = __PRIVATE_parseQueryValue(n, t, o, "in" === s || "not-in" === s);
+			return FieldFilter.create(i, s, _);
+		}(e._query, "where", t, e.firestore._databaseId, this._field, this._op, this._value);
+	}
+};
+/**
+* Creates a {@link QueryFieldFilterConstraint} that enforces that documents
+* must contain the specified field and that the value should satisfy the
+* relation constraint provided.
 *
-* Licensed under the Apache License, Version 2.0 (the "License");
-* you may not use this file except in compliance with the License.
-* You may obtain a copy of the License at
+* @param fieldPath - The path to compare
+* @param opStr - The operation string (e.g "&lt;", "&lt;=", "==", "&lt;",
+*   "&lt;=", "!=").
+* @param value - The value for comparison
+* @returns The created {@link QueryFieldFilterConstraint}.
+*/ function where(e, t, n) {
+	const r = t, i = __PRIVATE_fieldPathFromArgument("where", e);
+	return QueryFieldFilterConstraint._create(i, r, n);
+}
+/**
+* A `QueryCompositeFilterConstraint` is used to narrow the set of documents
+* returned by a Firestore query by performing the logical OR or AND of multiple
+* {@link QueryFieldFilterConstraint}s or {@link QueryCompositeFilterConstraint}s.
+* `QueryCompositeFilterConstraint`s are created by invoking {@link or} or
+* {@link and} and can then be passed to {@link (query:1)} to create a new query
+* instance that also contains the `QueryCompositeFilterConstraint`.
+*/ var QueryCompositeFilterConstraint = class QueryCompositeFilterConstraint extends AppliableConstraint {
+	/**
+	* @internal
+	*/
+	constructor(e, t) {
+		super(), this.type = e, this._queryConstraints = t;
+	}
+	static _create(e, t) {
+		return new QueryCompositeFilterConstraint(e, t);
+	}
+	_parse(e) {
+		const t = this._queryConstraints.map(((t) => t._parse(e))).filter(((e) => e.getFilters().length > 0));
+		return 1 === t.length ? t[0] : CompositeFilter.create(t, this._getOperator());
+	}
+	_apply(e) {
+		const t = this._parse(e);
+		return 0 === t.getFilters().length ? e : (function __PRIVATE_validateNewFilter(e, t) {
+			let n = e;
+			const r = t.getFlattenedFilters();
+			for (const e of r) __PRIVATE_validateNewFieldFilter(n, e), n = __PRIVATE_queryWithAddedFilter(n, e);
+		}(e._query, t), new Query(e.firestore, e.converter, __PRIVATE_queryWithAddedFilter(e._query, t)));
+	}
+	_getQueryConstraints() {
+		return this._queryConstraints;
+	}
+	_getOperator() {
+		return "and" === this.type ? "and" : "or";
+	}
+};
+function __PRIVATE_parseDocumentIdValue(e, t, n) {
+	if ("string" == typeof (n = getModularInstance(n))) {
+		if ("" === n) throw new FirestoreError(N$1.INVALID_ARGUMENT, "Invalid query. When querying with documentId(), you must provide a valid document ID, but it was an empty string.");
+		if (!__PRIVATE_isCollectionGroupQuery(t) && -1 !== n.indexOf("/")) throw new FirestoreError(N$1.INVALID_ARGUMENT, `Invalid query. When querying a collection by documentId(), you must provide a plain document ID, but '${n}' contains a '/' character.`);
+		const r = t.path.child(ResourcePath.fromString(n));
+		if (!DocumentKey.isDocumentKey(r)) throw new FirestoreError(N$1.INVALID_ARGUMENT, `Invalid query. When querying a collection group by documentId(), the value provided must result in a valid document path, but '${r}' is not because it has an odd number of segments (${r.length}).`);
+		return __PRIVATE_refValue(e, new DocumentKey(r));
+	}
+	if (n instanceof DocumentReference) return __PRIVATE_refValue(e, n._key);
+	throw new FirestoreError(N$1.INVALID_ARGUMENT, `Invalid query. When querying with documentId(), you must provide a valid string or a DocumentReference, but it was: ${__PRIVATE_valueDescription(n)}.`);
+}
+/**
+* Validates that the value passed into a disjunctive filter satisfies all
+* array requirements.
+*/ function __PRIVATE_validateDisjunctiveFilterElements(e, t) {
+	if (!Array.isArray(e) || 0 === e.length) throw new FirestoreError(N$1.INVALID_ARGUMENT, `Invalid Query. A non-empty array is required for '${t.toString()}' filters.`);
+}
+/**
+* Given an operator, returns the set of operators that cannot be used with it.
 *
-*   http://www.apache.org/licenses/LICENSE-2.0
+* This is not a comprehensive check, and this function should be removed in the
+* long term. Validations should occur in the Firestore backend.
 *
-* Unless required by applicable law or agreed to in writing, software
-* distributed under the License is distributed on an "AS IS" BASIS,
-* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-* See the License for the specific language governing permissions and
-* limitations under the License.
-*/
+* Operators in a query must adhere to the following set of rules:
+* 1. Only one inequality per query.
+* 2. `NOT_IN` cannot be used with array, disjunctive, or `NOT_EQUAL` operators.
+*/ function __PRIVATE_validateNewFieldFilter(e, t) {
+	const n = function __PRIVATE_findOpInsideFilters(e, t) {
+		for (const n of e) for (const e of n.getFlattenedFilters()) if (t.indexOf(e.op) >= 0) return e.op;
+		return null;
+	}(e.filters, function __PRIVATE_conflictingOps(e) {
+		switch (e) {
+			case "!=": return ["!=", "not-in"];
+			case "array-contains-any":
+			case "in": return ["not-in"];
+			case "not-in": return [
+				"array-contains-any",
+				"in",
+				"not-in",
+				"!="
+			];
+			default: return [];
+		}
+	}(t.op));
+	if (null !== n) throw n === t.op ? new FirestoreError(N$1.INVALID_ARGUMENT, `Invalid query. You cannot use more than one '${t.op.toString()}' filter.`) : new FirestoreError(N$1.INVALID_ARGUMENT, `Invalid query. You cannot use '${t.op.toString()}' filters with '${n.toString()}' filters.`);
+}
 var AbstractUserDataWriter = class {
 	convertValue(e, t = "none") {
 		switch (__PRIVATE_typeOrder(e)) {
@@ -39481,6 +39695,20 @@ var __PRIVATE_ExpUserDataWriter = class extends AbstractUserDataWriter {
 	const t = __PRIVATE_cast(e.firestore, Firestore), n = ensureFirestoreConfigured(t), r = new __PRIVATE_ExpUserDataWriter(t);
 	return __PRIVATE_validateHasExplicitOrderByForLimitToLast(e._query), __PRIVATE_firestoreClientGetDocumentsViaSnapshotListener(n, e._query).then(((n) => new QuerySnapshot(t, r, e, n)));
 }
+function setDoc(e, t, n) {
+	e = __PRIVATE_cast(e, DocumentReference);
+	const r = __PRIVATE_cast(e.firestore, Firestore), i = __PRIVATE_applyFirestoreDataConverter(e.converter, t, n);
+	return executeWrite(r, [__PRIVATE_parseSetData(__PRIVATE_newUserDataReader(r), "setDoc", e._key, i, null !== e.converter, n).toMutation(e._key, Precondition.none())]);
+}
+/**
+* Deletes the document referred to by the specified `DocumentReference`.
+*
+* @param reference - A reference to the document to delete.
+* @returns A Promise resolved once the document has been successfully
+* deleted from the backend (note that it won't resolve while you're offline).
+*/ function deleteDoc(e) {
+	return executeWrite(__PRIVATE_cast(e.firestore, Firestore), [new __PRIVATE_DeleteMutation(e._key, Precondition.none())]);
+}
 function onSnapshot(e, ...t) {
 	var n, r, i;
 	e = getModularInstance(e);
@@ -39768,6 +39996,33 @@ function __PRIVATE_validateReference(e, t) {
 * include a server-generated timestamp in the written data.
 */ function serverTimestamp() {
 	return new __PRIVATE_ServerTimestampFieldValueImpl("serverTimestamp");
+}
+/**
+* Returns a special value that can be used with {@link @firebase/firestore/lite#(setDoc:1)} or {@link
+* @firebase/firestore/lite#(updateDoc:1)} that tells the server to union the given elements with any array
+* value that already exists on the server. Each specified element that doesn't
+* already exist in the array will be added to the end. If the field being
+* modified is not already an array it will be overwritten with an array
+* containing exactly the specified elements.
+*
+* @param elements - The elements to union into the array.
+* @returns The `FieldValue` sentinel for use in a call to `setDoc()` or
+* `updateDoc()`.
+*/ function arrayUnion(...e) {
+	return new __PRIVATE_ArrayUnionFieldValueImpl("arrayUnion", e);
+}
+/**
+* Returns a special value that can be used with {@link (setDoc:1)} or {@link
+* updateDoc:1} that tells the server to remove the given elements from any
+* array value that already exists on the server. All instances of each element
+* specified will be removed from the array. If the field being modified is not
+* already an array it will be overwritten with an empty array.
+*
+* @param elements - The elements to remove from the array.
+* @returns The `FieldValue` sentinel for use in a call to `setDoc()` or
+* `updateDoc()`
+*/ function arrayRemove(...e) {
+	return new __PRIVATE_ArrayRemoveFieldValueImpl("arrayRemove", e);
 }
 /**
 * @license
@@ -44220,6 +44475,288 @@ function subscribeUserCloudState(userId, clientId, callbacks) {
 		unsubFirms();
 	};
 }
+/**
+* Pushes a single shared firm workspace directly to the owner's primary Firestore path
+* `users/{ownerUid}/firms/{firmId}` (used only by Owner / Editor roles).
+*/
+async function pushSharedFirmWorkspace(ownerUid, firmId, workspace, clientId = SESSION_CLIENT_ID) {
+	const nowMs = Date.now();
+	await setDoc(getFirmDocRef(ownerUid, firmId), {
+		...stripUndefined(workspace),
+		firmId,
+		updatedAtMs: nowMs,
+		lastWriterClientId: clientId,
+		serverUpdatedAt: serverTimestamp()
+	});
+	return nowMs;
+}
+/**
+* Subscribes to live two-way updates for a single shared firm stored at
+* `users/{ownerUid}/firms/{firmId}` so team members always stay synced with the owner.
+*/
+function subscribeSharedFirmWorkspace(ownerUid, firmId, clientId, callbacks) {
+	return onSnapshot(getFirmDocRef(ownerUid, firmId), { includeMetadataChanges: true }, (snap) => {
+		callbacks.onMetadataChange?.({
+			fromCache: snap.metadata.fromCache,
+			hasPendingWrites: snap.metadata.hasPendingWrites
+		});
+		if (!snap.exists()) return;
+		if (snap.metadata.hasPendingWrites) return;
+		const raw = snap.data();
+		const isSameClientEcho = raw.lastWriterClientId === clientId;
+		callbacks.onData(extractWorkspaceData(raw), isSameClientEcho);
+	}, (err) => {
+		callbacks.onError?.(err);
+	});
+}
+// src/services/accessControlService.ts
+/**
+* Permanent Root Master Admin email — the ONLY account allowed to render
+* the hidden Super Admin Console UI and manage Firestore `config/admins`.
+*/
+var ROOT_MASTER_ADMIN_EMAIL = "nadimkhannnpk2020@gmail.com";
+function normalizeEmail(email) {
+	return (email || "").trim().toLowerCase();
+}
+function isValidEmailFormat(email) {
+	const clean = normalizeEmail(email);
+	return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
+}
+function isRootMasterAdminEmail(email) {
+	return normalizeEmail(email) === ROOT_MASTER_ADMIN_EMAIL;
+}
+/**
+* Computes clean, deterministic plan & feature entitlements.
+* - Permanent Root Master Admin OR any email in `config/admins.proEmails`
+*   gets Lifetime Pro (Ad-Free, 8 firms, Multi-User, Desktop Sync).
+* - All non-listed users receive clean Free Plan flags ready for Play Store monetization.
+*/
+function computeUserEntitlements(email, proEmails = []) {
+	const cleanEmail = normalizeEmail(email);
+	const isRootMasterAdmin = cleanEmail === ROOT_MASTER_ADMIN_EMAIL;
+	const normalizedProList = proEmails.map((e) => normalizeEmail(e)).filter(Boolean);
+	if (Boolean(cleanEmail) && (isRootMasterAdmin || normalizedProList.includes(cleanEmail))) return {
+		isRootMasterAdmin,
+		isSuperAdmin: true,
+		plan: "pro",
+		maxFreeFirms: 1,
+		maxAllowedFirms: 8,
+		adsEnabled: false,
+		multiUserEnabled: true,
+		desktopSyncEnabled: true,
+		planLabel: "Lifetime Pro — Ad-Free"
+	};
+	return {
+		isRootMasterAdmin: false,
+		isSuperAdmin: false,
+		plan: "free",
+		maxFreeFirms: 1,
+		maxAllowedFirms: 1,
+		adsEnabled: true,
+		multiUserEnabled: false,
+		desktopSyncEnabled: false,
+		planLabel: "Free Plan"
+	};
+}
+function getAdminsConfigDocRef() {
+	return doc(db, "config", "admins");
+}
+function getSharedAccessCollectionRef() {
+	return collection(db, "sharedAccess");
+}
+function buildSharedAccessDocId(ownerUid, firmId, memberEmail) {
+	const safeEmail = normalizeEmail(memberEmail).replace(/[^a-z0-9@._-]/g, "_");
+	return `${ownerUid}__${firmId.replace(/[^a-zA-Z0-9_-]/g, "_")}__${safeEmail}`;
+}
+function buildSharedWorkspaceKey(ownerUid, firmId) {
+	return `shared__${ownerUid}__${firmId}`;
+}
+function stripUndefinedDeep(value) {
+	if (value === null || value === void 0) return value;
+	if (Array.isArray(value)) return value.map((item) => stripUndefinedDeep(item));
+	if (typeof value === "object") {
+		const proto = Object.getPrototypeOf(value);
+		if (proto !== Object.prototype && proto !== null) return value;
+		const out = {};
+		for (const [k, v] of Object.entries(value)) if (v !== void 0) out[k] = stripUndefinedDeep(v);
+		return out;
+	}
+	return value;
+}
+/**
+* Live subscription to Firestore `config/admins` (`proEmails: string[]`).
+* Gracefully degrades to [] if document does not exist yet or rules restrict reads.
+*/
+function subscribeAdminProEmails(onUpdate, onError) {
+	return onSnapshot(getAdminsConfigDocRef(), (snap) => {
+		if (!snap.exists()) {
+			onUpdate([]);
+			return;
+		}
+		const data = snap.data();
+		onUpdate(Array.isArray(data.proEmails) ? Array.from(new Set(data.proEmails.filter((item) => typeof item === "string").map((e) => normalizeEmail(e)).filter(Boolean))).sort((a, b) => a.localeCompare(b)) : []);
+	}, (err) => {
+		onUpdate([]);
+		onError?.(err);
+	});
+}
+/**
+* Adds an email address to Firestore `config/admins.proEmails` for instant Lifetime Pro access.
+* Guarded so only the permanent Root Master Admin can invoke this action from the UI.
+*/
+async function addProEmailToAdmins(emailToAdd, actorEmail) {
+	if (!isRootMasterAdminEmail(actorEmail)) throw new Error("Unauthorized: only the Root Master Admin can modify Lifetime Pro access.");
+	const clean = normalizeEmail(emailToAdd);
+	if (!isValidEmailFormat(clean)) throw new Error("Please enter a valid email address.");
+	await setDoc(getAdminsConfigDocRef(), {
+		proEmails: arrayUnion(clean),
+		updatedBy: normalizeEmail(actorEmail),
+		updatedAt: serverTimestamp()
+	}, { merge: true });
+	return clean;
+}
+/**
+* Removes an email address from Firestore `config/admins.proEmails`.
+*/
+async function removeProEmailFromAdmins(emailToRemove, actorEmail) {
+	if (!isRootMasterAdminEmail(actorEmail)) throw new Error("Unauthorized: only the Root Master Admin can modify Lifetime Pro access.");
+	const clean = normalizeEmail(emailToRemove);
+	if (clean === "nadimkhannnpk2020@gmail.com") throw new Error("The permanent Root Master Admin account cannot be removed.");
+	await setDoc(getAdminsConfigDocRef(), {
+		proEmails: arrayRemove(clean),
+		updatedBy: normalizeEmail(actorEmail),
+		updatedAt: serverTimestamp()
+	}, { merge: true });
+	return clean;
+}
+function parseSharedAccessDoc(id, raw) {
+	const memberEmail = normalizeEmail(typeof raw.memberEmail === "string" ? raw.memberEmail : "");
+	const ownerUid = typeof raw.ownerUid === "string" ? raw.ownerUid.trim() : "";
+	const firmId = typeof raw.firmId === "string" ? raw.firmId.trim() : "";
+	const firmName = typeof raw.firmName === "string" ? raw.firmName.trim() : "Shared Business";
+	const roleRaw = typeof raw.role === "string" ? raw.role.toLowerCase() : "viewer";
+	const role = roleRaw === "owner" || roleRaw === "editor" || roleRaw === "viewer" ? roleRaw : "viewer";
+	if (!memberEmail || !ownerUid || !firmId) return null;
+	return {
+		id,
+		memberEmail,
+		ownerUid,
+		ownerEmail: typeof raw.ownerEmail === "string" ? normalizeEmail(raw.ownerEmail) : void 0,
+		firmId,
+		firmName,
+		firmProfile: raw.firmProfile && typeof raw.firmProfile === "object" ? raw.firmProfile : void 0,
+		role,
+		createdAtMs: typeof raw.createdAtMs === "number" ? raw.createdAtMs : 0,
+		updatedAtMs: typeof raw.updatedAtMs === "number" ? raw.updatedAtMs : 0
+	};
+}
+/**
+* Live subscription to all firms shared WITH the signed-in member's lowercase email.
+* Uses a single-field `where('memberEmail', '==', ...)` query (no composite index required).
+*/
+function subscribeSharedFirmsForMember(memberEmail, onUpdate, onError) {
+	const cleanEmail = normalizeEmail(memberEmail);
+	if (!cleanEmail) {
+		onUpdate([]);
+		return () => {};
+	}
+	return onSnapshot(query(getSharedAccessCollectionRef(), where("memberEmail", "==", cleanEmail)), (snap) => {
+		const list = [];
+		snap.forEach((docSnap) => {
+			const parsed = parseSharedAccessDoc(docSnap.id, docSnap.data());
+			if (parsed) list.push(parsed);
+		});
+		list.sort((a, b) => a.firmName.localeCompare(b.firmName));
+		onUpdate(list);
+	}, (err) => {
+		onUpdate([]);
+		onError?.(err);
+	});
+}
+/**
+* Live subscription to all team members added by an Owner across their firms,
+* filtered client-side by `firmId` (avoids requiring a Firestore composite index).
+*/
+function subscribeTeamMembersForOwnerFirm(ownerUid, firmId, onUpdate, onError) {
+	if (!ownerUid || !firmId) {
+		onUpdate([]);
+		return () => {};
+	}
+	return onSnapshot(query(getSharedAccessCollectionRef(), where("ownerUid", "==", ownerUid)), (snap) => {
+		const members = [];
+		snap.forEach((docSnap) => {
+			const parsed = parseSharedAccessDoc(docSnap.id, docSnap.data());
+			if (parsed && parsed.firmId === firmId) members.push(parsed);
+		});
+		members.sort((a, b) => a.memberEmail.localeCompare(b.memberEmail));
+		onUpdate(members);
+	}, (err) => {
+		onUpdate([]);
+		onError?.(err);
+	});
+}
+/**
+* Adds or updates a team member's role (`owner` | `editor` | `viewer`) in Firestore `sharedAccess`.
+*/
+async function upsertSharedAccessMember(params) {
+	const cleanMember = normalizeEmail(params.memberEmail);
+	const cleanOwner = normalizeEmail(params.ownerEmail);
+	if (!isValidEmailFormat(cleanMember)) throw new Error("Please enter a valid team member email address.");
+	if (cleanOwner && cleanMember === cleanOwner) throw new Error("You are already the Owner of this firm.");
+	const nowMs = Date.now();
+	const docId = buildSharedAccessDocId(params.ownerUid, params.firm.id, cleanMember);
+	const cleanProfile = stripUndefinedDeep(params.firm);
+	const record = {
+		id: docId,
+		memberEmail: cleanMember,
+		ownerUid: params.ownerUid,
+		ownerEmail: cleanOwner || void 0,
+		firmId: params.firm.id,
+		firmName: params.firm.name,
+		firmProfile: cleanProfile,
+		role: params.role,
+		createdAtMs: nowMs,
+		updatedAtMs: nowMs
+	};
+	await setDoc(doc(db, "sharedAccess", docId), {
+		...stripUndefinedDeep(record),
+		serverUpdatedAt: serverTimestamp()
+	}, { merge: true });
+	return record;
+}
+/**
+* Removes a team member's access mapping from Firestore `sharedAccess`.
+*/
+async function removeSharedAccessMember(docId) {
+	if (!docId.trim()) return;
+	await deleteDoc(doc(db, "sharedAccess", docId));
+}
+/**
+* Keeps `firmName` and `firmProfile` snapshots in `sharedAccess` fresh whenever the Firm Owner
+* edits their Firm Profile (name, GSTIN, logo, bank details, prefix).
+*/
+async function syncSharedAccessFirmProfile(ownerUid, firm) {
+	if (!ownerUid || !firm.id) return;
+	try {
+		const snap = await getDocs(query(getSharedAccessCollectionRef(), where("ownerUid", "==", ownerUid)));
+		if (snap.empty) return;
+		const batch = writeBatch(db);
+		let count = 0;
+		const cleanProfile = stripUndefinedDeep(firm);
+		snap.forEach((docSnap) => {
+			if (docSnap.data().firmId === firm.id) {
+				batch.set(docSnap.ref, {
+					firmName: firm.name,
+					firmProfile: cleanProfile,
+					updatedAtMs: Date.now(),
+					serverUpdatedAt: serverTimestamp()
+				}, { merge: true });
+				count += 1;
+			}
+		});
+		if (count > 0) await batch.commit();
+	} catch {}
+}
 // src/context/AppContext.tsx
 var STORAGE_KEY = "my_invoice_erp_state_v1";
 function createEmptyWorkspace(firmName = "Business Firm", drugLicence = "", firmType = "general") {
@@ -44440,9 +44977,16 @@ var AppProvider = ({ children }) => {
 	const lastPushedMetaFpRef = (0, import_react.useRef)("");
 	const lastPushedFirmFpsRef = (0, import_react.useRef)({});
 	const pushDebounceRef = (0, import_react.useRef)(null);
+	const [adminProEmails, setAdminProEmails] = (0, import_react.useState)([]);
+	const [sharedAccessRecords, setSharedAccessRecords] = (0, import_react.useState)([]);
+	const [sharedWorkspaces, setSharedWorkspaces] = (0, import_react.useState)({});
+	const lastPushedSharedFirmFpsRef = (0, import_react.useRef)({});
+	const sharedPushTimersRef = (0, import_react.useRef)({});
+	const entitlements = (0, import_react.useMemo)(() => computeUserEntitlements(user?.email, adminProEmails), [user?.email, adminProEmails]);
+	const ownActiveFirmId = (0, import_react.useMemo)(() => firms.some((f) => f.id === activeFirmId) ? activeFirmId : firms[0]?.id || "firm-1", [firms, activeFirmId]);
 	const currentPersistedPayload = (0, import_react.useMemo)(() => ({
 		firms,
-		activeFirmId,
+		activeFirmId: ownActiveFirmId,
 		workspaces,
 		darkMode,
 		language,
@@ -44454,7 +44998,7 @@ var AppProvider = ({ children }) => {
 		customFys
 	}), [
 		firms,
-		activeFirmId,
+		ownActiveFirmId,
 		workspaces,
 		darkMode,
 		language,
@@ -44752,16 +45296,143 @@ var AppProvider = ({ children }) => {
 		});
 		triggerHaptic("warning");
 	};
-	const activeFirm = (0, import_react.useMemo)(() => firms.find((f) => f.id === activeFirmId) || firms[0], [firms, activeFirmId]);
+	(0, import_react.useEffect)(() => {
+		if (!user) {
+			setAdminProEmails([]);
+			return;
+		}
+		const unsub = subscribeAdminProEmails((emails) => {
+			setAdminProEmails(emails);
+		});
+		return () => unsub();
+	}, [user]);
+	(0, import_react.useEffect)(() => {
+		if (!user?.email) {
+			setSharedAccessRecords([]);
+			setSharedWorkspaces({});
+			lastPushedSharedFirmFpsRef.current = {};
+			return;
+		}
+		const unsub = subscribeSharedFirmsForMember(user.email, (records) => {
+			setSharedAccessRecords(records);
+		});
+		return () => unsub();
+	}, [user?.email]);
+	(0, import_react.useEffect)(() => {
+		if (!user || sharedAccessRecords.length === 0) return;
+		const unsubs = [];
+		for (const rec of sharedAccessRecords) {
+			if (rec.ownerUid === user.uid) continue;
+			const wsKey = buildSharedWorkspaceKey(rec.ownerUid, rec.firmId);
+			const unsub = subscribeSharedFirmWorkspace(rec.ownerUid, rec.firmId, SESSION_CLIENT_ID, {
+				onData: (ws, isSameClientEcho) => {
+					if (isSameClientEcho && lastPushedSharedFirmFpsRef.current[wsKey]) return;
+					lastPushedSharedFirmFpsRef.current[wsKey] = JSON.stringify(ws);
+					setSharedWorkspaces((prev) => ({
+						...prev,
+						[wsKey]: ws
+					}));
+					setLastCloudSyncAt(formatSyncTime());
+				},
+				onError: () => {}
+			});
+			unsubs.push(unsub);
+		}
+		return () => {
+			unsubs.forEach((fn) => fn());
+		};
+	}, [user, sharedAccessRecords]);
+	const grantProEmail = (0, import_react.useCallback)(async (email) => {
+		const added = await addProEmailToAdmins(email, user?.email);
+		showToast(`Granted Lifetime Pro access to ${added}`);
+	}, [user?.email]);
+	const revokeProEmail = (0, import_react.useCallback)(async (email) => {
+		const removed = await removeProEmailFromAdmins(email, user?.email);
+		showToast(`Removed ${removed} from Lifetime Pro list`);
+	}, [user?.email]);
+	const ownedFirmEntries = (0, import_react.useMemo)(() => firms.map((firm) => ({
+		firm,
+		access: {
+			workspaceKey: firm.id,
+			firmId: firm.id,
+			ownerUid: user?.uid || "local",
+			ownerEmail: user?.email || void 0,
+			role: "owner",
+			isShared: false
+		}
+	})), [
+		firms,
+		user?.uid,
+		user?.email
+	]);
+	const sharedFirms = (0, import_react.useMemo)(() => {
+		if (!user) return [];
+		return sharedAccessRecords.filter((rec) => rec.ownerUid !== user.uid).map((rec) => {
+			const wsKey = buildSharedWorkspaceKey(rec.ownerUid, rec.firmId);
+			const baseProfile = rec.firmProfile;
+			return {
+				firm: baseProfile ? {
+					...baseProfile,
+					id: wsKey,
+					name: rec.firmName || baseProfile.name
+				} : {
+					id: wsKey,
+					slotNumber: 1,
+					firmType: "general",
+					initials: (rec.firmName || "SH").trim().slice(0, 2).toUpperCase() || "SH",
+					name: rec.firmName || "Shared Business",
+					businessType: "General Trade",
+					owner: rec.ownerEmail || "Firm Owner",
+					fy: activeFy === "ALL" ? "FY 2026-27" : activeFy,
+					gstin: "",
+					drugLicence: "",
+					invoicePrefix: "INV/26-27/",
+					bankName: "",
+					bankAccount: "",
+					address: "",
+					jurisdiction: ""
+				},
+				access: {
+					workspaceKey: wsKey,
+					firmId: rec.firmId,
+					ownerUid: rec.ownerUid,
+					ownerEmail: rec.ownerEmail,
+					role: rec.role,
+					isShared: true
+				}
+			};
+		});
+	}, [
+		user,
+		sharedAccessRecords,
+		activeFy
+	]);
+	const allAccessibleFirms = (0, import_react.useMemo)(() => [...ownedFirmEntries, ...sharedFirms], [ownedFirmEntries, sharedFirms]);
+	const activeFirmEntry = (0, import_react.useMemo)(() => allAccessibleFirms.find((entry) => entry.access.workspaceKey === activeFirmId) || allAccessibleFirms[0], [allAccessibleFirms, activeFirmId]);
+	const activeFirm = activeFirmEntry.firm;
+	const activeFirmAccess = activeFirmEntry.access;
+	const activeFirmRole = activeFirmAccess.role;
+	const isActiveFirmShared = activeFirmAccess.isShared;
+	const canCreateOrEdit = activeFirmRole === "owner" || activeFirmRole === "editor";
+	const canDeleteRecords = activeFirmRole === "owner";
+	const canManageFirmSettings = activeFirmRole === "owner";
 	const isPharmacy = (0, import_react.useMemo)(() => isPharmacyFirm(activeFirm), [activeFirm]);
 	const itemLabel = isPharmacy ? "Medicine" : "Product";
 	const itemNameLabel = isPharmacy ? "Medicine Name" : "Product Name";
-	const workspace = (0, import_react.useMemo)(() => workspaces[activeFirm.id] || createEmptyWorkspace(activeFirm.name, activeFirm.drugLicence, activeFirm.firmType || (activeFirm.slotNumber === 1 ? "pharmacy" : "general")), [workspaces, activeFirm]);
+	const workspace = (0, import_react.useMemo)(() => {
+		return (isActiveFirmShared ? sharedWorkspaces : workspaces)[activeFirm.id] || createEmptyWorkspace(activeFirm.name, activeFirm.drugLicence, activeFirm.firmType || (activeFirm.slotNumber === 1 ? "pharmacy" : "general"));
+	}, [
+		isActiveFirmShared,
+		sharedWorkspaces,
+		workspaces,
+		activeFirm
+	]);
 	const availableFys = (0, import_react.useMemo)(() => {
 		const set = new Set(DEFAULT_FINANCIAL_YEARS);
 		firms.forEach((f) => {
 			if (f.fy) set.add(normalizeFyLabel(f.fy));
 		});
+		if (activeFirm.fy) set.add(normalizeFyLabel(activeFirm.fy));
 		customFys.forEach((fy) => {
 			if (fy && fy !== "ALL") set.add(normalizeFyLabel(fy));
 		});
@@ -44772,6 +45443,7 @@ var AppProvider = ({ children }) => {
 		return Array.from(set).sort();
 	}, [
 		firms,
+		activeFirm.fy,
 		customFys,
 		workspace.salesInvoices,
 		workspace.purchaseEntries,
@@ -44791,6 +45463,38 @@ var AppProvider = ({ children }) => {
 		return normalized;
 	};
 	const updateWorkspace = (updater) => {
+		if (!canCreateOrEdit) {
+			showToast("View-Only Mode: editing is disabled for this firm");
+			return;
+		}
+		if (isActiveFirmShared) {
+			const wsKey = activeFirmAccess.workspaceKey;
+			const targetOwnerUid = activeFirmAccess.ownerUid;
+			const targetFirmId = activeFirmAccess.firmId;
+			setSharedWorkspaces((prev) => {
+				const nextWs = updater(prev[wsKey] || createEmptyWorkspace(activeFirm.name, activeFirm.drugLicence, activeFirm.firmType || (activeFirm.slotNumber === 1 ? "pharmacy" : "general")));
+				if (user) {
+					if (sharedPushTimersRef.current[wsKey]) window.clearTimeout(sharedPushTimersRef.current[wsKey]);
+					const fp = JSON.stringify(nextWs);
+					sharedPushTimersRef.current[wsKey] = window.setTimeout(() => {
+						lastPushedSharedFirmFpsRef.current[wsKey] = fp;
+						setCloudSyncState(navigator.onLine ? "syncing" : "offline-pending");
+						pushSharedFirmWorkspace(targetOwnerUid, targetFirmId, nextWs, SESSION_CLIENT_ID).then(() => {
+							setCloudSyncState("synced");
+							setLastCloudSyncAt(formatSyncTime());
+						}).catch((err) => {
+							setCloudSyncState("error");
+							setCloudSyncError(err instanceof Error ? err.message : "Shared firm sync failed");
+						});
+					}, 550);
+				}
+				return {
+					...prev,
+					[wsKey]: nextWs
+				};
+			});
+			return;
+		}
 		setWorkspaces((prev) => ({
 			...prev,
 			[activeFirm.id]: updater(prev[activeFirm.id] || createEmptyWorkspace(activeFirm.name, activeFirm.drugLicence, activeFirm.firmType || (activeFirm.slotNumber === 1 ? "pharmacy" : "general")))
@@ -44826,11 +45530,15 @@ var AppProvider = ({ children }) => {
 	};
 	const setActiveFirm = (firmId) => {
 		setActiveFirmIdState(firmId);
-		const ws = workspaces[firmId];
+		const ws = sharedWorkspaces[firmId] || workspaces[firmId];
 		if (ws) {
 			setSelectedCustomerId(ws.customers[0]?.id ?? "");
 			setSelectedSupplierId(ws.suppliers[0]?.id ?? "");
 			setSelectedInvoiceId(ws.salesInvoices[0]?.id ?? "");
+		} else {
+			setSelectedCustomerId("");
+			setSelectedSupplierId("");
+			setSelectedInvoiceId("");
 		}
 		setEditingMedicineId(null);
 		setEditingInvoiceId(null);
@@ -44839,6 +45547,15 @@ var AppProvider = ({ children }) => {
 		setPreviewChallanDraft(null);
 	};
 	const saveFirmProfile = (firm) => {
+		const targetAccess = allAccessibleFirms.find((entry) => entry.access.workspaceKey === firm.id)?.access;
+		if (targetAccess?.isShared && targetAccess.role !== "owner") {
+			showToast("Only the Firm Owner can edit firm, bank, or QR settings");
+			return;
+		}
+		if (targetAccess?.isShared) {
+			showToast("Firm settings can only be modified from the primary Owner account");
+			return;
+		}
 		const resolvedType = firm.firmType || (firm.slotNumber === 1 || firm.slotNumber === 6 ? "pharmacy" : firm.slotNumber === 4 || firm.slotNumber === 8 ? "autoparts" : "general");
 		const cleanedCustomFields = (firm.customFields || []).map((cf) => ({
 			id: cf.id || `cf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -44868,6 +45585,7 @@ var AppProvider = ({ children }) => {
 				[normalizedFirm.id]: createEmptyWorkspace(normalizedFirm.name, normalizedFirm.drugLicence, resolvedType)
 			};
 		});
+		if (user?.uid) syncSharedAccessFirmProfile(user.uid, normalizedFirm);
 		showToast(`Saved profile for ${normalizedFirm.name}`);
 		triggerSaveSuccess("Business Profile Saved!", normalizedFirm.name);
 	};
@@ -44875,6 +45593,10 @@ var AppProvider = ({ children }) => {
 	const toggleLanguage = () => setLanguage((l) => l === "en" ? "hi" : "en");
 	const t = (en, hi) => language === "hi" ? hi : en;
 	const saveSalesInvoice = (inv, existingInvoiceId) => {
+		if (!canCreateOrEdit) {
+			showToast("View-Only Mode: saving invoices is disabled for this firm");
+			return null;
+		}
 		const cleanInvoiceNo = inv.invoiceNo.trim();
 		const resolvedFy = inv.fy ? normalizeFyLabel(inv.fy) : getFinancialYearFromDate(inv.date);
 		if (findDuplicateSalesInvoice(workspace.salesInvoices, cleanInvoiceNo, resolvedFy, existingInvoiceId)) {
@@ -44970,6 +45692,10 @@ var AppProvider = ({ children }) => {
 		return newInv;
 	};
 	const deleteSalesInvoice = (invoiceId) => {
+		if (!canDeleteRecords) {
+			showToast("Only the Firm Owner can delete saved invoices");
+			return;
+		}
 		const existingRecord = workspace.salesInvoices.find((s) => s.id === invoiceId);
 		if (!existingRecord) return;
 		updateWorkspace((prev) => {
@@ -45007,6 +45733,10 @@ var AppProvider = ({ children }) => {
 		showToast(`Deleted ${existingRecord.invoiceNo} & reversed stock impact`);
 	};
 	const savePurchaseEntry = (pur, existingPurchaseId) => {
+		if (!canCreateOrEdit) {
+			showToast("View-Only Mode: saving purchase entries is disabled for this firm");
+			return null;
+		}
 		const resolvedFy = pur.fy ? normalizeFyLabel(pur.fy) : getFinancialYearFromDate(pur.date);
 		const cleanBillNo = (pur.supplierInvNo || "").trim();
 		if (cleanBillNo) {
@@ -45201,6 +45931,10 @@ var AppProvider = ({ children }) => {
 		return newPur;
 	};
 	const deletePurchaseEntry = (purchaseId) => {
+		if (!canDeleteRecords) {
+			showToast("Only the Firm Owner can delete saved purchase entries");
+			return;
+		}
 		const existingRecord = workspace.purchaseEntries.find((p) => p.id === purchaseId);
 		if (!existingRecord) return;
 		updateWorkspace((prev) => {
@@ -45342,6 +46076,10 @@ var AppProvider = ({ children }) => {
 		return updated;
 	};
 	const deleteCustomer = (id) => {
+		if (!canDeleteRecords) {
+			showToast("Only the Firm Owner can delete customers");
+			return;
+		}
 		const existing = workspace.customers.find((c) => c.id === id);
 		if (!existing) return;
 		updateWorkspace((prev) => ({
@@ -45836,6 +46574,10 @@ var AppProvider = ({ children }) => {
 		return saved;
 	};
 	const deleteVisitingCard = (cardId) => {
+		if (!canDeleteRecords) {
+			showToast("Only the Firm Owner can delete visiting cards");
+			return;
+		}
 		updateWorkspace((prev) => ({
 			...prev,
 			visitingCards: (prev.visitingCards || []).filter((c) => c.id !== cardId)
@@ -45851,6 +46593,18 @@ var AppProvider = ({ children }) => {
 			firms,
 			activeFirmId: activeFirm.id,
 			activeFirm,
+			activeFirmAccess,
+			activeFirmRole,
+			isActiveFirmShared,
+			canCreateOrEdit,
+			canDeleteRecords,
+			canManageFirmSettings,
+			allAccessibleFirms,
+			sharedFirms,
+			entitlements,
+			adminProEmails,
+			grantProEmail,
+			revokeProEmail,
 			isPharmacy,
 			itemLabel,
 			itemNameLabel,
@@ -47084,7 +47838,8 @@ function hasHorizontallyScrollableAncestor(target, boundary) {
 	return false;
 }
 var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight, showBottomNav = false, stickyFooter, isDashboardHeader = false, onOpenNotifications, onOpenSettings, notificationCount = 0, children }) => {
-	const { screen, navigate, activeFirm, isPharmacy, activeFy, availableFys, setActiveFy, addCustomFy, darkMode, toggleDarkMode, language, toggleLanguage, t, toastMessage, saveSuccessBanner, errorAlert, clearErrorAlert } = useApp();
+	const { screen, navigate, activeFirm, activeFirmRole, isActiveFirmShared, activeFirmAccess, isPharmacy, activeFy, availableFys, setActiveFy, addCustomFy, darkMode, toggleDarkMode, language, toggleLanguage, t, toastMessage, saveSuccessBanner, errorAlert, clearErrorAlert } = useApp();
+	const roleLabel = activeFirmRole === "owner" ? "Owner" : activeFirmRole === "editor" ? "Editor" : "Viewer";
 	const sidebarGroups = import_react.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
 	const [addingCustomFy, setAddingCustomFy] = import_react.useState(false);
 	const [customFyModalOpen, setCustomFyModalOpen] = import_react.useState(false);
@@ -47187,8 +47942,9 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 										className: "block text-[10px] text-light-on-primary-container leading-none",
 										children: [
-											t("Active Firm", "सक्रिय फर्म"),
-											" · ",
+											isActiveFirmShared ? `Shared · ${roleLabel}` : t("Active Firm", "सक्रिय फर्म"),
+											" ·",
+											" ",
 											activeFy === "ALL" ? "All FYs" : activeFy
 										]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -47316,9 +48072,15 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 									type: "button",
 									onClick: () => navigate("business-selection"),
 									className: `flex items-center justify-between gap-1.5 flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-light-primary-container/90 hover:opacity-95 text-left md:hidden border border-white/15 ${firmGlowActive ? "animate-firm-glow" : ""}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-headline text-[14.5px] font-bold text-light-on-primary leading-tight truncate",
-										children: activeFirm.name
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "min-w-0 flex items-center gap-1.5",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-headline text-[14.5px] font-bold text-light-on-primary leading-tight truncate",
+											children: activeFirm.name
+										}), isActiveFirmShared && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "px-1.5 py-0.5 rounded bg-white/20 text-[9.5px] font-bold uppercase tracking-wide text-white shrink-0",
+											children: roleLabel
+										})]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "material-symbols-outlined text-[18px] shrink-0 opacity-90",
 										"aria-hidden": "true",
@@ -47327,13 +48089,20 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 								}, `mobile-firm-${activeFirm.id}`),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: `hidden md:flex items-center gap-2.5 min-w-0 rounded-lg px-2 py-0.5 -ml-2 ${firmGlowActive ? "animate-firm-glow" : ""}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-										className: "font-headline text-[17px] font-bold leading-tight truncate text-white",
-										children: activeFirm.name
-									}), subtitle && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-										className: "font-body text-[11.5px] text-light-on-primary-container truncate hidden lg:inline",
-										children: ["· ", subtitle]
-									})]
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+											className: "font-headline text-[17px] font-bold leading-tight truncate text-white",
+											children: activeFirm.name
+										}),
+										isActiveFirmShared && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "px-2 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10.5px] font-bold text-white shrink-0",
+											children: ["Shared · ", roleLabel]
+										}),
+										subtitle && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "font-body text-[11.5px] text-light-on-primary-container truncate hidden lg:inline",
+											children: ["· ", subtitle]
+										})
+									]
 								}, `desktop-firm-${activeFirm.id}`)
 							]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -47440,9 +48209,30 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 						onTouchStart: handleMainTouchStart,
 						onTouchEnd: handleMainTouchEnd,
 						className: `flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${stickyFooter || showBottomNav ? "pb-28 md:pb-12" : "pb-28 md:pb-10"}`,
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "animate-page-enter flex flex-col gap-4 md:gap-6",
-							children
+							children: [activeFirmRole === "viewer" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								role: "status",
+								className: "no-print px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/70 dark:border-amber-700/60 flex items-center justify-between gap-2 text-amber-900 dark:text-amber-200",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2 min-w-0",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-[18px] shrink-0",
+											"aria-hidden": "true",
+											children: "visibility"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[12px] font-bold shrink-0",
+											children: "View-Only Mode"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[11.5px] opacity-85 truncate",
+											children: activeFirmAccess.ownerEmail ? `Shared by ${activeFirmAccess.ownerEmail} · View reports, stock, ledgers & export PDFs` : "Read-only access · View reports, stock, ledgers & export PDFs"
+										})
+									]
+								})
+							}), children]
 						}, screen)
 					}),
 					stickyFooter && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", {
@@ -47642,7 +48432,7 @@ function resizeLogoToDataUrl(file, maxDim = 320) {
 	});
 }
 var BusinessSelectionView = () => {
-	const { firms, activeFirmId, setActiveFirm, saveFirmProfile, navigate, language, toggleLanguage, t, darkMode, toggleDarkMode } = useApp();
+	const { firms, sharedFirms, entitlements, activeFirmId, setActiveFirm, saveFirmProfile, navigate, language, toggleLanguage, t, darkMode, toggleDarkMode } = useApp();
 	const [editingFirm, setEditingFirm] = (0, import_react.useState)(null);
 	const [logoError, setLogoError] = (0, import_react.useState)(null);
 	const [qrError, setQrError] = (0, import_react.useState)(null);
@@ -47776,13 +48566,19 @@ var BusinessSelectionView = () => {
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 						className: "flex flex-col gap-1.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center justify-between gap-2",
+							className: "flex flex-wrap items-center justify-between gap-2",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
 								className: "font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface",
 								children: t("Select Business Profile", "व्यापार प्रोफ़ाइल चुनें")
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "text-label-sm text-light-secondary dark:text-dark-secondary font-medium",
-								children: [firms.length, " of 8 Firms Configured"]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-[11px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
+									children: entitlements.plan === "pro" ? "Pro Plan · 8 Firms" : `Free Plan · ${entitlements.maxFreeFirms} Firm`
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-label-sm text-light-secondary dark:text-dark-secondary font-medium",
+									children: [firms.length, " of 8 Firms Configured"]
+								})]
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 							className: "font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty max-w-2xl",
@@ -47839,9 +48635,15 @@ var BusinessSelectionView = () => {
 													})
 												]
 											})]
-										}), isActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm shrink-0",
-											children: "Active"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex flex-col items-end gap-1 shrink-0",
+											children: [isActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm",
+												children: "Active"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "px-2 py-0.5 rounded bg-light-primary/10 text-light-primary dark:text-dark-primary font-body text-[10.5px] font-bold",
+												children: "Owner"
+											})]
 										})]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "grid grid-cols-2 gap-2.5 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container",
@@ -47951,6 +48753,123 @@ var BusinessSelectionView = () => {
 								"aria-hidden": "true",
 								children: "add_circle"
 							})]
+						})]
+					}),
+					sharedFirms.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+						className: "flex flex-col gap-3 pt-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-between gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-light-primary dark:text-dark-primary text-[22px]",
+									"aria-hidden": "true",
+									children: "group"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+									className: "font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface",
+									children: "Shared With Me"
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-label-sm text-light-secondary dark:text-dark-secondary font-medium",
+								children: [
+									sharedFirms.length,
+									" Shared ",
+									sharedFirms.length === 1 ? "Firm" : "Firms",
+									" · Live Sync"
+								]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch",
+							children: sharedFirms.map(({ firm, access }) => {
+								const isActive = access.workspaceKey === activeFirmId;
+								const roleLabel = access.role === "owner" ? "Owner" : access.role === "editor" ? "Editor" : "Viewer";
+								const roleBadgeClass = access.role === "owner" ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" : access.role === "editor" ? "bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300";
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
+									className: `p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${isActive ? "border-2 border-light-primary dark:border-dark-primary shadow-sm" : "border border-light-outline-variant dark:border-dark-outline-variant"}`,
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex flex-col gap-3",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
+											className: "flex items-start justify-between gap-3",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex items-center gap-3 min-w-0",
+												children: [firm.logoDataUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "w-11 h-11 rounded-md bg-white border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center p-1 shrink-0 overflow-hidden",
+													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+														src: firm.logoDataUrl,
+														alt: `${firm.name} logo`,
+														className: "w-full h-full object-contain"
+													})
+												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: `w-11 h-11 rounded-md flex items-center justify-center font-headline text-title-lg shrink-0 ${isActive ? "bg-light-primary text-light-on-primary" : "bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container"}`,
+													children: firm.initials
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "min-w-0",
+													children: [
+														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+															className: "font-body text-label-sm text-light-secondary dark:text-dark-secondary",
+															children: ["Shared Firm · ", firm.businessType]
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+															className: "font-headline text-title-lg text-light-on-surface dark:text-dark-on-surface leading-snug truncate",
+															children: firm.name
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+															className: "font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate",
+															children: access.ownerEmail ? `By ${access.ownerEmail}` : `Owner: ${firm.owner}`
+														})
+													]
+												})]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex flex-col items-end gap-1 shrink-0",
+												children: [isActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm",
+													children: "Active"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: `px-2 py-0.5 rounded text-[10.5px] font-bold ${roleBadgeClass}`,
+													children: roleLabel
+												})]
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "grid grid-cols-2 gap-2.5 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+												children: "GSTIN"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface break-all",
+												children: firm.gstin || "Unregistered"
+											})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant",
+												children: "Permissions"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-body text-body-sm text-light-on-surface dark:text-dark-on-surface",
+												children: access.role === "owner" ? "Full Access" : access.role === "editor" ? "Create & Edit" : "View & Export Only"
+											})] })]
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", {
+										className: "flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[15px]",
+												"aria-hidden": "true",
+												children: "cloud_done"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Cloud Sync" })]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => {
+												setActiveFirm(access.workspaceKey);
+												navigate("dashboard");
+											},
+											className: `inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${isActive ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container"}`,
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isActive ? "Open Dashboard" : "Switch to Firm" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-title-md",
+												"aria-hidden": "true",
+												children: "arrow_forward"
+											})]
+										})]
+									})]
+								}, access.workspaceKey);
+							})
 						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -62004,7 +62923,7 @@ function computeSalesLineTotals(item, taxMode) {
 var INPUT_CLS$7 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS$7 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var SalesInvoiceView = () => {
-	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedCustomerId, editingInvoiceId, setEditingInvoiceId, setPreviewInvoiceDraft, openChallanPreviewFromInvoice, saveSalesInvoice, saveChallan, toggleQuickColumn, addCustomColumn, addCustomer, language, showToast } = useApp();
+	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedCustomerId, editingInvoiceId, setEditingInvoiceId, setPreviewInvoiceDraft, openChallanPreviewFromInvoice, saveSalesInvoice, saveChallan, toggleQuickColumn, addCustomColumn, addCustomer, canCreateOrEdit, language, showToast } = useApp();
 	const getNextUniqueInvoiceNo = (prefix, existingInvoices) => {
 		const used = new Set(existingInvoices.map((inv) => inv.invoiceNo.trim().toLowerCase()));
 		let num = 419 + existingInvoices.length;
@@ -62573,7 +63492,7 @@ var SalesInvoiceView = () => {
 		prominentBack: true,
 		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "flex items-center gap-1.5",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+			children: [canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 				type: "button",
 				onClick: (e) => {
 					triggerActionFeedback(e);
@@ -62603,7 +63522,7 @@ var SalesInvoiceView = () => {
 		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "flex items-center gap-1.5 sm:gap-2 w-full",
 			children: [
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
 					onClick: (e) => {
 						triggerActionFeedback(e);
@@ -62635,7 +63554,7 @@ var SalesInvoiceView = () => {
 						children: "Preview"
 					})]
 				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
 					onClick: (e) => {
 						triggerActionFeedback(e);
@@ -62661,7 +63580,7 @@ var SalesInvoiceView = () => {
 					children: "Need Quote, Challan, CN/DN or Letter Pad?"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex items-center gap-2",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					children: [canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: () => setVoiceModalOpen(true),
 						className: "inline-flex items-center gap-1 px-3 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-label-sm font-semibold hover:opacity-90",
@@ -62911,54 +63830,50 @@ var SalesInvoiceView = () => {
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex items-center gap-2",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "relative flex-1",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-title-md",
-									"aria-hidden": "true",
-									children: "search"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									id: "item-search-input",
-									type: "search",
-									value: searchQuery,
-									onChange: (e) => setSearchQuery(e.target.value),
-									onKeyDown: (e) => {
-										if (e.key === "Enter" && searchQuery.trim()) {
-											e.preventDefault();
-											if (matchingMedicines.length > 0) openAddItemModal(matchingMedicines[0].id);
-											else openAddItemModal(void 0, searchQuery.trim());
-										}
-									},
-									placeholder: isPharmacy ? "Search medicine or type any new item name..." : "Search product or type any new item manually...",
-									className: "w-full min-h-[50px] pl-10 pr-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => setVoiceModalOpen(true),
-								title: "Speak customer & items to add",
-								className: "inline-flex items-center justify-center gap-1 min-h-[50px] px-3.5 rounded-xl border border-light-primary/40 bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary font-body text-label-md shrink-0 hover:bg-light-surface-container",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-title-md",
-									"aria-hidden": "true",
-									children: "mic"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "hidden sm:inline",
-									children: "Voice"
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => openAddItemModal(void 0, searchQuery.trim()),
-								className: "inline-flex items-center justify-center gap-1 min-h-[50px] px-4 rounded-xl bg-light-secondary text-light-on-secondary font-body text-label-md shrink-0 font-semibold",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "material-symbols-outlined text-title-md",
-									"aria-hidden": "true",
-									children: "add"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add Item" })]
-							})
-						]
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "relative flex-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-light-on-surface-variant text-title-md",
+								"aria-hidden": "true",
+								children: "search"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								id: "item-search-input",
+								type: "search",
+								value: searchQuery,
+								onChange: (e) => setSearchQuery(e.target.value),
+								onKeyDown: (e) => {
+									if (e.key === "Enter" && searchQuery.trim()) {
+										e.preventDefault();
+										if (matchingMedicines.length > 0) openAddItemModal(matchingMedicines[0].id);
+										else openAddItemModal(void 0, searchQuery.trim());
+									}
+								},
+								placeholder: isPharmacy ? "Search medicine or type any new item name..." : "Search product or type any new item manually...",
+								className: "w-full min-h-[50px] pl-10 pr-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low font-body text-[15px]"
+							})]
+						}), canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => setVoiceModalOpen(true),
+							title: "Speak customer & items to add",
+							className: "inline-flex items-center justify-center gap-1 min-h-[50px] px-3.5 rounded-xl border border-light-primary/40 bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-primary dark:text-dark-primary font-body text-label-md shrink-0 hover:bg-light-surface-container",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-title-md",
+								"aria-hidden": "true",
+								children: "mic"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "hidden sm:inline",
+								children: "Voice"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => openAddItemModal(void 0, searchQuery.trim()),
+							className: "inline-flex items-center justify-center gap-1 min-h-[50px] px-4 rounded-xl bg-light-secondary text-light-on-secondary font-body text-label-md shrink-0 font-semibold",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-title-md",
+								"aria-hidden": "true",
+								children: "add"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Add Item" })]
+						})] })]
 					}),
 					(matchingMedicines.length > 0 || searchQuery.trim().length > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "mt-1 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low shadow-lg divide-y divide-light-outline-variant dark:divide-dark-outline-variant z-20 overflow-hidden",
@@ -64622,11 +65537,11 @@ var init_preload_helper = __esmMin((() => {
 }));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
 init_preload_helper();
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-BwMR7p0v.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-CriRvBd3.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/share/dist/esm/index.js
 init_preload_helper();
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-DxnAck_l.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-YHtHHXSv.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@babel/runtime/helpers/esm/typeof.js
 function _typeof(o) {
 	"@babel/helpers - typeof";
@@ -78882,14 +79797,14 @@ var init_jspdf_es_min = __esmMin((() => {
 		}, t.loadImageFile = t.loadFile;
 	}(E.API), function(e) {
 		function r() {
-			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-B2edHwxn.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-D85Kbt34.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
 			}));
 		}
 		function i() {
-			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-Dq7bSrS8.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-GzSN0ZV6.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load dompurify: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -80247,7 +81162,7 @@ var init_jspdf_es_min = __esmMin((() => {
 		* ====================================================================
 		*/
 		function e() {
-			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-BUQfOGDi.js"), [])).catch((function(t) {
+			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-DJaVrjaP.js"), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -103891,7 +104806,7 @@ function computePurchaseLineTotals(item, taxMode) {
 	};
 }
 var PurchaseEntryView = () => {
-	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedSupplierId, editingPurchaseId, setEditingPurchaseId, scannedDraft, setScannedDraft, savePurchaseEntry, toggleQuickColumn, addCustomColumn, removeCustomColumn, language, showToast } = useApp();
+	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, addCustomFy, workspace, navigate, selectedSupplierId, editingPurchaseId, setEditingPurchaseId, scannedDraft, setScannedDraft, savePurchaseEntry, toggleQuickColumn, addCustomColumn, removeCustomColumn, canCreateOrEdit, language, showToast } = useApp();
 	const getNextUniqueSupplierInvNo = (initials, entries) => {
 		const used = new Set(entries.map((p) => p.supplierInvNo.trim().toLowerCase()));
 		let num = entries.length + 1;
@@ -104418,7 +105333,7 @@ var PurchaseEntryView = () => {
 						"aria-hidden": "true",
 						children: "visibility"
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				}), canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
 					onClick: (e) => {
 						triggerActionFeedback(e);
@@ -104894,7 +105809,7 @@ var PurchaseEntryView = () => {
 							]
 						})]
 					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: () => openAddItemModal(),
 						className: "w-full min-h-[52px] py-3 px-4 rounded-xl border-2 border-dashed border-light-secondary dark:border-dark-secondary bg-light-secondary-container/30 dark:bg-dark-secondary-container/20 text-light-primary dark:text-dark-primary font-body text-label-lg font-semibold inline-flex items-center justify-center gap-2 hover:bg-light-secondary-container/60 transition-colors",
@@ -106196,7 +107111,7 @@ async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
 	const processedUrl = await preprocessImageForOcr(imageDataUrl);
 	onProgress?.(18, "Loading on-device OCR engine...");
 	const { recognize } = await __vitePreload(async () => {
-		const { recognize } = await import("./src-la-2UihU.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
+		const { recognize } = await import("./src-tHIAxv3o.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
 		return { recognize };
 	}, []);
 	const result = await recognize(processedUrl, "eng", { logger: (m) => {
@@ -107317,7 +108232,7 @@ var REDUCE_REASON_PRESETS = [
 var INPUT_CLS$5 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS$5 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var BatchStockView = () => {
-	const { activeFirm, workspace, isPharmacy, itemLabel, itemNameLabel, activeFy, stockFilter, setStockFilter, adjustBatchStock, updateBatchRack, showToast } = useApp();
+	const { activeFirm, workspace, isPharmacy, itemLabel, itemNameLabel, activeFy, stockFilter, setStockFilter, adjustBatchStock, updateBatchRack, canCreateOrEdit, showToast } = useApp();
 	const [search, setSearch] = (0, import_react.useState)("");
 	const [viewMode, setViewMode] = (0, import_react.useState)("cards");
 	const [detailBatchId, setDetailBatchId] = (0, import_react.useState)(null);
@@ -107805,7 +108720,7 @@ var BatchStockView = () => {
 									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: `px-2 py-0.5 rounded text-label-sm ${isLow ? "bg-warning-container text-on-warning-container animate-alert-amber-pulse" : "bg-success-container text-on-success-container"}`,
 										children: isLow ? "Low Stock" : "In Stock"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									}), canCreateOrEdit ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										onClick: (e) => {
 											e.stopPropagation();
@@ -107817,7 +108732,14 @@ var BatchStockView = () => {
 											"aria-hidden": "true",
 											children: "shelves"
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: effectiveRack ? `Rack: ${effectiveRack}` : "+ Rack" })]
-									})]
+									}) : effectiveRack ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-[13px]",
+											"aria-hidden": "true",
+											children: "shelves"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Rack: ", effectiveRack] })]
+									}) : null]
 								})]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -107879,7 +108801,7 @@ var BatchStockView = () => {
 									})]
 								})]
 							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "grid grid-cols-2 gap-2.5 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
@@ -108089,7 +109011,7 @@ var BatchStockView = () => {
 				onClose: () => setDetailBatchId(null),
 				fullScreenMobile: true,
 				maxWidthClass: "max-w-xl",
-				stickyFooter: activeDetail && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				stickyFooter: activeDetail && canCreateOrEdit ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "grid grid-cols-3 gap-2",
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -108136,7 +109058,7 @@ var BatchStockView = () => {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Rack" })]
 						})
 					]
-				}),
+				}) : void 0,
 				children: activeDetail && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex flex-col gap-3.5 pb-2 tabular-nums",
 					children: [
@@ -108670,7 +109592,7 @@ var BatchStockView = () => {
 };
 // src/views/MedicineMasterView.tsx
 var MedicineMasterView = () => {
-	const { activeFirm, isPharmacy, itemLabel, workspace, navigate, saveMedicine, language, showToast } = useApp();
+	const { activeFirm, isPharmacy, itemLabel, workspace, navigate, saveMedicine, canCreateOrEdit, language, showToast } = useApp();
 	const [search, setSearch] = (0, import_react.useState)("");
 	const [schFilter, setSchFilter] = (0, import_react.useState)("ALL");
 	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
@@ -108808,7 +109730,7 @@ var MedicineMasterView = () => {
 		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "flex items-center gap-1.5",
 			children: [
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
 					onClick: () => setVoiceModalOpen(true),
 					className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-semibold",
@@ -108834,7 +109756,7 @@ var MedicineMasterView = () => {
 						children: "Excel"
 					})]
 				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
 					onClick: () => navigate("add-medicine", { medicineId: void 0 }),
 					className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm",
@@ -108911,8 +109833,10 @@ var MedicineMasterView = () => {
 					const isZero = stockMeta.totalStock <= 0;
 					const isLow = stockMeta.totalStock > 0 && stockMeta.totalStock < (m.reorderLevel || 50);
 					return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
-						onClick: () => navigate("add-medicine", { medicineId: m.id }),
-						className: "cursor-pointer p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant hover:border-light-primary transition-colors flex flex-col gap-2",
+						onClick: () => {
+							if (canCreateOrEdit) navigate("add-medicine", { medicineId: m.id });
+						},
+						className: `${canCreateOrEdit ? "cursor-pointer hover:border-light-primary" : ""} p-3.5 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant transition-colors flex flex-col gap-2`,
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-start justify-between gap-2",
@@ -108939,7 +109863,7 @@ var MedicineMasterView = () => {
 											className: "px-2 py-0.5 rounded text-label-sm bg-light-surface-container text-light-on-surface-variant font-mono",
 											children: m.code
 										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										canCreateOrEdit ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
 											onClick: (e) => {
 												e.stopPropagation();
@@ -108952,7 +109876,14 @@ var MedicineMasterView = () => {
 												"aria-hidden": "true",
 												children: "shelves"
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: m.rackLocation ? `Rack: ${m.rackLocation}` : "+ Rack" })]
-										})
+										}) : m.rackLocation ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border bg-light-secondary-container/60 text-light-on-secondary-container border-light-secondary/30 dark:bg-dark-secondary-container dark:text-dark-on-secondary-container",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[13px]",
+												"aria-hidden": "true",
+												children: "shelves"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Rack: ", m.rackLocation] })]
+										}) : null
 									]
 								})]
 							}),
@@ -109111,7 +110042,7 @@ var MedicineMasterView = () => {
 var INPUT_CLS$4 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS$4 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var AddMedicineView = () => {
-	const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, navigate, language, showToast } = useApp();
+	const { workspace, isPharmacy, itemLabel, editingMedicineId, saveMedicine, canCreateOrEdit, navigate, language, showToast } = useApp();
 	const [voiceModalOpen, setVoiceModalOpen] = (0, import_react.useState)(false);
 	const existing = (0, import_react.useMemo)(() => workspace.medicines.find((m) => m.id === editingMedicineId) || null, [workspace.medicines, editingMedicineId]);
 	const [name, setName] = (0, import_react.useState)(existing?.name ?? "");
@@ -109189,7 +110120,7 @@ var AddMedicineView = () => {
 		title: existing ? `Edit ${itemLabel} SKU` : `Add New ${itemLabel}`,
 		subtitle: `${itemLabel} Master · SKU Setup`,
 		backTo: "medicine-master",
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		headerRight: canCreateOrEdit ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "flex items-center gap-1.5",
 			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 				type: "button",
@@ -109214,13 +110145,13 @@ var AddMedicineView = () => {
 					children: "qr_code_scanner"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Scan" })]
 			})]
-		}),
-		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+		}) : void 0,
+		stickyFooter: canCreateOrEdit ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 			type: "submit",
 			form: "add-medicine-form",
 			className: "w-full min-h-[52px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-center font-body text-title-sm font-bold shadow-sm",
 			children: existing ? `Update ${itemLabel}` : `Save ${itemLabel}`
-		}),
+		}) : void 0,
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 			id: "add-medicine-form",
 			onSubmit: handleSubmit,
@@ -112611,7 +113542,7 @@ function wrapCanvasLines(ctx, text, maxWidth, maxLines) {
 	return lines;
 }
 var DigitalVisitingCardMaker = () => {
-	const { activeFirm, isPharmacy, workspace, saveVisitingCard, deleteVisitingCard, showToast } = useApp();
+	const { activeFirm, isPharmacy, workspace, saveVisitingCard, deleteVisitingCard, canDeleteRecords, showToast } = useApp();
 	const [card, setCard] = (0, import_react.useState)(() => createBlankCard(activeFirm.logoDataUrl));
 	const [logoUserTouched, setLogoUserTouched] = (0, import_react.useState)(false);
 	const [contactQrDataUrl, setContactQrDataUrl] = (0, import_react.useState)("");
@@ -113534,7 +114465,7 @@ var DigitalVisitingCardMaker = () => {
 								},
 								className: "px-2.5 py-1.5 rounded-lg bg-light-primary text-light-on-primary text-[11.5px] font-semibold",
 								children: "Open"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							}), canDeleteRecords && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: () => deleteVisitingCard(saved.id),
 								"aria-label": "Delete saved visiting card",
@@ -113556,7 +114487,7 @@ var DigitalVisitingCardMaker = () => {
 var INPUT_CLS$2 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS$2 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var BillingDocsView = () => {
-	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, workspace, docHubTab, setDocHubTab, pendingDocPreview, clearPendingDocPreview, previewChallanDraft, setPreviewChallanDraft, openChallanPreviewFromInvoice, saveLetterPad, saveQuotation, saveChallan, createChallanFromInvoice, convertQuotationToInvoice, addReturnNote, saveStateNow, triggerSaveSuccess, navigate, showToast, t } = useApp();
+	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, workspace, docHubTab, setDocHubTab, pendingDocPreview, clearPendingDocPreview, previewChallanDraft, setPreviewChallanDraft, openChallanPreviewFromInvoice, saveLetterPad, saveQuotation, saveChallan, createChallanFromInvoice, convertQuotationToInvoice, addReturnNote, saveStateNow, triggerSaveSuccess, canCreateOrEdit, navigate, showToast, t } = useApp();
 	const fyInvoices = (0, import_react.useMemo)(() => workspace.salesInvoices.filter((inv) => matchesFyFilter(inv.fy, inv.date, activeFy)), [workspace.salesInvoices, activeFy]);
 	const [selectedInvId, setSelectedInvId] = (0, import_react.useState)(fyInvoices[0]?.id ?? "");
 	const activeInvoice = (0, import_react.useMemo)(() => fyInvoices.find((i) => i.id === selectedInvId) || fyInvoices[0], [fyInvoices, selectedInvId]);
@@ -114413,45 +115344,41 @@ var BillingDocsView = () => {
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-wrap items-center gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							children: [canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: createNewQuotationDraft,
 								className: "px-2.5 py-1.5 rounded-md border border-light-outline-variant text-label-sm",
 								children: "+ New Quote"
-							}), quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: (e) => {
-										triggerActionFeedback(e);
-										setDocPreviewOpen(true);
-									},
-									className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-bold",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-[16px]",
-										"aria-hidden": "true",
-										children: "visibility"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: (e) => {
-										triggerActionFeedback(e);
-										handleSaveQuoteDraft();
-									},
-									className: "px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-medium",
-									children: "Save Quote"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: (e) => {
-										triggerActionFeedback(e);
-										const saved = saveQuotation(recalcQuote(quoteDraft));
-										convertQuotationToInvoice(saved.id);
-									},
-									className: "px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-sm font-medium",
-									children: "Convert to Invoice"
-								})
-							] })]
+							}), quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									setDocPreviewOpen(true);
+								},
+								className: "inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-bold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[16px]",
+									"aria-hidden": "true",
+									children: "visibility"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+							}), canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									handleSaveQuoteDraft();
+								},
+								className: "px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm font-medium",
+								children: "Save Quote"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									const saved = saveQuotation(recalcQuote(quoteDraft));
+									convertQuotationToInvoice(saved.id);
+								},
+								className: "px-3 py-1.5 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-label-sm font-medium",
+								children: "Convert to Invoice"
+							})] })] })]
 						})]
 					}), quoteDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-col gap-3.5 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant",
@@ -114691,44 +115618,40 @@ var BillingDocsView = () => {
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-wrap items-center gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							children: [canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: createNewChallanDraft,
 								className: "px-2.5 py-1 rounded-md border border-light-outline-variant text-label-sm",
 								children: "+ New Challan"
-							}), challanDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: (e) => {
-										triggerActionFeedback(e);
-										setDocPreviewOpen(true);
-									},
-									className: "inline-flex items-center gap-1 px-3 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-bold",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "material-symbols-outlined text-[16px]",
-										"aria-hidden": "true",
-										children: "visibility"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+							}), challanDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									setDocPreviewOpen(true);
+								},
+								className: "inline-flex items-center gap-1 px-3 py-1 rounded-md bg-light-secondary-container text-light-on-secondary-container text-label-sm font-bold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[16px]",
+									"aria-hidden": "true",
+									children: "visibility"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+							}), canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setChallanDraft({
+									...challanDraft,
+									status: challanDraft.status === "In Transit" ? "Delivered" : "In Transit"
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => setChallanDraft({
-										...challanDraft,
-										status: challanDraft.status === "In Transit" ? "Delivered" : "In Transit"
-									}),
-									className: `px-2.5 py-1 rounded-full text-label-sm ${challanDraft.status === "Delivered" ? "bg-success-container text-on-success-container" : "bg-light-secondary-container text-light-on-secondary-container"}`,
-									children: challanDraft.status
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: (e) => {
-										triggerActionFeedback(e);
-										handleSaveChallanDraft();
-									},
-									className: "px-3 py-1 rounded-md bg-light-primary text-light-on-primary text-label-sm font-medium",
-									children: "Save Challan"
-								})
-							] })]
+								className: `px-2.5 py-1 rounded-full text-label-sm ${challanDraft.status === "Delivered" ? "bg-success-container text-on-success-container" : "bg-light-secondary-container text-light-on-secondary-container"}`,
+								children: challanDraft.status
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: (e) => {
+									triggerActionFeedback(e);
+									handleSaveChallanDraft();
+								},
+								className: "px-3 py-1 rounded-md bg-light-primary text-light-on-primary text-label-sm font-medium",
+								children: "Save Challan"
+							})] })] })]
 						})]
 					}), challanDraft && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-col gap-3.5 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant",
@@ -114923,7 +115846,7 @@ var BillingDocsView = () => {
 									"aria-hidden": "true",
 									children: "visibility"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							}), canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: () => openNoteModal("credit"),
 								className: "px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm",
@@ -115032,7 +115955,7 @@ var BillingDocsView = () => {
 									"aria-hidden": "true",
 									children: "visibility"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							}), canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: () => openNoteModal("debit"),
 								className: "px-3 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm",
@@ -115196,7 +116119,7 @@ var BillingDocsView = () => {
 											children: "visibility"
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
 									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
 										onClick: (e) => {
 											triggerActionFeedback(e);
@@ -118560,7 +119483,7 @@ var InvoicePrintPreviewView = () => {
 var INPUT_CLS$1 = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS$1 = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var CustomerMasterView = () => {
-	const { workspace, isPharmacy, navigate, pendingQuickAddScreen, clearPendingQuickAdd, addCustomer, updateCustomer, deleteCustomer, language, showToast, t } = useApp();
+	const { workspace, isPharmacy, navigate, pendingQuickAddScreen, clearPendingQuickAdd, addCustomer, updateCustomer, deleteCustomer, canCreateOrEdit, canDeleteRecords, language, showToast, t } = useApp();
 	const [search, setSearch] = (0, import_react.useState)("");
 	const [filter, setFilter] = (0, import_react.useState)("all");
 	const [showCustomerModal, setShowCustomerModal] = (0, import_react.useState)(false);
@@ -118676,7 +119599,7 @@ var CustomerMasterView = () => {
 		subtitle: `${workspace.customers.length} ${t("Buyers", "खरीदार")} · ${formatLakhs(totalReceivable)} ${t("Receivable", "प्राप्य")}`,
 		backTo: "dashboard",
 		showBottomNav: true,
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		headerRight: canCreateOrEdit ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "flex items-center gap-1.5",
 			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 				type: "button",
@@ -118703,7 +119626,7 @@ var CustomerMasterView = () => {
 					children: "person_add"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("Add", "जोड़ें") })]
 			})]
-		}),
+		}) : void 0,
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "relative",
@@ -118849,7 +119772,7 @@ var CustomerMasterView = () => {
 								})
 							]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "px-3.5 py-2.5 bg-light-surface-container-low/70 dark:bg-dark-surface-container/60 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 grid grid-cols-3 gap-2",
+							className: `px-3.5 py-2.5 bg-light-surface-container-low/70 dark:bg-dark-surface-container/60 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60 grid ${canCreateOrEdit && canDeleteRecords ? "grid-cols-3" : canCreateOrEdit ? "grid-cols-2" : "grid-cols-1"} gap-2`,
 							children: [
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
@@ -118861,7 +119784,7 @@ var CustomerMasterView = () => {
 										children: "account_balance_wallet"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Ledger" })]
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
 									onClick: () => openEditModal(cust),
 									"aria-label": `Edit ${cust.name}`,
@@ -118872,7 +119795,7 @@ var CustomerMasterView = () => {
 										children: "edit"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Edit" })]
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								canDeleteRecords && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
 									onClick: () => setDeletingCustomer(cust),
 									"aria-label": `Delete ${cust.name}`,
@@ -119596,7 +120519,7 @@ var CustomerLedgerView = () => {
 var INPUT_CLS = "w-full min-h-[50px] px-3.5 py-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[15px] text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:ring-2 focus:ring-light-primary/35";
 var LABEL_CLS = "text-[13px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant";
 var SupplierMasterView = () => {
-	const { workspace, isPharmacy, navigate, pendingQuickAddScreen, clearPendingQuickAdd, addSupplier, t } = useApp();
+	const { workspace, isPharmacy, navigate, pendingQuickAddScreen, clearPendingQuickAdd, addSupplier, canCreateOrEdit, t } = useApp();
 	const [search, setSearch] = (0, import_react.useState)("");
 	const [showAddModal, setShowAddModal] = (0, import_react.useState)(false);
 	(0, import_react.useEffect)(() => {
@@ -119658,7 +120581,7 @@ var SupplierMasterView = () => {
 		subtitle: `${workspace.suppliers.length} ${t("Stockists", "स्टॉकिस्ट")} · ${formatLakhs(totalPayable)} ${t("Payable", "देय")}`,
 		backTo: "dashboard",
 		showBottomNav: true,
-		headerRight: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+		headerRight: canCreateOrEdit ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 			type: "button",
 			onClick: () => setShowAddModal(true),
 			className: "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-light-secondary text-light-on-secondary text-label-sm hover:opacity-95",
@@ -119667,7 +120590,7 @@ var SupplierMasterView = () => {
 				"aria-hidden": "true",
 				children: "add_business"
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t("Add", "जोड़ें") })]
-		}),
+		}) : void 0,
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "relative",
@@ -122977,6 +123900,470 @@ var GSTReportView = () => {
 		]
 	});
 };
+// src/components/TeamAccessSection.tsx
+var ROLE_OPTIONS = [
+	{
+		value: "owner",
+		label: "Owner",
+		desc: "Full control: create, edit, delete, firm/bank/QR settings & team access"
+	},
+	{
+		value: "editor",
+		label: "Editor",
+		desc: "Create & edit bills, purchases, docs, parties & items (no delete or firm settings)"
+	},
+	{
+		value: "viewer",
+		label: "Viewer",
+		desc: "Read-only view for Dashboard, Reports, Stock, Ledgers & PDF/Print/Share"
+	}
+];
+function roleBadgeClasses(role) {
+	if (role === "owner") return "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200";
+	if (role === "editor") return "bg-blue-100 text-blue-900 dark:bg-blue-900/50 dark:text-blue-200";
+	return "bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200";
+}
+var TeamAccessSection = () => {
+	const { user, openAuthPrompt } = useAuth();
+	const { activeFirm, activeFirmAccess, activeFirmRole, isActiveFirmShared, showToast } = useApp();
+	const [members, setMembers] = (0, import_react.useState)([]);
+	const [memberEmail, setMemberEmail] = (0, import_react.useState)("");
+	const [memberRole, setMemberRole] = (0, import_react.useState)("editor");
+	const [saving, setSaving] = (0, import_react.useState)(false);
+	const [busyId, setBusyId] = (0, import_react.useState)(null);
+	const [errorMsg, setErrorMsg] = (0, import_react.useState)(null);
+	const isPrimaryOwner = Boolean(user && !isActiveFirmShared && activeFirmRole === "owner");
+	(0, import_react.useEffect)(() => {
+		if (!isPrimaryOwner || !user?.uid) {
+			setMembers([]);
+			return;
+		}
+		const unsub = subscribeTeamMembersForOwnerFirm(user.uid, activeFirmAccess.firmId, (list) => {
+			setMembers(list);
+		}, () => {
+			setMembers([]);
+		});
+		return () => unsub();
+	}, [
+		isPrimaryOwner,
+		user?.uid,
+		activeFirmAccess.firmId
+	]);
+	const handleAddMember = async (e) => {
+		e.preventDefault();
+		if (!user?.uid || !isPrimaryOwner) return;
+		setErrorMsg(null);
+		setSaving(true);
+		try {
+			const saved = await upsertSharedAccessMember({
+				ownerUid: user.uid,
+				ownerEmail: user.email,
+				firm: activeFirm,
+				memberEmail,
+				role: memberRole
+			});
+			setMemberEmail("");
+			showToast(`Added ${saved.memberEmail} as ${saved.role.toUpperCase()} for ${activeFirm.name}`);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Unable to add team member";
+			setErrorMsg(msg);
+			showToast(msg);
+		} finally {
+			setSaving(false);
+		}
+	};
+	const handleRoleChange = async (member, nextRole) => {
+		if (!user?.uid || !isPrimaryOwner || member.role === nextRole) return;
+		setBusyId(member.id);
+		try {
+			await upsertSharedAccessMember({
+				ownerUid: user.uid,
+				ownerEmail: user.email,
+				firm: activeFirm,
+				memberEmail: member.memberEmail,
+				role: nextRole
+			});
+			showToast(`Updated ${member.memberEmail} role to ${nextRole.toUpperCase()}`);
+		} catch (err) {
+			showToast(err instanceof Error ? err.message : "Unable to update role");
+		} finally {
+			setBusyId(null);
+		}
+	};
+	const handleRemoveMember = async (member) => {
+		if (!isPrimaryOwner) return;
+		setBusyId(member.id);
+		try {
+			await removeSharedAccessMember(member.id);
+			showToast(`Removed ${member.memberEmail} from ${activeFirm.name}`);
+		} catch (err) {
+			showToast(err instanceof Error ? err.message : "Unable to remove member");
+		} finally {
+			setBusyId(null);
+		}
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+		className: "p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm flex flex-col gap-3.5",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			className: "flex items-start justify-between gap-3",
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-start gap-2.5 min-w-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "w-10 h-10 rounded-xl bg-light-primary/12 text-light-primary dark:bg-dark-primary/20 dark:text-dark-primary flex items-center justify-center shrink-0",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[21px]",
+						"aria-hidden": "true",
+						children: "group_add"
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "font-headline text-[15px] font-bold text-light-on-surface dark:text-dark-on-surface",
+							children: "Team & Multi-User Access"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: `px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase ${roleBadgeClasses(activeFirmRole)}`,
+							children: activeFirmRole
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5",
+						children: [
+							"Active Firm: ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+								className: "text-light-on-surface dark:text-dark-on-surface",
+								children: activeFirm.name
+							}),
+							isActiveFirmShared && activeFirmAccess.ownerEmail ? ` · Owner: ${activeFirmAccess.ownerEmail}` : ""
+						]
+					})]
+				})]
+			})
+		}), !user ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "text-[12.5px] text-light-on-surface-variant",
+				children: "Sign in with your Cloud Account to share this firm with staff or accountants as Owner, Editor, or Viewer."
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+				type: "button",
+				onClick: (e) => {
+					triggerActionFeedback(e);
+					openAuthPrompt();
+				},
+				className: "min-h-[40px] px-3.5 rounded-xl bg-light-primary text-light-on-primary text-[12.5px] font-bold shrink-0",
+				children: "Sign In"
+			})]
+		}) : !isPrimaryOwner ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 flex flex-col gap-1.5",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "text-[12.5px] font-semibold text-light-on-surface dark:text-dark-on-surface",
+				children: activeFirmRole === "viewer" ? "View-Only Access: You can view Dashboard, Reports, Stock, Ledgers, and export/print/share PDFs." : activeFirmRole === "owner" ? "Shared Owner Access: You have full access to create, edit, and delete records in this shared firm. Only the primary firm owner can modify firm profile settings or manage team members." : "Editor Access: You can create & edit bills, purchases, docs, parties, and items. Only the Firm Owner can delete records or manage team access."
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "text-[11.5px] text-light-on-surface-variant",
+				children: "Switch to one of your own firms in the Firm Switcher to invite team members."
+			})]
+		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+				onSubmit: handleAddMember,
+				className: "flex flex-col gap-2.5",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "grid grid-cols-1 sm:grid-cols-[1fr_140px_auto] gap-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							type: "email",
+							value: memberEmail,
+							onChange: (e) => setMemberEmail(e.target.value),
+							placeholder: "Staff or accountant Gmail address",
+							"aria-label": "Team member email address",
+							className: "w-full min-h-[44px] px-3.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[13.5px] focus:outline-none focus:ring-2 focus:ring-light-primary/30",
+							required: true
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+							value: memberRole,
+							onChange: (e) => setMemberRole(e.target.value),
+							"aria-label": "Team member role",
+							className: "w-full min-h-[44px] px-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[13px] font-semibold focus:outline-none focus:ring-2 focus:ring-light-primary/30",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+									value: "editor",
+									children: "Editor"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+									value: "viewer",
+									children: "Viewer"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+									value: "owner",
+									children: "Owner"
+								})
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "submit",
+							disabled: saving,
+							className: "min-h-[44px] px-4 rounded-xl bg-light-primary hover:opacity-95 disabled:opacity-60 text-light-on-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "person_add"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: saving ? "Adding..." : "Add" })]
+						})
+					]
+				}), errorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "text-[12px] font-semibold text-light-error",
+					children: errorMsg
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "grid grid-cols-1 sm:grid-cols-3 gap-2",
+				children: ROLE_OPTIONS.map((opt) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/60",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: `inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${roleBadgeClasses(opt.value)}`,
+						children: opt.label
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[11px] text-light-on-surface-variant mt-1 leading-snug",
+						children: opt.desc
+					})]
+				}, opt.value))
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between text-[11.5px] font-semibold text-light-on-surface-variant",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+						"Shared Members (",
+						members.length,
+						")"
+					] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Synced live via Cloud Firestore" })]
+				}), members.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+					className: "text-[12px] text-light-on-surface-variant py-3 px-3 rounded-xl border border-dashed border-light-outline-variant text-center",
+					children: [
+						"No team members added for ",
+						activeFirm.name,
+						" yet. Enter an email above to grant Owner, Editor, or Viewer access."
+					]
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex flex-col gap-2",
+					children: members.map((member) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[13px] font-bold text-light-on-surface dark:text-dark-on-surface truncate",
+								children: member.memberEmail
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-[11px] text-light-on-surface-variant",
+								children: ["Access to ", activeFirm.name]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2 shrink-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+								value: member.role,
+								disabled: busyId === member.id,
+								onChange: (e) => handleRoleChange(member, e.target.value),
+								"aria-label": `Change role for ${member.memberEmail}`,
+								className: "h-9 px-2.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-[12px] font-bold",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "owner",
+										children: "Owner"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "editor",
+										children: "Editor"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+										value: "viewer",
+										children: "Viewer"
+									})
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: busyId === member.id,
+								onClick: () => handleRemoveMember(member),
+								"aria-label": `Remove ${member.memberEmail}`,
+								className: "h-9 px-2.5 rounded-lg border border-light-error/40 text-light-error hover:bg-light-error-container/30 text-[12px] font-bold inline-flex items-center gap-1 disabled:opacity-50",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[16px]",
+									"aria-hidden": "true",
+									children: "person_remove"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remove" })]
+							})]
+						})]
+					}, member.id))
+				})]
+			})
+		] })]
+	});
+};
+// src/components/SuperAdminConsole.tsx
+/**
+* Hidden Dynamic Super Admin Console.
+* STRICT VISIBILITY RULE: Renders ONLY when
+* `currentUser?.email?.toLowerCase() === 'nadimkhannnpk2020@gmail.com'`.
+* Completely invisible (returns null) for all regular users and added Pro users.
+*/
+var SuperAdminConsole = () => {
+	const { user } = useAuth();
+	const { adminProEmails, grantProEmail, revokeProEmail, showToast } = useApp();
+	const [newEmail, setNewEmail] = (0, import_react.useState)("");
+	const [submitting, setSubmitting] = (0, import_react.useState)(false);
+	const [removingEmail, setRemovingEmail] = (0, import_react.useState)(null);
+	const [errorMsg, setErrorMsg] = (0, import_react.useState)(null);
+	if (!isRootMasterAdminEmail(user?.email)) return null;
+	const handleGrantPro = async (e) => {
+		e.preventDefault();
+		setErrorMsg(null);
+		if (!newEmail.trim()) {
+			setErrorMsg("Enter an email address to grant Lifetime Pro access.");
+			return;
+		}
+		setSubmitting(true);
+		try {
+			await grantProEmail(newEmail);
+			setNewEmail("");
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Unable to update config/admins";
+			setErrorMsg(msg);
+			showToast(msg);
+		} finally {
+			setSubmitting(false);
+		}
+	};
+	const handleRevokePro = async (email) => {
+		setErrorMsg(null);
+		setRemovingEmail(email);
+		try {
+			await revokeProEmail(email);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Unable to remove email";
+			setErrorMsg(msg);
+			showToast(msg);
+		} finally {
+			setRemovingEmail(null);
+		}
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+		className: "p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-[#0F2C59] text-white border border-amber-400/40 shadow-md flex flex-col gap-3.5",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "flex items-start justify-between gap-2",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-start gap-2.5 min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "w-10 h-10 rounded-xl bg-amber-400/20 text-amber-300 border border-amber-300/30 flex items-center justify-center shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[22px]",
+							"aria-hidden": "true",
+							children: "admin_panel_settings"
+						})
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-wrap items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+								className: "font-headline text-[15.5px] font-bold text-white",
+								children: "Super Admin Console"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-300/30 text-[10.5px] font-bold",
+								children: "Lifetime Pro — Ad-Free"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[11.5px] text-slate-300 mt-0.5",
+							children: ["Root Master Admin: ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "font-mono text-amber-200",
+								children: ROOT_MASTER_ADMIN_EMAIL
+							})]
+						})]
+					})]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+				className: "text-[12px] text-slate-200 leading-relaxed",
+				children: [
+					"Add any personal or VIP Gmail address to Firestore ",
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
+						className: "px-1.5 py-0.5 rounded bg-white/10 font-mono text-[11px]",
+						children: "config/admins"
+					}),
+					" (",
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
+						className: "px-1 py-0.5 rounded bg-white/10 font-mono text-[11px]",
+						children: "proEmails"
+					}),
+					") for instant Lifetime Pro access (all 8 firms, Multi-User access, Desktop Web sync, zero ads) without rebuilding the APK."
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+				onSubmit: handleGrantPro,
+				className: "flex flex-col sm:flex-row gap-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+					type: "email",
+					value: newEmail,
+					onChange: (e) => setNewEmail(e.target.value),
+					placeholder: "Enter VIP Gmail address...",
+					"aria-label": "VIP Gmail address for Lifetime Pro",
+					className: "flex-1 min-h-[44px] px-3.5 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-amber-300/60",
+					required: true
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "submit",
+					disabled: submitting,
+					onClick: (e) => triggerActionFeedback(e),
+					className: "min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-[13px] inline-flex items-center justify-center gap-1.5 shrink-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[18px]",
+						"aria-hidden": "true",
+						children: "workspace_premium"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: submitting ? "Saving..." : "Grant Lifetime Pro" })]
+				})]
+			}),
+			errorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "text-[12px] font-semibold text-rose-300",
+				children: errorMsg
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col gap-1.5",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: "text-[11px] font-bold uppercase tracking-wider text-slate-300",
+					children: [
+						"Active Lifetime Pro Emails (",
+						adminProEmails.length,
+						")"
+					]
+				}), adminProEmails.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+					className: "text-[12px] text-slate-300 p-2.5 rounded-xl bg-white/5 border border-white/10",
+					children: [
+						"No extra emails added in ",
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
+							className: "font-mono",
+							children: "config/admins.proEmails"
+						}),
+						" yet. Root Master Admin always has permanent Lifetime Pro access."
+					]
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex flex-col gap-1.5",
+					children: adminProEmails.map((proEmail) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-3 py-2 rounded-xl bg-white/10 border border-white/15 flex items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[12.5px] font-mono text-white truncate",
+							children: proEmail
+						}), proEmail !== "nadimkhannnpk2020@gmail.com" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							disabled: removingEmail === proEmail,
+							onClick: () => handleRevokePro(proEmail),
+							className: "px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 text-[11.5px] font-bold shrink-0 disabled:opacity-50",
+							children: removingEmail === proEmail ? "Removing..." : "Remove"
+						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[10.5px] font-bold text-amber-300 shrink-0",
+							children: "Permanent"
+						})]
+					}, proEmail))
+				})]
+			})
+		]
+	});
+};
 // src/views/MoreReportsView.tsx
 var LAST_BACKUP_KEY = "my_invoice_last_backup_ts_v1";
 var MORE_SECTIONS_KEY = "my_invoice_more_sections_v1";
@@ -123011,7 +124398,7 @@ function readLastBackupDisplay() {
 	}
 }
 var MoreReportsView = () => {
-	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, setActiveFy, addCustomFy, workspace, navigate, lastSavedAt, saveStateNow, cloudSyncState, lastCloudSyncAt, cloudSyncError, isOnline, syncCloudNow, exportBackupPayload, importBackupPayload, createChallanFromInvoice, deleteSalesInvoice, deletePurchaseEntry, setComplianceTab, showToast, t } = useApp();
+	const { activeFirm, isPharmacy, itemLabel, itemNameLabel, activeFy, availableFys, setActiveFy, addCustomFy, workspace, navigate, lastSavedAt, saveStateNow, cloudSyncState, lastCloudSyncAt, cloudSyncError, isOnline, syncCloudNow, exportBackupPayload, importBackupPayload, createChallanFromInvoice, deleteSalesInvoice, deletePurchaseEntry, canCreateOrEdit, canDeleteRecords, setComplianceTab, showToast, t } = useApp();
 	const { user: cloudUser, logout: logoutCloudUser, openAuthPrompt } = useAuth();
 	const [loggingOutCloud, setLoggingOutCloud] = (0, import_react.useState)(false);
 	const handleCloudLogout = async () => {
@@ -124516,6 +125903,8 @@ var MoreReportsView = () => {
 								})
 							]
 						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(TeamAccessSection, {}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SuperAdminConsole, {}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 							className: "rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-sm overflow-hidden",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -125969,9 +127358,9 @@ var MoreReportsView = () => {
 								})
 							]
 						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						(canCreateOrEdit || canDeleteRecords) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `grid ${canCreateOrEdit && canDeleteRecords ? "grid-cols-2" : "grid-cols-1"} gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60`,
+							children: [canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: () => {
 									const id = selectedInvoiceForModal.id;
@@ -125985,7 +127374,7 @@ var MoreReportsView = () => {
 									"aria-hidden": "true",
 									children: "edit"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Edit Invoice" })]
-							}), confirmDeleteInvId === selectedInvoiceForModal.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							}), canDeleteRecords && (confirmDeleteInvId === selectedInvoiceForModal.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: () => {
 									const id = selectedInvoiceForModal.id;
@@ -126008,7 +127397,7 @@ var MoreReportsView = () => {
 									"aria-hidden": "true",
 									children: "delete"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Delete Invoice" })]
-							})]
+							}))]
 						})
 					]
 				})
@@ -126209,9 +127598,9 @@ var MoreReportsView = () => {
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share Purchase PDF" })]
 							})]
 						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "grid grid-cols-2 gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						(canCreateOrEdit || canDeleteRecords) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `grid ${canCreateOrEdit && canDeleteRecords ? "grid-cols-2" : "grid-cols-1"} gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60`,
+							children: [canCreateOrEdit && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: () => {
 									const id = selectedPurchaseForModal.id;
@@ -126225,7 +127614,7 @@ var MoreReportsView = () => {
 									"aria-hidden": "true",
 									children: "edit"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Edit Purchase" })]
-							}), confirmDeletePurId === selectedPurchaseForModal.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							}), canDeleteRecords && (confirmDeletePurId === selectedPurchaseForModal.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: () => {
 									const id = selectedPurchaseForModal.id;
@@ -126248,7 +127637,7 @@ var MoreReportsView = () => {
 									"aria-hidden": "true",
 									children: "delete"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Delete Purchase" })]
-							})]
+							}))]
 						})
 					]
 				})
