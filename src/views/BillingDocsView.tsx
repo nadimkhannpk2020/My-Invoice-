@@ -699,65 +699,52 @@ export const BillingDocsView: React.FC = () => {
       }
       stickyFooter={
         docHubTab === 'visiting-card' ? undefined : (
-          <div className="grid grid-cols-4 gap-2">
-          <button
-            type="button"
-            onClick={(e) => {
-              triggerActionFeedback(e);
-              handleOpenDocumentPreview();
-            }}
-            className="inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12.5px] font-bold shadow-sm"
-          >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              visibility
-            </span>
-            <span>Preview</span>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              triggerActionFeedback(e);
-              handleDownloadPDF();
-            }}
-            className="inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[12.5px] font-bold"
-          >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              picture_as_pdf
-            </span>
-            <span>PDF</span>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              triggerActionFeedback(e);
-              if (docHubTab === 'invoice' && activeInvoice) {
-                navigate('invoice-print-preview', { invoiceId: activeInvoice.id });
-              } else {
-                setDocPreviewOpen(true);
-                window.setTimeout(() => window.print(), 180);
-              }
-            }}
-            className="inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-[12.5px] font-bold"
-          >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              print
-            </span>
-            <span>Print</span>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              triggerActionFeedback(e);
-              handleShare();
-            }}
-            className="inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-[#16A34A] text-white text-[12.5px] font-bold shadow-sm"
-          >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              share
-            </span>
-            <span>Share</span>
-          </button>
-        </div>
+          <div className="grid grid-cols-3 gap-2 w-full">
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleDownloadPDF();
+              }}
+              className="w-full min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[46px] px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[13px] font-bold"
+            >
+              <span className="material-symbols-outlined text-[19px] shrink-0" aria-hidden="true">
+                picture_as_pdf
+              </span>
+              <span className="truncate">PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                if (docHubTab === 'invoice' && activeInvoice) {
+                  navigate('invoice-print-preview', { invoiceId: activeInvoice.id });
+                } else {
+                  setDocPreviewOpen(true);
+                  window.setTimeout(() => window.print(), 180);
+                }
+              }}
+              className="w-full min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[46px] px-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-[13px] font-bold"
+            >
+              <span className="material-symbols-outlined text-[19px] shrink-0" aria-hidden="true">
+                print
+              </span>
+              <span className="truncate">Print</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerActionFeedback(e);
+                handleShare();
+              }}
+              className="w-full min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[46px] px-3 rounded-xl bg-[#16A34A] text-white text-[13px] font-bold shadow-sm"
+            >
+              <span className="material-symbols-outlined text-[19px] shrink-0" aria-hidden="true">
+                share
+              </span>
+              <span className="truncate">Share</span>
+            </button>
+          </div>
         )
       }
     >
@@ -1805,7 +1792,6 @@ export const BillingDocsView: React.FC = () => {
                 onChange={(e) => handleQuoteDraftNameChange(e.target.value)}
                 placeholder={`Type or select ${itemLabel.toLowerCase()}...`}
                 className={`${INPUT_CLS} font-semibold`}
-                autoFocus={!editingQuoteItemId}
               />
             </label>
 
@@ -1923,7 +1909,6 @@ export const BillingDocsView: React.FC = () => {
                 onChange={(e) => handleChallanDraftNameChange(e.target.value)}
                 placeholder={`Type or select ${itemLabel.toLowerCase()}...`}
                 className={`${INPUT_CLS} font-semibold`}
-                autoFocus={!editingChallanItemId}
               />
             </label>
 

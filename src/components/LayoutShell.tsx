@@ -557,7 +557,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           onTouchStart={handleMainTouchStart}
           onTouchEnd={handleMainTouchEnd}
           className={`flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${
-            stickyFooter || showBottomNav ? 'pb-24 md:pb-10' : 'pb-8'
+            stickyFooter || showBottomNav ? 'pb-28 md:pb-12' : 'pb-28 md:pb-10'
           }`}
         >
           <div key={screen} className="animate-page-enter flex flex-col gap-4 md:gap-6">

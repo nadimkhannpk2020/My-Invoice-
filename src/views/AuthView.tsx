@@ -17,6 +17,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ canDismissToLocal = false })
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -190,9 +191,9 @@ export const AuthView: React.FC<AuthViewProps> = ({ canDismissToLocal = false })
               <span className="text-[12px] font-bold uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 Email Address
               </span>
-              <div className="relative flex items-center">
+              <div className="relative w-full">
                 <span
-                  className="material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 pointer-events-none"
+                  className="material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                   aria-hidden="true"
                 >
                   mail
@@ -225,9 +226,9 @@ export const AuthView: React.FC<AuthViewProps> = ({ canDismissToLocal = false })
                     </button>
                   )}
                 </div>
-                <div className="relative flex items-center">
+                <div className="relative w-full">
                   <span
-                    className="material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 pointer-events-none"
+                    className="material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   >
                     lock
@@ -245,9 +246,9 @@ export const AuthView: React.FC<AuthViewProps> = ({ canDismissToLocal = false })
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 w-8 h-8 rounded-lg flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container"
                   >
-                    <span className="material-symbols-outlined text-[19px]">
+                    <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
                       {showPassword ? 'visibility_off' : 'visibility'}
                     </span>
                   </button>
@@ -260,22 +261,32 @@ export const AuthView: React.FC<AuthViewProps> = ({ canDismissToLocal = false })
                 <span className="text-[12px] font-bold uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   Confirm Password
                 </span>
-                <div className="relative flex items-center">
+                <div className="relative w-full">
                   <span
-                    className="material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 pointer-events-none"
+                    className="material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                     aria-hidden="true"
                   >
                     verified_user
                   </span>
                   <input
-                    type={showPassword ? 'text' : 'password'}
+                    type={showConfirmPassword ? 'text' : 'password'}
                     autoComplete="new-password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter password"
-                    className="w-full min-h-[48px] pl-10 pr-3.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14.5px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
+                    className="w-full min-h-[48px] pl-10 pr-11 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14.5px] focus:outline-none focus:ring-2 focus:ring-light-primary/35"
                     required
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((prev) => !prev)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container"
+                  >
+                    <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                      {showConfirmPassword ? 'visibility_off' : 'visibility'}
+                    </span>
+                  </button>
                 </div>
               </label>
             )}

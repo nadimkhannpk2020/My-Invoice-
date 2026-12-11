@@ -23,19 +23,28 @@ export const Modal: React.FC<ModalProps> = ({
   fullScreenMobile = false,
 }) => {
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
-    // Reset modal scroll to the very top so fields are immediately visible in view
-    if (scrollBodyRef.current) {
-      scrollBodyRef.current.scrollTop = 0;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    // Reset scroll position ONLY on initial open transition (never on re-renders while typing)
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      if (scrollBodyRef.current) {
+        scrollBodyRef.current.scrollTop = 0;
+      }
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -77,7 +86,7 @@ export const Modal: React.FC<ModalProps> = ({
             </span>
           </button>
         </div>
-        <div ref={scrollBodyRef} className="p-4 sm:p-5 overflow-y-auto flex-1">
+        <div ref={scrollBodyRef} className="p-4 sm:p-5 pb-28 overflow-y-auto flex-1 overscroll-contain">
           {children}
         </div>
         {stickyFooter && (

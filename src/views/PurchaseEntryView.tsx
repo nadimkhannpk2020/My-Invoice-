@@ -1227,7 +1227,6 @@ export const PurchaseEntryView: React.FC = () => {
                 onChange={(e) => handleDraftMedicineNameChange(e.target.value)}
                 placeholder={`Type or select ${itemLabel.toLowerCase()}...`}
                 className={fieldCls('name', 'font-semibold')}
-                autoFocus={!editingItemId}
               />
             </label>
 
@@ -1591,7 +1590,6 @@ export const PurchaseEntryView: React.FC = () => {
               onChange={(e) => setBarcodeInput(e.target.value)}
               placeholder="8901234567890"
               className={`${INPUT_CLS} font-mono`}
-              autoFocus
             />
           </label>
         </form>
@@ -1634,7 +1632,6 @@ export const PurchaseEntryView: React.FC = () => {
               onChange={(e) => setNewCustomColLabel(e.target.value)}
               placeholder="e.g. Scheme, Box No, Remarks, PTR Net"
               className={INPUT_CLS}
-              autoFocus
             />
           </label>
           <div className="flex flex-wrap gap-1.5">
@@ -1719,7 +1716,6 @@ export const PurchaseEntryView: React.FC = () => {
               onChange={(e) => setCustomFyInput(e.target.value)}
               placeholder="e.g. 2028-29"
               className={INPUT_CLS}
-              autoFocus
             />
           </label>
         </form>

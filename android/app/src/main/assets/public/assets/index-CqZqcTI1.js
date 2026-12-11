@@ -45962,6 +45962,7 @@ var AuthView = ({ canDismissToLocal = false }) => {
 	const [password, setPassword] = (0, import_react.useState)("");
 	const [confirmPassword, setConfirmPassword] = (0, import_react.useState)("");
 	const [showPassword, setShowPassword] = (0, import_react.useState)(false);
+	const [showConfirmPassword, setShowConfirmPassword] = (0, import_react.useState)(false);
 	const [submitting, setSubmitting] = (0, import_react.useState)(false);
 	const [errorMsg, setErrorMsg] = (0, import_react.useState)(null);
 	const [successMsg, setSuccessMsg] = (0, import_react.useState)(null);
@@ -46108,9 +46109,9 @@ var AuthView = ({ canDismissToLocal = false }) => {
 										className: "text-[12px] font-bold uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant",
 										children: "Email Address"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "relative flex items-center",
+										className: "relative w-full",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 pointer-events-none",
+											className: "material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none",
 											"aria-hidden": "true",
 											children: "mail"
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
@@ -46138,10 +46139,10 @@ var AuthView = ({ canDismissToLocal = false }) => {
 											children: "Forgot Password?"
 										})]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "relative flex items-center",
+										className: "relative w-full",
 										children: [
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 pointer-events-none",
+												className: "material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none",
 												"aria-hidden": "true",
 												children: "lock"
 											}),
@@ -46158,9 +46159,10 @@ var AuthView = ({ canDismissToLocal = false }) => {
 												type: "button",
 												onClick: () => setShowPassword((prev) => !prev),
 												"aria-label": showPassword ? "Hide password" : "Show password",
-												className: "absolute right-2.5 w-8 h-8 rounded-lg flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container",
+												className: "absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container",
 												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 													className: "material-symbols-outlined text-[19px]",
+													"aria-hidden": "true",
 													children: showPassword ? "visibility_off" : "visibility"
 												})
 											})
@@ -46173,20 +46175,34 @@ var AuthView = ({ canDismissToLocal = false }) => {
 										className: "text-[12px] font-bold uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant",
 										children: "Confirm Password"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "relative flex items-center",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 pointer-events-none",
-											"aria-hidden": "true",
-											children: "verified_user"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: showPassword ? "text" : "password",
-											autoComplete: "new-password",
-											value: confirmPassword,
-											onChange: (e) => setConfirmPassword(e.target.value),
-											placeholder: "Re-enter password",
-											className: "w-full min-h-[48px] pl-10 pr-3.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14.5px] focus:outline-none focus:ring-2 focus:ring-light-primary/35",
-											required: true
-										})]
+										className: "relative w-full",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "material-symbols-outlined text-[19px] text-light-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none",
+												"aria-hidden": "true",
+												children: "verified_user"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: showConfirmPassword ? "text" : "password",
+												autoComplete: "new-password",
+												value: confirmPassword,
+												onChange: (e) => setConfirmPassword(e.target.value),
+												placeholder: "Re-enter password",
+												className: "w-full min-h-[48px] pl-10 pr-11 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-[14.5px] focus:outline-none focus:ring-2 focus:ring-light-primary/35",
+												required: true
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => setShowConfirmPassword((prev) => !prev),
+												"aria-label": showConfirmPassword ? "Hide confirm password" : "Show confirm password",
+												className: "absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg inline-flex items-center justify-center text-light-on-surface-variant hover:bg-light-surface-container",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "material-symbols-outlined text-[19px]",
+													"aria-hidden": "true",
+													children: showConfirmPassword ? "visibility_off" : "visibility"
+												})
+											})
+										]
 									})]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -46837,15 +46853,24 @@ var PWAInstallButton = ({ compact = false, className = "" }) => {
 // src/components/Modal.tsx
 var Modal = ({ open, title, subtitle, onClose, children, stickyFooter, maxWidthClass = "max-w-lg", fullScreenMobile = false }) => {
 	const scrollBodyRef = (0, import_react.useRef)(null);
+	const onCloseRef = (0, import_react.useRef)(onClose);
+	onCloseRef.current = onClose;
+	const wasOpenRef = (0, import_react.useRef)(false);
 	(0, import_react.useEffect)(() => {
-		if (!open) return;
-		if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0;
+		if (!open) {
+			wasOpenRef.current = false;
+			return;
+		}
+		if (!wasOpenRef.current) {
+			wasOpenRef.current = true;
+			if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0;
+		}
 		const onKey = (e) => {
-			if (e.key === "Escape") onClose();
+			if (e.key === "Escape") onCloseRef.current();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [open, onClose]);
+	}, [open]);
 	if (!open) return null;
 	const modalNode = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 		role: "dialog",
@@ -46882,7 +46907,7 @@ var Modal = ({ open, title, subtitle, onClose, children, stickyFooter, maxWidthC
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					ref: scrollBodyRef,
-					className: "p-4 sm:p-5 overflow-y-auto flex-1",
+					className: "p-4 sm:p-5 pb-28 overflow-y-auto flex-1 overscroll-contain",
 					children
 				}),
 				stickyFooter && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -47414,7 +47439,7 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 						ref: mainContainerRef,
 						onTouchStart: handleMainTouchStart,
 						onTouchEnd: handleMainTouchEnd,
-						className: `flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${stickyFooter || showBottomNav ? "pb-24 md:pb-10" : "pb-8"}`,
+						className: `flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${stickyFooter || showBottomNav ? "pb-28 md:pb-12" : "pb-28 md:pb-10"}`,
 						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 							className: "animate-page-enter flex flex-col gap-4 md:gap-6",
 							children
@@ -62016,6 +62041,7 @@ var SalesInvoiceView = () => {
 	const [challanReceiver, setChallanReceiver] = (0, import_react.useState)("");
 	const [challanDate, setChallanDate] = (0, import_react.useState)("05/12/2026");
 	const [challanNoInput, setChallanNoInput] = (0, import_react.useState)("");
+	const [confirmNewInvoiceOpen, setConfirmNewInvoiceOpen] = (0, import_react.useState)(false);
 	const [customFyModalOpen, setCustomFyModalOpen] = (0, import_react.useState)(false);
 	const [customFyInput, setCustomFyInput] = (0, import_react.useState)("");
 	const [freightInput, setFreightInput] = (0, import_react.useState)("");
@@ -62466,6 +62492,34 @@ var SalesInvoiceView = () => {
 		if (!saved) return;
 		setEditingInvoiceId(saved.id);
 	};
+	const resetSalesInvoiceForm = () => {
+		setEditingInvoiceId(null);
+		setInvoiceNo(getNextUniqueInvoiceNo(activeFirm.invoicePrefix, workspace.salesInvoices));
+		setCustomerId("");
+		setCustomerPhone("");
+		setCustomerEmail("");
+		setPrescriber("");
+		setOrderNo("");
+		setOrderDate("");
+		setRemarks("");
+		setFreightInput("");
+		setFreightGstEnabled(false);
+		setFreightGstOverride(null);
+		setShowPaymentQr(Boolean(activeFirm.defaultShowPaymentQr));
+		setShowDigitalInvoiceQr(Boolean(activeFirm.defaultShowDigitalInvoiceQr));
+		setShowTermsAndConditions(Boolean(activeFirm.defaultShowTermsOnInvoice));
+		setItems([]);
+		setItemModalDraft(null);
+		setConfirmNewInvoiceOpen(false);
+		showToast("Started a new Sales Invoice");
+	};
+	const handleRequestNewInvoice = () => {
+		if (items.length > 0) {
+			setConfirmNewInvoiceOpen(true);
+			return;
+		}
+		resetSalesInvoiceForm();
+	};
 	const openChallanGenerator = () => {
 		if (items.length === 0) {
 			showToast("Add at least one item to generate a Delivery Challan");
@@ -62523,21 +62577,21 @@ var SalesInvoiceView = () => {
 				type: "button",
 				onClick: (e) => {
 					triggerActionFeedback(e);
-					handlePreviewOnly();
+					handleRequestNewInvoice();
 				},
-				className: "inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95",
+				className: "inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95 shrink-0",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined text-[18px]",
+					className: "material-symbols-outlined text-[18px] shrink-0",
 					"aria-hidden": "true",
-					children: "visibility"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+					children: "add"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "New" })]
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 				type: "button",
 				onClick: () => navigate("column-manager"),
 				"aria-label": "Column Manager",
-				className: "inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-light-primary-container text-light-on-primary text-[12px] font-semibold border border-white/15",
+				className: "inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-light-primary-container text-light-on-primary text-[12px] font-semibold border border-white/15 shrink-0",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: "material-symbols-outlined text-[18px]",
+					className: "material-symbols-outlined text-[18px] shrink-0",
 					"aria-hidden": "true",
 					children: "view_column"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -62547,7 +62601,7 @@ var SalesInvoiceView = () => {
 			})]
 		}),
 		stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "flex items-center gap-2",
+			className: "flex items-center gap-1.5 sm:gap-2 w-full",
 			children: [
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
@@ -62555,12 +62609,15 @@ var SalesInvoiceView = () => {
 						triggerActionFeedback(e);
 						openChallanGenerator();
 					},
-					className: "min-h-[46px] px-3.5 py-2 rounded-xl bg-[#0F766E] text-white font-body text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0 shadow-sm hover:opacity-95",
+					className: "flex-[1.25] min-w-0 min-h-[46px] px-2 sm:px-3 py-2 rounded-xl bg-[#0F766E] text-white font-body text-[11.5px] sm:text-[13px] font-bold inline-flex items-center justify-center gap-1 sm:gap-1.5 shadow-sm hover:opacity-95",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-[20px]",
+						className: "material-symbols-outlined text-[18px] sm:text-[19px] shrink-0",
 						"aria-hidden": "true",
 						children: "local_shipping"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Delivery Challan" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "truncate",
+						children: "Delivery Challan"
+					})]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
@@ -62568,12 +62625,15 @@ var SalesInvoiceView = () => {
 						triggerActionFeedback(e);
 						handlePreviewOnly();
 					},
-					className: "flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13px] font-bold",
+					className: "flex-1 min-w-0 min-h-[46px] inline-flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-2 sm:px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[12px] sm:text-[13px] font-bold",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-[19px]",
+						className: "material-symbols-outlined text-[18px] sm:text-[19px] shrink-0",
 						"aria-hidden": "true",
 						children: "visibility"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "truncate",
+						children: "Preview"
+					})]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
@@ -62581,12 +62641,15 @@ var SalesInvoiceView = () => {
 						triggerActionFeedback(e);
 						handleSaveOnly();
 					},
-					className: "flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm",
+					className: "flex-1 min-w-0 min-h-[46px] inline-flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-2 sm:px-3 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[12px] sm:text-[13px] font-bold shadow-sm",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-[19px]",
+						className: "material-symbols-outlined text-[18px] sm:text-[19px] shrink-0",
 						"aria-hidden": "true",
 						children: "save"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: editingInvoiceId ? "Update" : "Save" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "truncate",
+						children: editingInvoiceId ? "Update" : "Save"
+					})]
 				})
 			]
 		}),
@@ -64182,10 +64245,45 @@ var SalesInvoiceView = () => {
 							value: customFyInput,
 							onChange: (e) => setCustomFyInput(e.target.value),
 							placeholder: "e.g. 2028-29",
-							className: INPUT_CLS$7,
-							autoFocus: true
+							className: INPUT_CLS$7
 						})]
 					})
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+				open: confirmNewInvoiceOpen,
+				title: "Start New Sales Invoice?",
+				subtitle: "You currently have items entered on this invoice",
+				onClose: () => setConfirmNewInvoiceOpen(false),
+				stickyFooter: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-2.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setConfirmNewInvoiceOpen(false),
+						className: "flex-1 min-h-[46px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold",
+						children: "Keep Current"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: resetSalesInvoiceForm,
+						className: "flex-1 min-h-[46px] rounded-xl bg-light-primary text-light-on-primary text-[14px] font-bold shadow-sm",
+						children: "Clear & Start New"
+					})]
+				}),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+					className: "text-[14px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed",
+					children: [
+						"Clear the current ",
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: items.length }),
+						" item(s) on invoice",
+						" ",
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+							className: "font-mono",
+							children: invoiceNo
+						}),
+						" and start a fresh blank invoice? Make sure you have tapped ",
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: "Save" }),
+						" if you want to keep this bill."
+					]
 				})
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VoiceCommandModal, {
@@ -64524,11 +64622,11 @@ var init_preload_helper = __esmMin((() => {
 }));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
 init_preload_helper();
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-B6F7B6RG.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-BwMR7p0v.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/share/dist/esm/index.js
 init_preload_helper();
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-Cr8OoFi1.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-DxnAck_l.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@babel/runtime/helpers/esm/typeof.js
 function _typeof(o) {
 	"@babel/helpers - typeof";
@@ -78784,14 +78882,14 @@ var init_jspdf_es_min = __esmMin((() => {
 		}, t.loadImageFile = t.loadFile;
 	}(E.API), function(e) {
 		function r() {
-			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-OXJHRfMI.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-B2edHwxn.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
 			}));
 		}
 		function i() {
-			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-Y2DCVhE7.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-Dq7bSrS8.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load dompurify: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -80149,7 +80247,7 @@ var init_jspdf_es_min = __esmMin((() => {
 		* ====================================================================
 		*/
 		function e() {
-			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-Db2pSAOc.js"), [])).catch((function(t) {
+			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-BUQfOGDi.js"), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -104913,8 +105011,7 @@ var PurchaseEntryView = () => {
 								value: draftItem.medicineName,
 								onChange: (e) => handleDraftMedicineNameChange(e.target.value),
 								placeholder: `Type or select ${itemLabel.toLowerCase()}...`,
-								className: fieldCls("name", "font-semibold"),
-								autoFocus: !editingItemId
+								className: fieldCls("name", "font-semibold")
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ItemStockLiveStrip, {
@@ -105284,8 +105381,7 @@ var PurchaseEntryView = () => {
 							value: barcodeInput,
 							onChange: (e) => setBarcodeInput(e.target.value),
 							placeholder: "8901234567890",
-							className: `${INPUT_CLS$6} font-mono`,
-							autoFocus: true
+							className: `${INPUT_CLS$6} font-mono`
 						})]
 					})]
 				})
@@ -105324,8 +105420,7 @@ var PurchaseEntryView = () => {
 								value: newCustomColLabel,
 								onChange: (e) => setNewCustomColLabel(e.target.value),
 								placeholder: "e.g. Scheme, Box No, Remarks, PTR Net",
-								className: INPUT_CLS$6,
-								autoFocus: true
+								className: INPUT_CLS$6
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -105403,8 +105498,7 @@ var PurchaseEntryView = () => {
 							value: customFyInput,
 							onChange: (e) => setCustomFyInput(e.target.value),
 							placeholder: "e.g. 2028-29",
-							className: INPUT_CLS$6,
-							autoFocus: true
+							className: INPUT_CLS$6
 						})]
 					})
 				})
@@ -106102,7 +106196,7 @@ async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
 	const processedUrl = await preprocessImageForOcr(imageDataUrl);
 	onProgress?.(18, "Loading on-device OCR engine...");
 	const { recognize } = await __vitePreload(async () => {
-		const { recognize } = await import("./src-Bu9TBspm.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
+		const { recognize } = await import("./src-la-2UihU.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
 		return { recognize };
 	}, []);
 	const result = await recognize(processedUrl, "eng", { logger: (m) => {
@@ -108550,8 +108644,7 @@ var BatchStockView = () => {
 								value: rackInput,
 								onChange: (e) => setRackInput(e.target.value.toUpperCase()),
 								placeholder: "e.g. R1-A, Shelf 2, Cold-2",
-								className: `${INPUT_CLS$5} font-mono uppercase`,
-								autoFocus: true
+								className: `${INPUT_CLS$5} font-mono uppercase`
 							})]
 						}),
 						existingRacks.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -113995,33 +114088,23 @@ var BillingDocsView = () => {
 			})]
 		}),
 		stickyFooter: docHubTab === "visiting-card" ? void 0 : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-			className: "grid grid-cols-4 gap-2",
+			className: "grid grid-cols-3 gap-2 w-full",
 			children: [
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: (e) => {
-						triggerActionFeedback(e);
-						handleOpenDocumentPreview();
-					},
-					className: "inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12.5px] font-bold shadow-sm",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-[18px]",
-						"aria-hidden": "true",
-						children: "visibility"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Preview" })]
-				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
 					onClick: (e) => {
 						triggerActionFeedback(e);
 						handleDownloadPDF();
 					},
-					className: "inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[12.5px] font-bold",
+					className: "w-full min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[46px] px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container text-[13px] font-bold",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-[18px]",
+						className: "material-symbols-outlined text-[19px] shrink-0",
 						"aria-hidden": "true",
 						children: "picture_as_pdf"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "PDF" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "truncate",
+						children: "PDF"
+					})]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
@@ -114033,12 +114116,15 @@ var BillingDocsView = () => {
 							window.setTimeout(() => window.print(), 180);
 						}
 					},
-					className: "inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-[12.5px] font-bold",
+					className: "w-full min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[46px] px-3 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-[13px] font-bold",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-[18px]",
+						className: "material-symbols-outlined text-[19px] shrink-0",
 						"aria-hidden": "true",
 						children: "print"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Print" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "truncate",
+						children: "Print"
+					})]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
@@ -114046,12 +114132,15 @@ var BillingDocsView = () => {
 						triggerActionFeedback(e);
 						handleShare();
 					},
-					className: "inline-flex items-center justify-center gap-1 min-h-[44px] px-2 rounded-xl bg-[#16A34A] text-white text-[12.5px] font-bold shadow-sm",
+					className: "w-full min-w-0 inline-flex items-center justify-center gap-1.5 min-h-[46px] px-3 rounded-xl bg-[#16A34A] text-white text-[13px] font-bold shadow-sm",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-[18px]",
+						className: "material-symbols-outlined text-[19px] shrink-0",
 						"aria-hidden": "true",
 						children: "share"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "truncate",
+						children: "Share"
+					})]
 				})
 			]
 		}),
@@ -115179,8 +115268,7 @@ var BillingDocsView = () => {
 								value: quoteItemDraft.name,
 								onChange: (e) => handleQuoteDraftNameChange(e.target.value),
 								placeholder: `Type or select ${itemLabel.toLowerCase()}...`,
-								className: `${INPUT_CLS$2} font-semibold`,
-								autoFocus: !editingQuoteItemId
+								className: `${INPUT_CLS$2} font-semibold`
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -115305,8 +115393,7 @@ var BillingDocsView = () => {
 								value: challanItemDraft.name,
 								onChange: (e) => handleChallanDraftNameChange(e.target.value),
 								placeholder: `Type or select ${itemLabel.toLowerCase()}...`,
-								className: `${INPUT_CLS$2} font-semibold`,
-								autoFocus: !editingChallanItemId
+								className: `${INPUT_CLS$2} font-semibold`
 							})]
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {

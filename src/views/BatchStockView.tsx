@@ -1379,7 +1379,6 @@ export const BatchStockView: React.FC = () => {
                 onChange={(e) => setRackInput(e.target.value.toUpperCase())}
                 placeholder="e.g. R1-A, Shelf 2, Cold-2"
                 className={`${INPUT_CLS} font-mono uppercase`}
-                autoFocus
               />
             </label>
             {existingRacks.length > 0 && (

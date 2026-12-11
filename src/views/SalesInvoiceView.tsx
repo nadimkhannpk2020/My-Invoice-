@@ -110,6 +110,7 @@ export const SalesInvoiceView: React.FC = () => {
   const [challanReceiver, setChallanReceiver] = useState<string>('');
   const [challanDate, setChallanDate] = useState<string>('05/12/2026');
   const [challanNoInput, setChallanNoInput] = useState<string>('');
+  const [confirmNewInvoiceOpen, setConfirmNewInvoiceOpen] = useState<boolean>(false);
   const [customFyModalOpen, setCustomFyModalOpen] = useState<boolean>(false);
   const [customFyInput, setCustomFyInput] = useState<string>('');
   // Optional Freight / Transport Charges (Without GST by default; optional +GST auto-max-slab toggle)
@@ -726,6 +727,36 @@ export const SalesInvoiceView: React.FC = () => {
     setEditingInvoiceId(saved.id);
   };
 
+  const resetSalesInvoiceForm = () => {
+    setEditingInvoiceId(null);
+    setInvoiceNo(getNextUniqueInvoiceNo(activeFirm.invoicePrefix, workspace.salesInvoices));
+    setCustomerId('');
+    setCustomerPhone('');
+    setCustomerEmail('');
+    setPrescriber('');
+    setOrderNo('');
+    setOrderDate('');
+    setRemarks('');
+    setFreightInput('');
+    setFreightGstEnabled(false);
+    setFreightGstOverride(null);
+    setShowPaymentQr(Boolean(activeFirm.defaultShowPaymentQr));
+    setShowDigitalInvoiceQr(Boolean(activeFirm.defaultShowDigitalInvoiceQr));
+    setShowTermsAndConditions(Boolean(activeFirm.defaultShowTermsOnInvoice));
+    setItems([]);
+    setItemModalDraft(null);
+    setConfirmNewInvoiceOpen(false);
+    showToast('Started a new Sales Invoice');
+  };
+
+  const handleRequestNewInvoice = () => {
+    if (items.length > 0) {
+      setConfirmNewInvoiceOpen(true);
+      return;
+    }
+    resetSalesInvoiceForm();
+  };
+
   const openChallanGenerator = () => {
     if (items.length === 0) {
       showToast('Add at least one item to generate a Delivery Challan');
@@ -790,22 +821,22 @@ export const SalesInvoiceView: React.FC = () => {
             type="button"
             onClick={(e) => {
               triggerActionFeedback(e);
-              handlePreviewOnly();
+              handleRequestNewInvoice();
             }}
-            className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95"
+            className="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-lg bg-white text-light-primary text-[12.5px] font-bold shadow-sm hover:bg-white/95 shrink-0"
           >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-              visibility
+            <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
+              add
             </span>
-            <span>Preview</span>
+            <span>New</span>
           </button>
           <button
             type="button"
             onClick={() => navigate('column-manager')}
             aria-label="Column Manager"
-            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-light-primary-container text-light-on-primary text-[12px] font-semibold border border-white/15"
+            className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-lg bg-light-primary-container text-light-on-primary text-[12px] font-semibold border border-white/15 shrink-0"
           >
-            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">
               view_column
             </span>
             <span className="hidden sm:inline">Cols</span>
@@ -813,19 +844,19 @@ export const SalesInvoiceView: React.FC = () => {
         </div>
       }
       stickyFooter={
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 w-full">
           <button
             type="button"
             onClick={(e) => {
               triggerActionFeedback(e);
               openChallanGenerator();
             }}
-            className="min-h-[46px] px-3.5 py-2 rounded-xl bg-[#0F766E] text-white font-body text-[13px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0 shadow-sm hover:opacity-95"
+            className="flex-[1.25] min-w-0 min-h-[46px] px-2 sm:px-3 py-2 rounded-xl bg-[#0F766E] text-white font-body text-[11.5px] sm:text-[13px] font-bold inline-flex items-center justify-center gap-1 sm:gap-1.5 shadow-sm hover:opacity-95"
           >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px] sm:text-[19px] shrink-0" aria-hidden="true">
               local_shipping
             </span>
-            <span>Delivery Challan</span>
+            <span className="truncate">Delivery Challan</span>
           </button>
           <button
             type="button"
@@ -833,12 +864,12 @@ export const SalesInvoiceView: React.FC = () => {
               triggerActionFeedback(e);
               handlePreviewOnly();
             }}
-            className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[13px] font-bold"
+            className="flex-1 min-w-0 min-h-[46px] inline-flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-2 sm:px-3 rounded-xl bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-body text-[12px] sm:text-[13px] font-bold"
           >
-            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px] sm:text-[19px] shrink-0" aria-hidden="true">
               visibility
             </span>
-            <span>Preview</span>
+            <span className="truncate">Preview</span>
           </button>
           <button
             type="button"
@@ -846,12 +877,12 @@ export const SalesInvoiceView: React.FC = () => {
               triggerActionFeedback(e);
               handleSaveOnly();
             }}
-            className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[13px] font-bold shadow-sm"
+            className="flex-1 min-w-0 min-h-[46px] inline-flex items-center justify-center gap-1 sm:gap-1.5 py-2 px-2 sm:px-3 rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-body text-[12px] sm:text-[13px] font-bold shadow-sm"
           >
-            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+            <span className="material-symbols-outlined text-[18px] sm:text-[19px] shrink-0" aria-hidden="true">
               save
             </span>
-            <span>{editingInvoiceId ? 'Update' : 'Save'}</span>
+            <span className="truncate">{editingInvoiceId ? 'Update' : 'Save'}</span>
           </button>
         </div>
       }
@@ -2334,10 +2365,41 @@ export const SalesInvoiceView: React.FC = () => {
               onChange={(e) => setCustomFyInput(e.target.value)}
               placeholder="e.g. 2028-29"
               className={INPUT_CLS}
-              autoFocus
             />
           </label>
         </form>
+      </Modal>
+
+      {/* Safe Confirmation Modal for Starting a New Invoice when Items Already Exist */}
+      <Modal
+        open={confirmNewInvoiceOpen}
+        title="Start New Sales Invoice?"
+        subtitle="You currently have items entered on this invoice"
+        onClose={() => setConfirmNewInvoiceOpen(false)}
+        stickyFooter={
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setConfirmNewInvoiceOpen(false)}
+              className="flex-1 min-h-[46px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[14px] font-semibold"
+            >
+              Keep Current
+            </button>
+            <button
+              type="button"
+              onClick={resetSalesInvoiceForm}
+              className="flex-1 min-h-[46px] rounded-xl bg-light-primary text-light-on-primary text-[14px] font-bold shadow-sm"
+            >
+              Clear &amp; Start New
+            </button>
+          </div>
+        }
+      >
+        <p className="text-[14px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
+          Clear the current <strong>{items.length}</strong> item(s) on invoice{' '}
+          <strong className="font-mono">{invoiceNo}</strong> and start a fresh blank invoice?
+          Make sure you have tapped <strong>Save</strong> if you want to keep this bill.
+        </p>
       </Modal>
 
       {/* Compact Floating Voice Command Bar */}

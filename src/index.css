@@ -565,11 +565,6 @@ button:active:not(:disabled) {
   overflow: hidden;
 }
 
-/* Subtle tap ripple accent for buttons */
-button:not(:disabled) {
-  position: relative;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .animate-page-enter,
   .animate-btn-vibrate,
