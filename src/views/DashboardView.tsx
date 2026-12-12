@@ -73,6 +73,8 @@ export const DashboardView: React.FC = () => {
     canCreateOrEdit,
     canManageFirmSettings,
     isActiveFirmShared,
+    remoteSettings,
+    shouldShowAds,
   } = useApp();
 
   const [fabOpen, setFabOpen] = useState(false);
@@ -201,6 +203,28 @@ export const DashboardView: React.FC = () => {
     >
       <PullToRefresh onRefresh={handleDashboardRefresh}>
       <div className="flex flex-col gap-4 md:gap-6">
+      {/* Remote Global Notice Banner (controlled live from Super Admin Control) */}
+      {remoteSettings.noticeBanner?.enabled && remoteSettings.noticeBanner.message?.trim() && (
+        <div
+          role="status"
+          className="no-print px-4 py-3 rounded-2xl bg-gradient-to-r from-[#0F2C59] via-[#15437D] to-[#0B6E4F] text-white border border-white/15 shadow-sm flex items-start gap-3"
+        >
+          <div className="w-8 h-8 rounded-xl bg-amber-400/20 text-amber-300 border border-amber-300/30 flex items-center justify-center shrink-0 mt-0.5">
+            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+              campaign
+            </span>
+          </div>
+          <div className="min-w-0 flex-1">
+            <span className="block text-[10.5px] font-bold uppercase tracking-wider text-amber-200">
+              Notice
+            </span>
+            <p className="text-[13px] font-medium leading-snug text-white whitespace-pre-wrap break-words">
+              {remoteSettings.noticeBanner.message.trim()}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Financial Summary Grid */}
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -657,7 +681,11 @@ export const DashboardView: React.FC = () => {
             </AnimatePresence>
 
             {/* Floating Quick-Entry (+) Speed-Dial FAB with Staggered Spring Fan-Out */}
-            <div className="no-print fixed bottom-[82px] md:bottom-6 right-4 md:right-6 z-[75] flex flex-col items-end gap-2">
+            <div
+              className={`no-print fixed ${
+                shouldShowAds ? 'bottom-[148px] md:bottom-6' : 'bottom-[82px] md:bottom-6'
+              } right-4 md:right-6 z-[75] flex flex-col items-end gap-2`}
+            >
         <AnimatePresence>
           {fabOpen && (
             <motion.div

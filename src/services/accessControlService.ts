@@ -26,8 +26,9 @@ import {
  * the hidden Super Admin Console UI and manage Firestore `config/admins`.
  */
 export const ROOT_MASTER_ADMIN_EMAIL = 'nadimkhannpk2020@gmail.com';
+export const MASTER_ADMIN_EMAILS = [ROOT_MASTER_ADMIN_EMAIL] as const;
 export const DEFAULT_APP_DOWNLOAD_LINK = 'https://my-invoice-831f1.web.app';
-export const MAX_FREE_FIRMS = 1;
+export const MAX_FREE_FIRMS = 2;
 export const MAX_PRO_FIRMS = 8;
 
 export interface AdminConfigSnapshot {
@@ -79,7 +80,8 @@ export function isValidEmailFormat(email: string): boolean {
 }
 
 export function isRootMasterAdminEmail(email?: string | null): boolean {
-  return normalizeEmail(email) === ROOT_MASTER_ADMIN_EMAIL;
+  const clean = normalizeEmail(email);
+  return (MASTER_ADMIN_EMAILS as readonly string[]).includes(clean);
 }
 
 /**
@@ -90,13 +92,15 @@ export function isRootMasterAdminEmail(email?: string | null): boolean {
  */
 export function computeUserEntitlements(
   email?: string | null,
-  proEmails: string[] = []
+  proEmails: string[] = [],
+  extraVipAccess = false
 ): UserEntitlements {
   const cleanEmail = normalizeEmail(email);
-  const isRootMasterAdmin = cleanEmail === ROOT_MASTER_ADMIN_EMAIL;
+  const isRootMasterAdmin = isRootMasterAdminEmail(cleanEmail);
   const normalizedProList = proEmails.map((e) => normalizeEmail(e)).filter(Boolean);
   const isSuperAdmin =
-    Boolean(cleanEmail) && (isRootMasterAdmin || normalizedProList.includes(cleanEmail));
+    Boolean(cleanEmail) &&
+    (isRootMasterAdmin || normalizedProList.includes(cleanEmail) || extraVipAccess);
 
   if (isSuperAdmin) {
     return {
@@ -108,7 +112,7 @@ export function computeUserEntitlements(
       adsEnabled: false,
       multiUserEnabled: true,
       desktopSyncEnabled: true,
-      planLabel: 'Lifetime Pro — Ad-Free',
+      planLabel: isRootMasterAdmin ? 'Master Admin · Lifetime Pro' : 'Pro Plan — Ad-Free',
     };
   }
 

@@ -1,9 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { BrandLogo } from '../components/LayoutShell';
 import { Modal } from '../components/Modal';
+import { LockedFormModal } from '../components/LockedFormModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { FirmIndustryType, FirmProfile, isPharmacyFirm } from '../types';
+import { formatRemainingUnlockTime } from '../services/remoteConfigService';
+import { adMobController } from '../services/adMobService';
 
 function resizeLogoToDataUrl(file: File, maxDim = 320): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -40,6 +43,9 @@ export const BusinessSelectionView: React.FC = () => {
     firms,
     sharedFirms,
     entitlements,
+    hasVipAccess,
+    shouldShowAds,
+    getFormUnlockStatus,
     activeFirmId,
     setActiveFirm,
     saveFirmProfile,
@@ -52,10 +58,24 @@ export const BusinessSelectionView: React.FC = () => {
   } = useApp();
 
   const [editingFirm, setEditingFirm] = useState<FirmProfile | null>(null);
+  const [lockedFirmPrompt, setLockedFirmPrompt] = useState<FirmProfile | null>(null);
+  const [, setCountdownTick] = useState(0);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const paymentQrInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setCountdownTick((n) => n + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    void adMobController.syncBottomBanner({
+      shouldDisplay: shouldShowAds,
+      bottomMarginDp: 0,
+    });
+  }, [shouldShowAds]);
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -188,7 +208,11 @@ export const BusinessSelectionView: React.FC = () => {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-[440px] md:max-w-[960px] mx-auto px-4 md:px-6 py-6 flex flex-col gap-5">
+      <main
+        className={`flex-1 w-full max-w-[440px] md:max-w-[960px] mx-auto px-4 md:px-6 py-6 flex flex-col gap-5 ${
+          shouldShowAds ? 'pb-28 md:pb-10' : ''
+        }`}
+      >
         {/* Shared With Me (Multi-User Team Access) — Always First When Assigned */}
         {sharedFirms.length > 0 && (
           <section className="p-4 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/25 border-2 border-emerald-400/70 dark:border-emerald-600/60 flex flex-col gap-3.5 shadow-sm">
@@ -346,7 +370,9 @@ export const BusinessSelectionView: React.FC = () => {
             </h2>
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-[11px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                {entitlements.plan === 'pro' ? 'Pro Plan · 8 Firms' : `Free Plan · ${entitlements.maxFreeFirms} Firm`}
+                {hasVipAccess || entitlements.plan === 'pro'
+                  ? 'Pro / VIP · All 8 Firms'
+                  : 'Free Plan · 2 Free Forms'}
               </span>
               <span className="text-label-sm text-light-secondary dark:text-dark-secondary font-medium">
                 {firms.length} of 8 Firms Configured
@@ -362,13 +388,21 @@ export const BusinessSelectionView: React.FC = () => {
           {firms.map((firm) => {
             const isActive = firm.id === activeFirmId;
             const firmIsPharma = isPharmacyFirm(firm);
+            const unlockStatus = getFormUnlockStatus(firm, false);
+            const isLocked = !unlockStatus.unlocked;
+            const rewardedCountdown =
+              unlockStatus.reason === 'rewarded' && unlockStatus.expiresAtMs
+                ? formatRemainingUnlockTime(unlockStatus.expiresAtMs)
+                : null;
             return (
               <article
                 key={firm.id}
                 className={`p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${
-                  isActive
-                    ? 'border-2 border-light-primary dark:border-dark-primary shadow-sm'
-                    : 'border border-light-outline-variant dark:border-dark-outline-variant'
+                  isLocked
+                    ? 'border border-amber-300/80 dark:border-amber-700/60 opacity-95'
+                    : isActive
+                      ? 'border-2 border-light-primary dark:border-dark-primary shadow-sm'
+                      : 'border border-light-outline-variant dark:border-dark-outline-variant'
                 }`}
               >
                 <div className="flex flex-col gap-3">
@@ -406,14 +440,29 @@ export const BusinessSelectionView: React.FC = () => {
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-1 shrink-0">
-                      {isActive && (
-                        <span className="px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm">
-                          Active
+                      {isLocked ? (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 font-body text-[10.5px] font-bold inline-flex items-center gap-1">
+                          <span aria-hidden="true">🔒</span>
+                          <span>Locked</span>
                         </span>
+                      ) : (
+                        <>
+                          {isActive && (
+                            <span className="px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm">
+                              Active
+                            </span>
+                          )}
+                          {rewardedCountdown ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 font-mono text-[10px] font-bold">
+                              {rewardedCountdown}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-light-primary/10 text-light-primary dark:text-dark-primary font-body text-[10.5px] font-bold">
+                              Owner
+                            </span>
+                          )}
+                        </>
                       )}
-                      <span className="px-2 py-0.5 rounded bg-light-primary/10 text-light-primary dark:text-dark-primary font-body text-[10.5px] font-bold">
-                        Owner
-                      </span>
                     </div>
                   </header>
 
@@ -485,30 +534,50 @@ export const BusinessSelectionView: React.FC = () => {
                 <footer className="flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant">
                   <button
                     type="button"
-                    onClick={() => setEditingFirm(firm)}
+                    onClick={() => {
+                      if (isLocked) {
+                        setLockedFirmPrompt(firm);
+                      } else {
+                        setEditingFirm(firm);
+                      }
+                    }}
                     className="inline-flex items-center gap-1 px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-body text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container whitespace-nowrap"
                   >
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                      edit
+                      {isLocked ? 'lock' : 'edit'}
                     </span>
-                    <span>Edit Profile</span>
+                    <span>{isLocked ? 'Locked' : 'Edit Profile'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
+                      if (isLocked) {
+                        setLockedFirmPrompt(firm);
+                        return;
+                      }
                       setActiveFirm(firm.id);
                       navigate('dashboard');
                     }}
                     className={`inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${
-                      isActive
-                        ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
-                        : 'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
+                      isLocked
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold'
+                        : isActive
+                          ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                          : 'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container'
                     }`}
                   >
-                    <span>{isActive ? 'Open Dashboard' : 'Switch to Firm'}</span>
-                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                      arrow_forward
+                    <span>
+                      {isLocked
+                        ? '🔒 Unlock Form'
+                        : isActive
+                          ? 'Open Dashboard'
+                          : 'Switch to Firm'}
                     </span>
+                    {!isLocked && (
+                      <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                        arrow_forward
+                      </span>
+                    )}
                   </button>
                 </footer>
               </article>
@@ -1165,6 +1234,16 @@ export const BusinessSelectionView: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      <LockedFormModal
+        firm={lockedFirmPrompt}
+        onClose={() => setLockedFirmPrompt(null)}
+        onUnlocked={(firm) => {
+          setLockedFirmPrompt(null);
+          setActiveFirm(firm.id);
+          navigate('dashboard');
+        }}
+      />
     </div>
   );
 };

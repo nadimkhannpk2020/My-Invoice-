@@ -44548,6 +44548,7 @@ function subscribeSharedFirmWorkspace(ownerUid, firmId, clientId, callbacks) {
 * the hidden Super Admin Console UI and manage Firestore `config/admins`.
 */
 var ROOT_MASTER_ADMIN_EMAIL = "nadimkhannpk2020@gmail.com";
+var MASTER_ADMIN_EMAILS = [ROOT_MASTER_ADMIN_EMAIL];
 var DEFAULT_APP_DOWNLOAD_LINK = "https://my-invoice-831f1.web.app";
 function sanitizeAppDownloadLink(raw) {
 	const trimmed = (raw || "").trim();
@@ -44580,7 +44581,8 @@ function isValidEmailFormat(email) {
 	return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
 }
 function isRootMasterAdminEmail(email) {
-	return normalizeEmail(email) === ROOT_MASTER_ADMIN_EMAIL;
+	const clean = normalizeEmail(email);
+	return MASTER_ADMIN_EMAILS.includes(clean);
 }
 /**
 * Computes clean, deterministic plan & feature entitlements.
@@ -44588,27 +44590,27 @@ function isRootMasterAdminEmail(email) {
 *   gets Lifetime Pro (Ad-Free, 8 firms, Multi-User, Desktop Sync).
 * - All non-listed users receive clean Free Plan flags ready for Play Store monetization.
 */
-function computeUserEntitlements(email, proEmails = []) {
+function computeUserEntitlements(email, proEmails = [], extraVipAccess = false) {
 	const cleanEmail = normalizeEmail(email);
-	const isRootMasterAdmin = cleanEmail === ROOT_MASTER_ADMIN_EMAIL;
+	const isRootMasterAdmin = isRootMasterAdminEmail(cleanEmail);
 	const normalizedProList = proEmails.map((e) => normalizeEmail(e)).filter(Boolean);
-	if (Boolean(cleanEmail) && (isRootMasterAdmin || normalizedProList.includes(cleanEmail))) return {
+	if (Boolean(cleanEmail) && (isRootMasterAdmin || normalizedProList.includes(cleanEmail) || extraVipAccess)) return {
 		isRootMasterAdmin,
 		isSuperAdmin: true,
 		plan: "pro",
-		maxFreeFirms: 1,
+		maxFreeFirms: 2,
 		maxAllowedFirms: 8,
 		adsEnabled: false,
 		multiUserEnabled: true,
 		desktopSyncEnabled: true,
-		planLabel: "Lifetime Pro — Ad-Free"
+		planLabel: isRootMasterAdmin ? "Master Admin · Lifetime Pro" : "Pro Plan — Ad-Free"
 	};
 	return {
 		isRootMasterAdmin: false,
 		isSuperAdmin: false,
 		plan: "free",
-		maxFreeFirms: 1,
-		maxAllowedFirms: 1,
+		maxFreeFirms: 2,
+		maxAllowedFirms: 2,
 		adsEnabled: true,
 		multiUserEnabled: false,
 		desktopSyncEnabled: false,
@@ -44896,8 +44898,1658 @@ async function syncSharedAccessFirmProfile(ownerUid, firm) {
 		if (count > 0) await batch.commit();
 	} catch {}
 }
+var REWARDED_UNLOCK_DURATION_MS = 864e5;
+var MANAGED_FORM_SLOTS = [
+	{
+		id: "firm-apex",
+		slotNumber: 1,
+		label: "Form 1 · Medicine / Pharmacy",
+		category: "Pharmacy",
+		defaultFree: true
+	},
+	{
+		id: "firm-general-1",
+		slotNumber: 2,
+		label: "Form 2 · General / General Supply",
+		category: "General",
+		defaultFree: true
+	},
+	{
+		id: "firm-general-2",
+		slotNumber: 3,
+		label: "Form 3 · National Trade & Supplies",
+		category: "General",
+		defaultFree: false
+	},
+	{
+		id: "firm-autoparts",
+		slotNumber: 4,
+		label: "Form 4 · Auto Parts & Spares",
+		category: "Auto Parts",
+		defaultFree: false
+	},
+	{
+		id: "firm-general-3",
+		slotNumber: 5,
+		label: "Form 5 · Wholesale Mart",
+		category: "General",
+		defaultFree: false
+	},
+	{
+		id: "firm-pharma-2",
+		slotNumber: 6,
+		label: "Form 6 · Retail Pharmacy 2",
+		category: "Pharmacy",
+		defaultFree: false
+	},
+	{
+		id: "firm-general-4",
+		slotNumber: 7,
+		label: "Form 7 · Hardware & Supplies",
+		category: "General",
+		defaultFree: false
+	},
+	{
+		id: "firm-autoparts-2",
+		slotNumber: 8,
+		label: "Form 8 · Auto Spares Depot 2",
+		category: "Auto Parts",
+		defaultFree: false
+	}
+];
+var DEFAULT_FREE_FORM_IDS = /* @__PURE__ */ new Set(["firm-apex", "firm-general-1"]);
+var DEFAULT_REMOTE_APP_SETTINGS = {
+	adsEnabled: true,
+	adThreshold: 5,
+	freeForms: {
+		"firm-apex": true,
+		"firm-general-1": true,
+		"firm-general-2": false,
+		"firm-autoparts": false,
+		"firm-general-3": false,
+		"firm-pharma-2": false,
+		"firm-general-4": false,
+		"firm-autoparts-2": false
+	},
+	noticeBanner: {
+		enabled: false,
+		message: ""
+	},
+	minAppVersion: "1.0",
+	updateMessage: "A new version of MY INVOICE is available. Update now for the latest features and fixes.",
+	forceUpdate: false
+};
+function getCanonicalFormIdForFirm(firm) {
+	if (MANAGED_FORM_SLOTS.some((s) => s.id === firm.id)) return firm.id;
+	const bySlot = MANAGED_FORM_SLOTS.find((s) => s.slotNumber === firm.slotNumber);
+	return bySlot ? bySlot.id : firm.id;
+}
+/**
+* Compares dotted version strings (e.g. "1.0" vs "1.2.0").
+* Returns true if `currentVersion` is strictly older than `minVersion`.
+*/
+function isVersionOlderThan(currentVersion, minVersion) {
+	const cleanMin = (minVersion || "").trim();
+	if (!cleanMin) return false;
+	const a = currentVersion.split(".").map((p) => parseInt(p.replace(/[^\d]/g, ""), 10) || 0);
+	const b = cleanMin.split(".").map((p) => parseInt(p.replace(/[^\d]/g, ""), 10) || 0);
+	const len = Math.max(a.length, b.length);
+	for (let i = 0; i < len; i++) {
+		const av = a[i] || 0;
+		const bv = b[i] || 0;
+		if (av < bv) return true;
+		if (av > bv) return false;
+	}
+	return false;
+}
+/**
+* Highest-priority VIP / Master Admin & Team Bypass check.
+* Returns TRUE if:
+* 1. User is a Master Admin.
+* 2. User is added as OWNER / EDITOR / VIEWER in any firm owned by a Master Admin.
+* 3. User has `isPro: true` in Firestore `users/{uid}` or `admin_grants/{email}`, or is in `config/admins.proEmails`.
+*/
+function hasFullVipAccess(params) {
+	const email = normalizeEmail(params.userEmail);
+	if (!email) return false;
+	if (isRootMasterAdminEmail(email)) return true;
+	if (params.currentFirmOwnerEmail && isRootMasterAdminEmail(params.currentFirmOwnerEmail)) return true;
+	if (Array.isArray(params.sharedAccessRecords) && params.sharedAccessRecords.some((rec) => isRootMasterAdminEmail(rec.ownerEmail))) return true;
+	if (params.userDocIsPro || params.userGrant?.isPro) return true;
+	if (Array.isArray(params.adminProEmails) && params.adminProEmails.some((e) => normalizeEmail(e) === email)) return true;
+	return false;
+}
+function hasAnyIndividualUnlockedFormGrant(userGrant, userDocUnlockedForms) {
+	const merged = {
+		...userDocUnlockedForms || {},
+		...userGrant?.unlockedForms || {}
+	};
+	return Object.values(merged).some(Boolean);
+}
+/**
+* Evaluates whether a specific firm/form slot is unlocked for the active user.
+*/
+function evaluateFormUnlockStatus(params) {
+	if (params.isVip || params.isSharedFirm) return {
+		unlocked: true,
+		reason: "vip"
+	};
+	const canonicalId = getCanonicalFormIdForFirm(params.firm);
+	const rawId = params.firm.id;
+	const remoteFreeMap = params.remoteSettings.freeForms || {};
+	const remoteFlag = typeof remoteFreeMap[canonicalId] === "boolean" ? remoteFreeMap[canonicalId] : typeof remoteFreeMap[rawId] === "boolean" ? remoteFreeMap[rawId] : void 0;
+	if (DEFAULT_FREE_FORM_IDS.has(canonicalId) || params.firm.slotNumber === 1 || params.firm.slotNumber === 2) {
+		if (remoteFlag !== false) return {
+			unlocked: true,
+			reason: "free-default"
+		};
+	} else if (remoteFlag === true) return {
+		unlocked: true,
+		reason: "remote-free"
+	};
+	const grantMap = {
+		...params.userDocUnlockedForms || {},
+		...params.userGrant?.unlockedForms || {}
+	};
+	if (grantMap[canonicalId] === true || grantMap[rawId] === true) return {
+		unlocked: true,
+		reason: "admin-grant"
+	};
+	const now = params.nowMs ?? Date.now();
+	const expiresAt = Math.max(params.rewardedUnlocks[canonicalId] || 0, params.rewardedUnlocks[rawId] || 0);
+	if (expiresAt > now) return {
+		unlocked: true,
+		reason: "rewarded",
+		expiresAtMs: expiresAt
+	};
+	return {
+		unlocked: false,
+		reason: "locked"
+	};
+}
+function formatRemainingUnlockTime(expiresAtMs, nowMs = Date.now()) {
+	const diffMs = Math.max(0, expiresAtMs - nowMs);
+	const totalMins = Math.ceil(diffMs / 6e4);
+	const hours = Math.floor(totalMins / 60);
+	const mins = totalMins % 60;
+	if (hours <= 0) return `${mins}m left`;
+	return `${hours}h ${String(mins).padStart(2, "0")}m left`;
+}
+function getAppConfigSettingsDocRef() {
+	return doc(db, "app_config", "settings");
+}
+function normalizeRemoteSettings(raw) {
+	if (!raw) return { ...DEFAULT_REMOTE_APP_SETTINGS };
+	const rawFreeForms = raw.freeForms && typeof raw.freeForms === "object" ? raw.freeForms : {};
+	const mergedFreeForms = { ...DEFAULT_REMOTE_APP_SETTINGS.freeForms };
+	for (const [k, v] of Object.entries(rawFreeForms)) if (typeof v === "boolean") mergedFreeForms[k] = v;
+	const rawBanner = raw.noticeBanner && typeof raw.noticeBanner === "object" ? raw.noticeBanner : {};
+	const parsedThreshold = typeof raw.adThreshold === "number" && Number.isFinite(raw.adThreshold) ? Math.max(1, Math.min(50, Math.round(raw.adThreshold))) : DEFAULT_REMOTE_APP_SETTINGS.adThreshold;
+	return {
+		adsEnabled: typeof raw.adsEnabled === "boolean" ? raw.adsEnabled : DEFAULT_REMOTE_APP_SETTINGS.adsEnabled,
+		adThreshold: parsedThreshold,
+		freeForms: mergedFreeForms,
+		noticeBanner: {
+			enabled: Boolean(rawBanner.enabled),
+			message: typeof rawBanner.message === "string" ? rawBanner.message : ""
+		},
+		minAppVersion: typeof raw.minAppVersion === "string" && raw.minAppVersion.trim() ? raw.minAppVersion.trim() : DEFAULT_REMOTE_APP_SETTINGS.minAppVersion,
+		updateMessage: typeof raw.updateMessage === "string" && raw.updateMessage.trim() ? raw.updateMessage.trim() : DEFAULT_REMOTE_APP_SETTINGS.updateMessage,
+		forceUpdate: Boolean(raw.forceUpdate)
+	};
+}
+function subscribeRemoteAppSettings(onUpdate, onError) {
+	return onSnapshot(getAppConfigSettingsDocRef(), (snap) => {
+		if (!snap.exists()) {
+			onUpdate({ ...DEFAULT_REMOTE_APP_SETTINGS });
+			return;
+		}
+		onUpdate(normalizeRemoteSettings(snap.data()));
+	}, (err) => {
+		onUpdate({ ...DEFAULT_REMOTE_APP_SETTINGS });
+		onError?.(err);
+	});
+}
+async function saveRemoteAppSettings(patch, actorEmail) {
+	if (!isRootMasterAdminEmail(actorEmail)) throw new Error("Unauthorized: only the Master Admin can update remote app settings.");
+	await setDoc(getAppConfigSettingsDocRef(), {
+		...patch,
+		updatedBy: normalizeEmail(actorEmail),
+		updatedAt: serverTimestamp(),
+		updatedAtMs: Date.now()
+	}, { merge: true });
+}
+function getAdminGrantDocRef(email) {
+	return doc(db, "admin_grants", normalizeEmail(email));
+}
+function parseUnlockedFormsMap(raw) {
+	if (!raw || typeof raw !== "object") return {};
+	const out = {};
+	for (const [k, v] of Object.entries(raw)) if (typeof v === "boolean") out[k] = v;
+	return out;
+}
+function subscribeUserAdminGrant(email, onUpdate, onError) {
+	const cleanEmail = normalizeEmail(email);
+	if (!cleanEmail) {
+		onUpdate(null);
+		return () => {};
+	}
+	return onSnapshot(getAdminGrantDocRef(cleanEmail), (snap) => {
+		if (!snap.exists()) {
+			onUpdate(null);
+			return;
+		}
+		const data = snap.data();
+		onUpdate({
+			email: cleanEmail,
+			uid: typeof data.uid === "string" ? data.uid : void 0,
+			isPro: Boolean(data.isPro),
+			unlockedForms: parseUnlockedFormsMap(data.unlockedForms),
+			isSuspended: Boolean(data.isSuspended),
+			updatedAtMs: typeof data.updatedAtMs === "number" ? data.updatedAtMs : void 0
+		});
+	}, (err) => {
+		onUpdate(null);
+		onError?.(err);
+	});
+}
+function subscribeUserAccountFlags(uid, onUpdate) {
+	if (!uid) {
+		onUpdate({
+			isPro: false,
+			isSuspended: false,
+			unlockedForms: {}
+		});
+		return () => {};
+	}
+	return onSnapshot(doc(db, "users", uid), (snap) => {
+		if (!snap.exists()) {
+			onUpdate({
+				isPro: false,
+				isSuspended: false,
+				unlockedForms: {}
+			});
+			return;
+		}
+		const data = snap.data();
+		onUpdate({
+			isPro: Boolean(data.isPro),
+			isSuspended: Boolean(data.isSuspended),
+			unlockedForms: parseUnlockedFormsMap(data.unlockedForms)
+		});
+	}, () => {
+		onUpdate({
+			isPro: false,
+			isSuspended: false,
+			unlockedForms: {}
+		});
+	});
+}
+/**
+* Ensures the signed-in user's root profile document `users/{uid}` records their lowercase email
+* so the Super Admin User Stats & Suspension tools can find and count registered accounts.
+* Does NOT touch `users/{uid}/firms/{firmId}` or any firm billing data.
+*/
+async function touchUserDirectoryRecord(uid, email) {
+	const cleanEmail = normalizeEmail(email);
+	if (!uid || !cleanEmail) return;
+	try {
+		await setDoc(doc(db, "users", uid), {
+			email: cleanEmail,
+			appVersion: "1.0",
+			lastSeenAt: serverTimestamp(),
+			lastSeenAtMs: Date.now()
+		}, { merge: true });
+	} catch {}
+}
+/**
+* Fetches a user's merged grant status (`admin_grants/{email}` + matching `users/{uid}`)
+* for the Super Admin Remote Control Panel.
+*/
+async function lookupUserGrantByEmail(targetEmail, actorEmail) {
+	if (!isRootMasterAdminEmail(actorEmail)) throw new Error("Unauthorized: Master Admin access required.");
+	const cleanEmail = normalizeEmail(targetEmail);
+	if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) throw new Error("Please enter a valid Gmail address.");
+	let matchedUid;
+	let userDocData = null;
+	try {
+		const snap = await getDocs(query(collection(db, "users"), where("email", "==", cleanEmail)));
+		if (!snap.empty) {
+			matchedUid = snap.docs[0].id;
+			userDocData = snap.docs[0].data();
+		}
+	} catch {}
+	let grantData = null;
+	try {
+		const grantSnap = await getDoc(getAdminGrantDocRef(cleanEmail));
+		if (grantSnap.exists()) grantData = grantSnap.data();
+	} catch {}
+	const unlockedForms = {
+		...parseUnlockedFormsMap(userDocData?.unlockedForms),
+		...parseUnlockedFormsMap(grantData?.unlockedForms)
+	};
+	return {
+		email: cleanEmail,
+		uid: matchedUid || (typeof grantData?.uid === "string" ? grantData.uid : void 0),
+		isPro: Boolean(grantData?.isPro ?? userDocData?.isPro),
+		isSuspended: Boolean(grantData?.isSuspended ?? userDocData?.isSuspended),
+		unlockedForms,
+		updatedAtMs: typeof grantData?.updatedAtMs === "number" ? grantData.updatedAtMs : void 0
+	};
+}
+/**
+* Saves Pro status, individual form unlocks, and/or suspension flag for a user email
+* into `admin_grants/{email}` and mirrors to `users/{uid}` if found.
+*/
+async function saveUserAdminGrant(grant, actorEmail) {
+	if (!isRootMasterAdminEmail(actorEmail)) throw new Error("Unauthorized: Master Admin access required.");
+	const cleanEmail = normalizeEmail(grant.email);
+	if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) throw new Error("Please enter a valid Gmail address.");
+	const nowMs = Date.now();
+	const payload = {
+		email: cleanEmail,
+		...grant.uid ? { uid: grant.uid } : {},
+		isPro: Boolean(grant.isPro),
+		isSuspended: Boolean(grant.isSuspended),
+		unlockedForms: grant.unlockedForms || {},
+		updatedBy: normalizeEmail(actorEmail),
+		updatedAt: serverTimestamp(),
+		updatedAtMs: nowMs
+	};
+	await setDoc(getAdminGrantDocRef(cleanEmail), payload, { merge: true });
+	let targetUid = grant.uid;
+	if (!targetUid) try {
+		const snap = await getDocs(query(collection(db, "users"), where("email", "==", cleanEmail)));
+		if (!snap.empty) targetUid = snap.docs[0].id;
+	} catch {}
+	if (targetUid) try {
+		await setDoc(doc(db, "users", targetUid), {
+			isPro: Boolean(grant.isPro),
+			isSuspended: Boolean(grant.isSuspended),
+			unlockedForms: grant.unlockedForms || {},
+			adminUpdatedAtMs: nowMs
+		}, { merge: true });
+	} catch {}
+	return {
+		...grant,
+		email: cleanEmail,
+		uid: targetUid,
+		updatedAtMs: nowMs
+	};
+}
+/**
+* Loads live user stats & registered accounts from Firestore `users` + `admin_grants`
+* for the Master Admin Control Panel.
+*/
+async function fetchRegisteredUsersOverview(actorEmail, proEmails = []) {
+	if (!isRootMasterAdminEmail(actorEmail)) throw new Error("Unauthorized: Master Admin access required.");
+	const proSet = new Set(proEmails.map((e) => normalizeEmail(e)).filter(Boolean));
+	const grantsByEmail = /* @__PURE__ */ new Map();
+	try {
+		(await getDocs(collection(db, "admin_grants"))).forEach((docSnap) => {
+			const data = docSnap.data();
+			const email = normalizeEmail(data.email || docSnap.id);
+			if (email) grantsByEmail.set(email, {
+				email,
+				uid: typeof data.uid === "string" ? data.uid : void 0,
+				isPro: Boolean(data.isPro),
+				isSuspended: Boolean(data.isSuspended),
+				unlockedForms: parseUnlockedFormsMap(data.unlockedForms),
+				updatedAtMs: typeof data.updatedAtMs === "number" ? data.updatedAtMs : void 0
+			});
+		});
+	} catch {}
+	const usersMap = /* @__PURE__ */ new Map();
+	try {
+		(await getDocs(collection(db, "users"))).forEach((docSnap) => {
+			const data = docSnap.data();
+			const email = normalizeEmail(typeof data.email === "string" ? data.email : "");
+			const key = email || docSnap.id;
+			const grant = email ? grantsByEmail.get(email) : void 0;
+			const isPro = Boolean(grant?.isPro) || Boolean(data.isPro) || Boolean(email) && (isRootMasterAdminEmail(email) || proSet.has(email));
+			const isSuspended = Boolean(grant?.isSuspended ?? data.isSuspended);
+			usersMap.set(key, {
+				uid: docSnap.id,
+				email: email || `User (${docSnap.id.slice(0, 8)})`,
+				isPro,
+				isSuspended,
+				unlockedForms: {
+					...parseUnlockedFormsMap(data.unlockedForms),
+					...grant?.unlockedForms || {}
+				},
+				updatedAtMs: typeof data.lastSeenAtMs === "number" ? data.lastSeenAtMs : typeof data.updatedAtMs === "number" ? data.updatedAtMs : void 0
+			});
+		});
+	} catch {}
+	for (const [email, grant] of grantsByEmail.entries()) if (!usersMap.has(email)) usersMap.set(email, {
+		uid: grant.uid || "",
+		email,
+		isPro: Boolean(grant.isPro || isRootMasterAdminEmail(email) || proSet.has(email)),
+		isSuspended: Boolean(grant.isSuspended),
+		unlockedForms: grant.unlockedForms || {},
+		updatedAtMs: grant.updatedAtMs
+	});
+	const list = Array.from(usersMap.values()).sort((a, b) => a.email.localeCompare(b.email));
+	const proCount = list.filter((u) => u.isPro).length;
+	const suspendedCount = list.filter((u) => u.isSuspended).length;
+	const totalUsers = list.length;
+	return {
+		totalUsers,
+		proCount,
+		freeCount: Math.max(0, totalUsers - proCount),
+		suspendedCount,
+		users: list
+	};
+}
+// node_modules/@capacitor/core/dist/index.js
+/*! Capacitor: https://capacitorjs.com/ - MIT License */
+var ExceptionCode;
+(function(ExceptionCode) {
+	/**
+	* API is not implemented.
+	*
+	* This usually means the API can't be used because it is not implemented for
+	* the current platform.
+	*/
+	ExceptionCode["Unimplemented"] = "UNIMPLEMENTED";
+	/**
+	* API is not available.
+	*
+	* This means the API can't be used right now because:
+	*   - it is currently missing a prerequisite, such as network connectivity
+	*   - it requires a particular platform or browser version
+	*/
+	ExceptionCode["Unavailable"] = "UNAVAILABLE";
+})(ExceptionCode || (ExceptionCode = {}));
+var CapacitorException = class extends Error {
+	constructor(message, code, data) {
+		super(message);
+		this.message = message;
+		this.code = code;
+		this.data = data;
+	}
+};
+var getPlatformId = (win) => {
+	var _a, _b;
+	if (win === null || win === void 0 ? void 0 : win.androidBridge) return "android";
+	else if ((_b = (_a = win === null || win === void 0 ? void 0 : win.webkit) === null || _a === void 0 ? void 0 : _a.messageHandlers) === null || _b === void 0 ? void 0 : _b.bridge) return "ios";
+	else return "web";
+};
+var createCapacitor = (win) => {
+	const capCustomPlatform = win.CapacitorCustomPlatform || null;
+	const cap = win.Capacitor || {};
+	const Plugins = cap.Plugins = cap.Plugins || {};
+	const getPlatform = () => {
+		return capCustomPlatform !== null ? capCustomPlatform.name : getPlatformId(win);
+	};
+	const isNativePlatform = () => getPlatform() !== "web";
+	const isPluginAvailable = (pluginName) => {
+		const plugin = registeredPlugins.get(pluginName);
+		if (plugin === null || plugin === void 0 ? void 0 : plugin.platforms.has(getPlatform())) return true;
+		if (getPluginHeader(pluginName)) return true;
+		return false;
+	};
+	const getPluginHeader = (pluginName) => {
+		var _a;
+		return (_a = cap.PluginHeaders) === null || _a === void 0 ? void 0 : _a.find((h) => h.name === pluginName);
+	};
+	const handleError = (err) => win.console.error(err);
+	const registeredPlugins = /* @__PURE__ */ new Map();
+	const registerPlugin = (pluginName, jsImplementations = {}) => {
+		const registeredPlugin = registeredPlugins.get(pluginName);
+		if (registeredPlugin) {
+			console.warn(`Capacitor plugin "${pluginName}" already registered. Cannot register plugins twice.`);
+			return registeredPlugin.proxy;
+		}
+		const platform = getPlatform();
+		const pluginHeader = getPluginHeader(pluginName);
+		let jsImplementation;
+		const loadPluginImplementation = async () => {
+			if (!jsImplementation && platform in jsImplementations) jsImplementation = typeof jsImplementations[platform] === "function" ? jsImplementation = await jsImplementations[platform]() : jsImplementation = jsImplementations[platform];
+			else if (capCustomPlatform !== null && !jsImplementation && "web" in jsImplementations) jsImplementation = typeof jsImplementations["web"] === "function" ? jsImplementation = await jsImplementations["web"]() : jsImplementation = jsImplementations["web"];
+			return jsImplementation;
+		};
+		const createPluginMethod = (impl, prop) => {
+			var _a, _b;
+			if (pluginHeader) {
+				const methodHeader = pluginHeader === null || pluginHeader === void 0 ? void 0 : pluginHeader.methods.find((m) => prop === m.name);
+				if (methodHeader) {
+					if (methodHeader.rtype === "promise") return (options) => cap.nativePromise(pluginName, prop.toString(), options);
+					else return (options, callback) => cap.nativeCallback(pluginName, prop.toString(), options, callback);
+				} else if (impl) return (_a = impl[prop]) === null || _a === void 0 ? void 0 : _a.bind(impl);
+			} else if (impl) return (_b = impl[prop]) === null || _b === void 0 ? void 0 : _b.bind(impl);
+			else throw new CapacitorException(`"${pluginName}" plugin is not implemented on ${platform}`, ExceptionCode.Unimplemented);
+		};
+		const createPluginMethodWrapper = (prop) => {
+			let remove;
+			const wrapper = (...args) => {
+				const p = loadPluginImplementation().then((impl) => {
+					const fn = createPluginMethod(impl, prop);
+					if (fn) {
+						const p = fn(...args);
+						remove = p === null || p === void 0 ? void 0 : p.remove;
+						return p;
+					} else throw new CapacitorException(`"${pluginName}.${prop}()" is not implemented on ${platform}`, ExceptionCode.Unimplemented);
+				});
+				if (prop === "addListener") p.remove = async () => remove();
+				return p;
+			};
+			wrapper.toString = () => `${prop.toString()}() { [capacitor code] }`;
+			Object.defineProperty(wrapper, "name", {
+				value: prop,
+				writable: false,
+				configurable: false
+			});
+			return wrapper;
+		};
+		const addListener = createPluginMethodWrapper("addListener");
+		const removeListener = createPluginMethodWrapper("removeListener");
+		const addListenerNative = (eventName, callback) => {
+			const call = addListener({ eventName }, callback).then((callbackId) => callbackId);
+			const remove = async () => {
+				const callbackId = await call;
+				await removeListener({
+					eventName,
+					callbackId
+				});
+			};
+			const p = new Promise((resolve) => call.then(() => resolve({ remove })));
+			p.remove = async () => {
+				console.warn(`Using addListener() without 'await' is deprecated.`);
+				await remove();
+			};
+			return p;
+		};
+		const proxy = new Proxy({}, { get(_, prop) {
+			switch (prop) {
+				case "$$typeof": return;
+				case "toJSON": return () => ({});
+				case "addListener": return pluginHeader ? addListenerNative : addListener;
+				case "removeListener": return removeListener;
+				default: return createPluginMethodWrapper(prop);
+			}
+		} });
+		Plugins[pluginName] = proxy;
+		registeredPlugins.set(pluginName, {
+			name: pluginName,
+			proxy,
+			platforms: /* @__PURE__ */ new Set([...Object.keys(jsImplementations), ...pluginHeader ? [platform] : []])
+		});
+		return proxy;
+	};
+	if (!cap.convertFileSrc) cap.convertFileSrc = (filePath) => filePath;
+	cap.getPlatform = getPlatform;
+	cap.handleError = handleError;
+	cap.isNativePlatform = isNativePlatform;
+	cap.isPluginAvailable = isPluginAvailable;
+	cap.registerPlugin = registerPlugin;
+	cap.Exception = CapacitorException;
+	cap.DEBUG = !!cap.DEBUG;
+	cap.isLoggingEnabled = !!cap.isLoggingEnabled;
+	return cap;
+};
+var initCapacitorGlobal = (win) => win.Capacitor = createCapacitor(win);
+var Capacitor = /*#__PURE__*/ initCapacitorGlobal(typeof globalThis !== "undefined" ? globalThis : typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : {});
+var registerPlugin = Capacitor.registerPlugin;
+/**
+* Base class web plugins should extend.
+*/
+var WebPlugin = class {
+	constructor() {
+		this.listeners = {};
+		this.retainedEventArguments = {};
+		this.windowListeners = {};
+	}
+	addListener(eventName, listenerFunc) {
+		let firstListener = false;
+		if (!this.listeners[eventName]) {
+			this.listeners[eventName] = [];
+			firstListener = true;
+		}
+		this.listeners[eventName].push(listenerFunc);
+		const windowListener = this.windowListeners[eventName];
+		if (windowListener && !windowListener.registered) this.addWindowListener(windowListener);
+		if (firstListener) this.sendRetainedArgumentsForEvent(eventName);
+		const remove = async () => this.removeListener(eventName, listenerFunc);
+		return Promise.resolve({ remove });
+	}
+	async removeAllListeners() {
+		this.listeners = {};
+		for (const listener in this.windowListeners) this.removeWindowListener(this.windowListeners[listener]);
+		this.windowListeners = {};
+	}
+	notifyListeners(eventName, data, retainUntilConsumed) {
+		const listeners = this.listeners[eventName];
+		if (!listeners) {
+			if (retainUntilConsumed) {
+				let args = this.retainedEventArguments[eventName];
+				if (!args) args = [];
+				args.push(data);
+				this.retainedEventArguments[eventName] = args;
+			}
+			return;
+		}
+		listeners.forEach((listener) => listener(data));
+	}
+	hasListeners(eventName) {
+		var _a;
+		return !!((_a = this.listeners[eventName]) === null || _a === void 0 ? void 0 : _a.length);
+	}
+	registerWindowListener(windowEventName, pluginEventName) {
+		this.windowListeners[pluginEventName] = {
+			registered: false,
+			windowEventName,
+			pluginEventName,
+			handler: (event) => {
+				this.notifyListeners(pluginEventName, event);
+			}
+		};
+	}
+	unimplemented(msg = "not implemented") {
+		return new Capacitor.Exception(msg, ExceptionCode.Unimplemented);
+	}
+	unavailable(msg = "not available") {
+		return new Capacitor.Exception(msg, ExceptionCode.Unavailable);
+	}
+	async removeListener(eventName, listenerFunc) {
+		const listeners = this.listeners[eventName];
+		if (!listeners) return;
+		const index = listeners.indexOf(listenerFunc);
+		if (index !== -1) this.listeners[eventName].splice(index, 1);
+		if (!this.listeners[eventName].length) this.removeWindowListener(this.windowListeners[eventName]);
+	}
+	addWindowListener(handle) {
+		window.addEventListener(handle.windowEventName, handle.handler);
+		handle.registered = true;
+	}
+	removeWindowListener(handle) {
+		if (!handle) return;
+		window.removeEventListener(handle.windowEventName, handle.handler);
+		handle.registered = false;
+	}
+	sendRetainedArgumentsForEvent(eventName) {
+		const args = this.retainedEventArguments[eventName];
+		if (!args) return;
+		delete this.retainedEventArguments[eventName];
+		args.forEach((arg) => {
+			this.notifyListeners(eventName, arg);
+		});
+	}
+};
+/******** END WEB VIEW PLUGIN ********/
+/******** COOKIES PLUGIN ********/
+/**
+* Safely web encode a string value (inspired by js-cookie)
+* @param str The string value to encode
+*/
+var encode = (str) => encodeURIComponent(str).replace(/%(2[346B]|5E|60|7C)/g, decodeURIComponent).replace(/[()]/g, escape);
+/**
+* Safely web decode a string value (inspired by js-cookie)
+* @param str The string value to decode
+*/
+var decode = (str) => str.replace(/(%[\dA-F]{2})+/gi, decodeURIComponent);
+var CapacitorCookiesPluginWeb = class extends WebPlugin {
+	async getCookies() {
+		const cookies = document.cookie;
+		const cookieMap = {};
+		cookies.split(";").forEach((cookie) => {
+			if (cookie.length <= 0) return;
+			let [key, value] = cookie.replace(/=/, "CAP_COOKIE").split("CAP_COOKIE");
+			key = decode(key).trim();
+			value = decode(value).trim();
+			cookieMap[key] = value;
+		});
+		return cookieMap;
+	}
+	async setCookie(options) {
+		try {
+			const encodedKey = encode(options.key);
+			const encodedValue = encode(options.value);
+			const expires = options.expires ? `; expires=${options.expires.replace("expires=", "")}` : "";
+			const path = (options.path || "/").replace("path=", "");
+			const domain = options.url != null && options.url.length > 0 ? `domain=${options.url}` : "";
+			document.cookie = `${encodedKey}=${encodedValue || ""}${expires}; path=${path}; ${domain};`;
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async deleteCookie(options) {
+		try {
+			document.cookie = `${options.key}=; Max-Age=0`;
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async clearCookies() {
+		try {
+			const cookies = document.cookie.split(";") || [];
+			for (const cookie of cookies) document.cookie = cookie.replace(/^ +/, "").replace(/=.*/, `=;expires=${(/* @__PURE__ */ new Date()).toUTCString()};path=/`);
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async clearAllCookies() {
+		try {
+			await this.clearCookies();
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+};
+registerPlugin("CapacitorCookies", { web: () => new CapacitorCookiesPluginWeb() });
+/**
+* Read in a Blob value and return it as a base64 string
+* @param blob The blob value to convert to a base64 string
+*/
+var readBlobAsBase64 = async (blob) => new Promise((resolve, reject) => {
+	const reader = new FileReader();
+	reader.onload = () => {
+		const base64String = reader.result;
+		resolve(base64String.indexOf(",") >= 0 ? base64String.split(",")[1] : base64String);
+	};
+	reader.onerror = (error) => reject(error);
+	reader.readAsDataURL(blob);
+});
+/**
+* Normalize an HttpHeaders map by lowercasing all of the values
+* @param headers The HttpHeaders object to normalize
+*/
+var normalizeHttpHeaders = (headers = {}) => {
+	const originalKeys = Object.keys(headers);
+	return Object.keys(headers).map((k) => k.toLocaleLowerCase()).reduce((acc, key, index) => {
+		acc[key] = headers[originalKeys[index]];
+		return acc;
+	}, {});
+};
+/**
+* Builds a string of url parameters that
+* @param params A map of url parameters
+* @param shouldEncode true if you should encodeURIComponent() the values (true by default)
+*/
+var buildUrlParams = (params, shouldEncode = true) => {
+	if (!params) return null;
+	return Object.entries(params).reduce((accumulator, entry) => {
+		const [key, value] = entry;
+		let encodedValue;
+		let item;
+		if (Array.isArray(value)) {
+			item = "";
+			value.forEach((str) => {
+				encodedValue = shouldEncode ? encodeURIComponent(str) : str;
+				item += `${key}=${encodedValue}&`;
+			});
+			item.slice(0, -1);
+		} else {
+			encodedValue = shouldEncode ? encodeURIComponent(value) : value;
+			item = `${key}=${encodedValue}`;
+		}
+		return `${accumulator}&${item}`;
+	}, "").substr(1);
+};
+/**
+* Build the RequestInit object based on the options passed into the initial request
+* @param options The Http plugin options
+* @param extra Any extra RequestInit values
+*/
+var buildRequestInit = (options, extra = {}) => {
+	const output = Object.assign({
+		method: options.method || "GET",
+		headers: options.headers
+	}, extra);
+	const type = normalizeHttpHeaders(options.headers)["content-type"] || "";
+	if (typeof options.data === "string") output.body = options.data;
+	else if (type.includes("application/x-www-form-urlencoded")) {
+		const params = new URLSearchParams();
+		for (const [key, value] of Object.entries(options.data || {})) params.set(key, value);
+		output.body = params.toString();
+	} else if (type.includes("multipart/form-data") || options.data instanceof FormData) {
+		const form = new FormData();
+		if (options.data instanceof FormData) options.data.forEach((value, key) => {
+			form.append(key, value);
+		});
+		else for (const key of Object.keys(options.data)) form.append(key, options.data[key]);
+		output.body = form;
+		const headers = new Headers(output.headers);
+		headers.delete("content-type");
+		output.headers = headers;
+	} else if (type.includes("application/json") || typeof options.data === "object") output.body = JSON.stringify(options.data);
+	return output;
+};
+var CapacitorHttpPluginWeb = class extends WebPlugin {
+	/**
+	* Perform an Http request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async request(options) {
+		const requestInit = buildRequestInit(options, options.webFetchExtra);
+		const urlParams = buildUrlParams(options.params, options.shouldEncodeUrlParams);
+		const url = urlParams ? `${options.url}?${urlParams}` : options.url;
+		const response = await fetch(url, requestInit);
+		const contentType = response.headers.get("content-type") || "";
+		let { responseType = "text" } = response.ok ? options : {};
+		if (contentType.includes("application/json")) responseType = "json";
+		let data;
+		let blob;
+		switch (responseType) {
+			case "arraybuffer":
+			case "blob":
+				blob = await response.blob();
+				data = await readBlobAsBase64(blob);
+				break;
+			case "json":
+				data = await response.json();
+				break;
+			default: data = await response.text();
+		}
+		const headers = {};
+		response.headers.forEach((value, key) => {
+			headers[key] = value;
+		});
+		return {
+			data,
+			headers,
+			status: response.status,
+			url: response.url
+		};
+	}
+	/**
+	* Perform an Http GET request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async get(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "GET" }));
+	}
+	/**
+	* Perform an Http POST request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async post(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "POST" }));
+	}
+	/**
+	* Perform an Http PUT request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async put(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "PUT" }));
+	}
+	/**
+	* Perform an Http PATCH request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async patch(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "PATCH" }));
+	}
+	/**
+	* Perform an Http DELETE request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async delete(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "DELETE" }));
+	}
+};
+registerPlugin("CapacitorHttp", { web: () => new CapacitorHttpPluginWeb() });
+/******** END HTTP PLUGIN ********/
+/******** SYSTEM BARS PLUGIN ********/
+/**
+* Available status bar styles.
+*/
+var SystemBarsStyle;
+(function(SystemBarsStyle) {
+	/**
+	* Light system bar content on a dark background.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarsStyle["Dark"] = "DARK";
+	/**
+	* For dark system bar content on a light background.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarsStyle["Light"] = "LIGHT";
+	/**
+	* The style is based on the device appearance or the underlying content.
+	* If the device is using Dark mode, the system bars content will be light.
+	* If the device is using Light mode, the system bars content will be dark.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarsStyle["Default"] = "DEFAULT";
+})(SystemBarsStyle || (SystemBarsStyle = {}));
+/**
+* Available system bar types.
+*/
+var SystemBarType;
+(function(SystemBarType) {
+	/**
+	* The top status bar on both Android and iOS.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarType["StatusBar"] = "StatusBar";
+	/**
+	* The navigation bar (or gesture bar on iOS) on both Android and iOS.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarType["NavigationBar"] = "NavigationBar";
+})(SystemBarType || (SystemBarType = {}));
+var SystemBarsPluginWeb = class extends WebPlugin {
+	async setStyle() {
+		this.unavailable("not available for web");
+	}
+	async setAnimation() {
+		this.unavailable("not available for web");
+	}
+	async show() {
+		this.unavailable("not available for web");
+	}
+	async hide() {
+		this.unavailable("not available for web");
+	}
+};
+registerPlugin("SystemBars", { web: () => new SystemBarsPluginWeb() });
+// node_modules/@capacitor-community/admob/dist/esm/native-ads/native-ad-template.enum.js
+/**
+* Layouts rendered by the native Google Mobile Ads SDK.
+*
+* The dimensions of a native ad slot must remain stable while it is used by a
+* virtual scroller. `small` is intended for compact rows, while `medium`
+* includes a larger media area.
+*/
+var NativeAdTemplate;
+(function(NativeAdTemplate) {
+	NativeAdTemplate["Small"] = "small";
+	NativeAdTemplate["Medium"] = "medium";
+})(NativeAdTemplate || (NativeAdTemplate = {}));
+// node_modules/@capacitor-community/admob/dist/esm/definitions.js
+var MaxAdContentRating;
+(function(MaxAdContentRating) {
+	/**
+	* Content suitable for general audiences, including families.
+	*/
+	MaxAdContentRating["General"] = "General";
+	/**
+	* Content suitable for most audiences with parental guidance.
+	*/
+	MaxAdContentRating["ParentalGuidance"] = "ParentalGuidance";
+	/**
+	* Content suitable for teen and older audiences.
+	*/
+	MaxAdContentRating["Teen"] = "Teen";
+	/**
+	* Content suitable only for mature audiences.
+	*/
+	MaxAdContentRating["MatureAudience"] = "MatureAudience";
+})(MaxAdContentRating || (MaxAdContentRating = {}));
+// node_modules/@capacitor-community/admob/dist/esm/banner/banner-ad-plugin-events.enum.js
+var BannerAdPluginEvents;
+(function(BannerAdPluginEvents) {
+	/**
+	* Emits when the displayed banner size changes.
+	*/
+	BannerAdPluginEvents["SizeChanged"] = "bannerAdSizeChanged";
+	/**
+	* Emits when a banner ad has loaded.
+	*/
+	BannerAdPluginEvents["Loaded"] = "bannerAdLoaded";
+	/**
+	* Emits when a banner ad fails to load.
+	*/
+	BannerAdPluginEvents["FailedToLoad"] = "bannerAdFailedToLoad";
+	/**
+	* Emits when a banner opens an overlay after the user taps it.
+	*/
+	BannerAdPluginEvents["Opened"] = "bannerAdOpened";
+	/**
+	* Emits when the banner overlay is closed.
+	*/
+	BannerAdPluginEvents["Closed"] = "bannerAdClosed";
+	/**
+	* Emits when an impression is recorded for the banner ad.
+	*/
+	BannerAdPluginEvents["AdImpression"] = "bannerAdImpression";
+	/**
+	* Emits impression-level ad revenue data when a paid event is recorded.
+	*/
+	BannerAdPluginEvents["AdPaid"] = "bannerAdPaid";
+})(BannerAdPluginEvents || (BannerAdPluginEvents = {}));
+// node_modules/@capacitor-community/admob/dist/esm/banner/banner-ad-position.enum.js
+/**
+* @see https://developer.android.com/reference/android/widget/LinearLayout#attr_android:gravity
+*/
+var BannerAdPosition;
+(function(BannerAdPosition) {
+	/**
+	* Positions the banner at the top center of the screen.
+	*/
+	BannerAdPosition["TOP_CENTER"] = "TOP_CENTER";
+	/**
+	* Positions the banner at the center of the screen.
+	*/
+	BannerAdPosition["CENTER"] = "CENTER";
+	/**
+	* Positions the banner at the bottom center of the screen.
+	*/
+	BannerAdPosition["BOTTOM_CENTER"] = "BOTTOM_CENTER";
+})(BannerAdPosition || (BannerAdPosition = {}));
+// node_modules/@capacitor-community/admob/dist/esm/banner/banner-ad-size.enum.js
+/**
+*  For more information:
+*  https://developers.google.com/admob/ios/banner#banner_sizes
+*  https://developers.google.com/android/reference/com/google/android/gms/ads/AdSize
+*
+* */
+var BannerAdSize;
+(function(BannerAdSize) {
+	/**
+	* Mobile Marketing Association (MMA)
+	* banner ad size (320x50 density-independent pixels).
+	*/
+	BannerAdSize["BANNER"] = "BANNER";
+	/**
+	* Interactive Advertising Bureau (IAB)
+	* full banner ad size (468x60 density-independent pixels).
+	*/
+	BannerAdSize["FULL_BANNER"] = "FULL_BANNER";
+	/**
+	* Large banner ad size (320x100 density-independent pixels).
+	*/
+	BannerAdSize["LARGE_BANNER"] = "LARGE_BANNER";
+	/**
+	* Interactive Advertising Bureau (IAB)
+	* medium rectangle ad size (300x250 density-independent pixels).
+	*/
+	BannerAdSize["MEDIUM_RECTANGLE"] = "MEDIUM_RECTANGLE";
+	/**
+	* Interactive Advertising Bureau (IAB)
+	* leaderboard ad size (728x90 density-independent pixels).
+	*/
+	BannerAdSize["LEADERBOARD"] = "LEADERBOARD";
+	/**
+	* A dynamically sized banner that is full-width and auto-height.
+	*/
+	BannerAdSize["ADAPTIVE_BANNER"] = "ADAPTIVE_BANNER";
+	/**
+	* A legacy smart banner sized to the screen width.
+	* Retained for compatibility; use `ADAPTIVE_BANNER` for new integrations.
+	*
+	* @deprecated Use `ADAPTIVE_BANNER` instead.
+	*/
+	BannerAdSize["SMART_BANNER"] = "SMART_BANNER";
+})(BannerAdSize || (BannerAdSize = {}));
+// node_modules/@capacitor-community/admob/dist/esm/interstitial/interstitial-ad-plugin-events.enum.js
+var InterstitialAdPluginEvents;
+(function(InterstitialAdPluginEvents) {
+	/**
+	* Emits when an interstitial ad has loaded and is ready to show.
+	*/
+	InterstitialAdPluginEvents["Loaded"] = "interstitialAdLoaded";
+	/**
+	* Emits when an interstitial ad fails to load.
+	*/
+	InterstitialAdPluginEvents["FailedToLoad"] = "interstitialAdFailedToLoad";
+	/**
+	* Emits when an interstitial ad is shown.
+	*/
+	InterstitialAdPluginEvents["Showed"] = "interstitialAdShowed";
+	/**
+	* Emits when a loaded interstitial ad fails to show.
+	*/
+	InterstitialAdPluginEvents["FailedToShow"] = "interstitialAdFailedToShow";
+	/**
+	* Emits when an interstitial ad is dismissed.
+	*/
+	InterstitialAdPluginEvents["Dismissed"] = "interstitialAdDismissed";
+	/**
+	* Emits impression-level ad revenue data when a paid event is recorded.
+	*/
+	InterstitialAdPluginEvents["AdImpression"] = "interstitialAdImpression";
+})(InterstitialAdPluginEvents || (InterstitialAdPluginEvents = {}));
+// node_modules/@capacitor-community/admob/dist/esm/reward-interstitial/reward-interstitial-ad-plugin-events.enum.js
+var RewardInterstitialAdPluginEvents;
+(function(RewardInterstitialAdPluginEvents) {
+	/**
+	* Emits when a rewarded interstitial ad has loaded and is ready to show.
+	*/
+	RewardInterstitialAdPluginEvents["Loaded"] = "onRewardedInterstitialAdLoaded";
+	/**
+	* Emits when a rewarded interstitial ad fails to load.
+	*/
+	RewardInterstitialAdPluginEvents["FailedToLoad"] = "onRewardedInterstitialAdFailedToLoad";
+	/**
+	* Emits when a rewarded interstitial ad is shown.
+	*/
+	RewardInterstitialAdPluginEvents["Showed"] = "onRewardedInterstitialAdShowed";
+	/**
+	* Emits when a loaded rewarded interstitial ad fails to show.
+	*/
+	RewardInterstitialAdPluginEvents["FailedToShow"] = "onRewardedInterstitialAdFailedToShow";
+	/**
+	* Emits when a rewarded interstitial ad is dismissed.
+	*
+	* This event does not indicate whether the user earned a reward. Listen for
+	* `Rewarded` separately before granting the reward.
+	*/
+	RewardInterstitialAdPluginEvents["Dismissed"] = "onRewardedInterstitialAdDismissed";
+	/**
+	* Emits when the user earns the advertised reward.
+	*/
+	RewardInterstitialAdPluginEvents["Rewarded"] = "onRewardedInterstitialAdReward";
+	/**
+	* Emits impression-level ad revenue data when a paid event is recorded.
+	*/
+	RewardInterstitialAdPluginEvents["AdImpression"] = "onRewardedInterstitialAdImpression";
+})(RewardInterstitialAdPluginEvents || (RewardInterstitialAdPluginEvents = {}));
+// node_modules/@capacitor-community/admob/dist/esm/reward/reward-ad-plugin-events.enum.js
+var RewardAdPluginEvents;
+(function(RewardAdPluginEvents) {
+	/**
+	* Emits when the SDK records a click on a rewarded ad.
+	*/
+	RewardAdPluginEvents["adClicked"] = "onRewardedVideoAdClicked";
+	/**
+	* Emits when a rewarded ad has loaded and is ready to show.
+	*/
+	RewardAdPluginEvents["Loaded"] = "onRewardedVideoAdLoaded";
+	/**
+	* Emits when a rewarded ad fails to load.
+	*/
+	RewardAdPluginEvents["FailedToLoad"] = "onRewardedVideoAdFailedToLoad";
+	/**
+	* Emits when a rewarded ad is shown.
+	*/
+	RewardAdPluginEvents["Showed"] = "onRewardedVideoAdShowed";
+	/**
+	* Emits when a loaded rewarded ad fails to show.
+	*/
+	RewardAdPluginEvents["FailedToShow"] = "onRewardedVideoAdFailedToShow";
+	/**
+	* Emits when a rewarded ad is dismissed.
+	*
+	* This event does not indicate whether the user earned a reward. Listen for
+	* `Rewarded` separately before granting the reward.
+	*/
+	RewardAdPluginEvents["Dismissed"] = "onRewardedVideoAdDismissed";
+	/**
+	* Emits when the user earns the advertised reward.
+	*/
+	RewardAdPluginEvents["Rewarded"] = "onRewardedVideoAdReward";
+	/**
+	* Emits impression-level ad revenue data when a paid event is recorded.
+	*/
+	RewardAdPluginEvents["AdImpression"] = "onRewardedVideoAdImpression";
+})(RewardAdPluginEvents || (RewardAdPluginEvents = {}));
+// node_modules/@capacitor-community/admob/dist/esm/consent/consent-status.enum.js
+/**
+*  For more information:
+*  https://developers.google.com/admob/unity/reference/namespace/google-mobile-ads/ump/api#consentstatus
+*
+* */
+var AdmobConsentStatus;
+(function(AdmobConsentStatus) {
+	/**
+	* User consent not required.
+	*/
+	AdmobConsentStatus["NOT_REQUIRED"] = "NOT_REQUIRED";
+	/**
+	* User consent already obtained.
+	*/
+	AdmobConsentStatus["OBTAINED"] = "OBTAINED";
+	/**
+	* User consent required but not yet obtained.
+	*/
+	AdmobConsentStatus["REQUIRED"] = "REQUIRED";
+	/**
+	* Unknown consent status, AdsConsent.requestInfoUpdate needs to be called to update it.
+	*/
+	AdmobConsentStatus["UNKNOWN"] = "UNKNOWN";
+})(AdmobConsentStatus || (AdmobConsentStatus = {}));
+// node_modules/@capacitor-community/admob/dist/esm/consent/consent-debug-geography.enum.js
+/**
+*  For more information:
+*  https://developers.google.com/admob/unity/reference/namespace/google-mobile-ads/ump/api#debuggeography
+*
+* */
+var AdmobConsentDebugGeography;
+(function(AdmobConsentDebugGeography) {
+	/**
+	* Debug geography disabled.
+	*/
+	AdmobConsentDebugGeography[AdmobConsentDebugGeography["DISABLED"] = 0] = "DISABLED";
+	/**
+	* Geography appears as in EEA for debug devices.
+	*/
+	AdmobConsentDebugGeography[AdmobConsentDebugGeography["EEA"] = 1] = "EEA";
+	/**
+	* Geography appears as not in EEA for debug devices.
+	* @deprecated
+	*/
+	AdmobConsentDebugGeography[AdmobConsentDebugGeography["NOT_EEA"] = 2] = "NOT_EEA";
+	/**
+	* Geography appears as in regulated US state for debug devices.
+	*/
+	AdmobConsentDebugGeography[AdmobConsentDebugGeography["US"] = 3] = "US";
+	/**
+	* Geography appears as OTHER state for debug devices.
+	*/
+	AdmobConsentDebugGeography[AdmobConsentDebugGeography["OTHER"] = 4] = "OTHER";
+})(AdmobConsentDebugGeography || (AdmobConsentDebugGeography = {}));
+// node_modules/@capacitor-community/admob/dist/esm/shared/ad-mob-revenue-data.interface.js
+/**
+* The precision of an impression-level ad value.
+*/
+var AdValuePrecision;
+(function(AdValuePrecision) {
+	/**
+	* The ad value precision is unknown.
+	*/
+	AdValuePrecision[AdValuePrecision["Unknown"] = 0] = "Unknown";
+	/**
+	* The ad value is estimated from aggregated data.
+	*/
+	AdValuePrecision[AdValuePrecision["Estimated"] = 1] = "Estimated";
+	/**
+	* The ad value was provided by the publisher.
+	*/
+	AdValuePrecision[AdValuePrecision["PublisherProvided"] = 2] = "PublisherProvided";
+	/**
+	* The ad value is the precise value paid for this ad.
+	*/
+	AdValuePrecision[AdValuePrecision["Precise"] = 3] = "Precise";
+})(AdValuePrecision || (AdValuePrecision = {}));
+// node_modules/@capacitor-community/admob/dist/esm/app-open/app-open-ad-plugin-events.enum.js
+var AppOpenAdPluginEvents;
+(function(AppOpenAdPluginEvents) {
+	/**
+	* Emits when an App Open ad has loaded.
+	*/
+	AppOpenAdPluginEvents["Loaded"] = "appOpenAdLoaded";
+	/**
+	* Emits when an App Open ad fails to load.
+	*/
+	AppOpenAdPluginEvents["FailedToLoad"] = "appOpenAdFailedToLoad";
+	/**
+	* Emits when an App Open ad is shown.
+	*/
+	AppOpenAdPluginEvents["Opened"] = "appOpenAdOpened";
+	/**
+	* Emits when an App Open ad is dismissed.
+	*/
+	AppOpenAdPluginEvents["Closed"] = "appOpenAdClosed";
+	/**
+	* Emits when a loaded App Open ad fails to show.
+	*/
+	AppOpenAdPluginEvents["FailedToShow"] = "appOpenAdFailedToShow";
+	/**
+	* Emits impression-level ad revenue data when a paid event is recorded.
+	*/
+	AppOpenAdPluginEvents["AdImpression"] = "appOpenAdImpression";
+})(AppOpenAdPluginEvents || (AppOpenAdPluginEvents = {}));
+// node_modules/@capacitor-community/admob/dist/esm/native-ads/native-ad-plugin-events.enum.js
+var NativeAdPluginEvents;
+(function(NativeAdPluginEvents) {
+	NativeAdPluginEvents["Loaded"] = "nativeAdLoaded";
+	NativeAdPluginEvents["FailedToLoad"] = "nativeAdFailedToLoad";
+	NativeAdPluginEvents["Clicked"] = "nativeAdClicked";
+	NativeAdPluginEvents["AdImpression"] = "nativeAdImpression";
+	NativeAdPluginEvents["Opened"] = "nativeAdOpened";
+	NativeAdPluginEvents["Closed"] = "nativeAdClosed";
+	NativeAdPluginEvents["AdPaid"] = "nativeAdPaid";
+})(NativeAdPluginEvents || (NativeAdPluginEvents = {}));
+// \0vite/preload-helper.js
+var scriptRel, assetsURL, seen, failedCssLinks, isCssPreloadUrl, preloadOnce, __vitePreload;
+var init_preload_helper = __esmMin((() => {
+	scriptRel = "modulepreload";
+	assetsURL = function(dep) {
+		return "/" + dep;
+	};
+	seen = {};
+	failedCssLinks = {};
+	isCssPreloadUrl = function isCssPreloadUrl(url) {
+		return url.pathname.endsWith(".css");
+	};
+	preloadOnce = function preloadOnce(seen, href, preload) {
+		if (href in seen) return seen[href];
+		const promise = preload();
+		if (!promise) {
+			seen[href] = void 0;
+			return;
+		}
+		const preloadPromise = promise.then(() => {
+			seen[href] = void 0;
+		}, (err) => {
+			delete seen[href];
+			throw err;
+		});
+		seen[href] = preloadPromise;
+		return preloadPromise;
+	};
+	__vitePreload = function preload(baseModule, deps, importerUrl) {
+		let promise = Promise.resolve();
+		if (deps && deps.length > 0) {
+			let preloadedHrefs;
+			const cspNonceMeta = document.querySelector("meta[property=csp-nonce]");
+			const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
+			function allSettled(promises) {
+				return Promise.all(promises.map((p) => Promise.resolve(p).then((value) => ({
+					status: "fulfilled",
+					value
+				}), (reason) => ({
+					status: "rejected",
+					reason
+				}))));
+			}
+			function importMetaResolve(specifier) {
+				if (import.meta.resolve) return new URL(import.meta.resolve(specifier));
+				return new URL(
+					specifier,
+					/** #__KEEP__ */
+					import.meta.url
+				);
+			}
+			promise = allSettled(deps.map((depString) => {
+				depString = assetsURL(depString, importerUrl);
+				const dep = importMetaResolve(depString);
+				const isCss = isCssPreloadUrl(dep);
+				return preloadOnce(seen, dep.href, () => {
+					if (preloadedHrefs === void 0) {
+						preloadedHrefs = {
+							all: /* @__PURE__ */ new Set(),
+							styles: /* @__PURE__ */ new Set()
+						};
+						const links = document.getElementsByTagName("link");
+						for (let i = links.length - 1; i >= 0; i--) {
+							const link = links[i];
+							preloadedHrefs.all.add(link.href);
+							if (link.rel === "stylesheet") preloadedHrefs.styles.add(link.href);
+						}
+					}
+					const preloadedHrefSet = isCss ? preloadedHrefs.styles : preloadedHrefs.all;
+					const failedCssLink = isCss ? failedCssLinks[dep.href] : void 0;
+					if (!failedCssLink && preloadedHrefSet.has(dep.href)) return;
+					const link = document.createElement("link");
+					link.rel = isCss ? "stylesheet" : scriptRel;
+					if (!isCss) link.as = "script";
+					link.crossOrigin = "";
+					link.href = dep.href;
+					if (cspNonce) link.setAttribute("nonce", cspNonce);
+					if (failedCssLink) delete failedCssLinks[dep.href];
+					if (failedCssLink?.isConnected) failedCssLink.replaceWith(link);
+					else document.head.appendChild(link);
+					if (isCss) return new Promise((res, rej) => {
+						const handleSettle = (e) => {
+							link.removeEventListener("load", handleSettle);
+							link.removeEventListener("error", handleSettle);
+							if (e.type === "error") {
+								failedCssLinks[dep.href] = link;
+								rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
+							} else res(e);
+						};
+						link.addEventListener("load", handleSettle);
+						link.addEventListener("error", handleSettle);
+					});
+				});
+			}).filter((p) => p !== void 0));
+		}
+		function handlePreloadError(err) {
+			const e = new Event("vite:preloadError", { cancelable: true });
+			e.payload = err;
+			window.dispatchEvent(e);
+			if (!e.defaultPrevented) throw err;
+		}
+		return promise.then((res) => {
+			for (const item of res || []) {
+				if (item.status !== "rejected") continue;
+				handlePreloadError(item.reason);
+			}
+			return baseModule().catch(handlePreloadError);
+		});
+	};
+}));
+// node_modules/@capacitor-community/admob/dist/esm/index.js
+init_preload_helper();
+var AdMob = registerPlugin("AdMob", { web: () => __vitePreload(() => import("./web-CUh1ovFR.js").then((m) => new m.AdMobWeb()), []) });
+// src/services/adMobService.ts
+var ADMOB_TEST_BANNER_ID = "ca-app-pub-3940256099942544/6300978111";
+var ADMOB_TEST_INTERSTITIAL_ID = "ca-app-pub-3940256099942544/1033173712";
+var ADMOB_TEST_REWARDED_ID = "ca-app-pub-3940256099942544/5224354917";
+var ACTIVITY_COUNTER_KEY = "my_invoice_ad_activity_counter_v1";
+var INTERSTITIAL_COOLDOWN_MS = 45e3;
+var ACTIVITY_DEDUPE_WINDOW_MS = 650;
+function isNativeAndroidPlatform() {
+	try {
+		return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
+	} catch {
+		return false;
+	}
+}
+var AdMobController = class {
+	constructor() {
+		this.initialized = false;
+		this.initializingPromise = null;
+		this.adsAllowed = false;
+		this.adThreshold = 5;
+		this.bannerVisible = false;
+		this.bannerMarginDp = 68;
+		this.lastInterstitialShownAt = 0;
+		this.interstitialPrepared = false;
+		this.interstitialLoading = false;
+		this.interstitialShowing = false;
+		this.lastActivityKey = "";
+		this.lastActivityAt = 0;
+	}
+	readActivityCounter() {
+		try {
+			const raw = localStorage.getItem(ACTIVITY_COUNTER_KEY);
+			const parsed = raw ? parseInt(raw, 10) : 0;
+			return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+		} catch {
+			return 0;
+		}
+	}
+	writeActivityCounter(val) {
+		try {
+			localStorage.setItem(ACTIVITY_COUNTER_KEY, String(Math.max(0, Math.floor(val))));
+		} catch {}
+	}
+	/**
+	* Synchronizes remote AdMob policy flags (`adsEnabled` && `!isVip`) and remote threshold.
+	* Immediately removes any active banner when ads are disabled or user is VIP/Pro.
+	*/
+	configure(params) {
+		const nextAllowed = Boolean(params.adsAllowed) && isNativeAndroidPlatform();
+		const nextThreshold = Math.max(1, Math.min(50, Math.round(params.adThreshold || 5)));
+		this.adsAllowed = nextAllowed;
+		this.adThreshold = nextThreshold;
+		if (!this.adsAllowed) {
+			this.interstitialPrepared = false;
+			this.hideAndRemoveBanner();
+			return;
+		}
+		this.ensureInitialized().then(() => {
+			this.preloadInterstitial();
+		});
+	}
+	isAdsActive() {
+		return this.adsAllowed && isNativeAndroidPlatform();
+	}
+	async ensureInitialized() {
+		if (!isNativeAndroidPlatform()) return false;
+		if (this.initialized) return true;
+		if (this.initializingPromise) {
+			await this.initializingPromise;
+			return this.initialized;
+		}
+		this.initializingPromise = (async () => {
+			try {
+				await AdMob.initialize({ initializeForTesting: true });
+				this.initialized = true;
+			} catch {
+				this.initialized = false;
+			} finally {
+				this.initializingPromise = null;
+			}
+		})();
+		await this.initializingPromise;
+		return this.initialized;
+	}
+	/**
+	* Rule A: Policy-Safe Adaptive Bottom Banner Ad cleanly above the Bottom Navigation Bar.
+	*/
+	async syncBottomBanner(options) {
+		if (!isNativeAndroidPlatform()) return;
+		const wantVisible = Boolean(options.shouldDisplay) && this.adsAllowed;
+		const nextMargin = Math.max(0, Math.round(options.bottomMarginDp ?? 68));
+		if (!wantVisible) {
+			await this.hideAndRemoveBanner();
+			return;
+		}
+		if (!await this.ensureInitialized() || !this.adsAllowed) return;
+		if (this.bannerVisible && this.bannerMarginDp === nextMargin) return;
+		try {
+			if (this.bannerVisible) await AdMob.removeBanner().catch(() => {});
+			await AdMob.showBanner({
+				adId: ADMOB_TEST_BANNER_ID,
+				adSize: BannerAdSize.ADAPTIVE_BANNER,
+				position: BannerAdPosition.BOTTOM_CENTER,
+				margin: nextMargin,
+				isTesting: true
+			});
+			this.bannerVisible = true;
+			this.bannerMarginDp = nextMargin;
+		} catch {
+			this.bannerVisible = false;
+		}
+	}
+	async hideAndRemoveBanner() {
+		if (!isNativeAndroidPlatform()) return;
+		if (!this.bannerVisible) return;
+		this.bannerVisible = false;
+		try {
+			await AdMob.removeBanner();
+		} catch {}
+	}
+	async preloadInterstitial() {
+		if (!this.adsAllowed || !isNativeAndroidPlatform()) return;
+		if (this.interstitialPrepared || this.interstitialLoading) return;
+		if (!await this.ensureInitialized() || !this.adsAllowed) return;
+		this.interstitialLoading = true;
+		try {
+			await AdMob.prepareInterstitial({
+				adId: ADMOB_TEST_INTERSTITIAL_ID,
+				isTesting: true
+			});
+			this.interstitialPrepared = true;
+		} catch {
+			this.interstitialPrepared = false;
+		} finally {
+			this.interstitialLoading = false;
+		}
+	}
+	async showPolicySafeInterstitial() {
+		if (!this.adsAllowed || !isNativeAndroidPlatform()) return false;
+		if (this.interstitialShowing) return false;
+		if (Date.now() - this.lastInterstitialShownAt < INTERSTITIAL_COOLDOWN_MS) return false;
+		if (!await this.ensureInitialized() || !this.adsAllowed) return false;
+		this.interstitialShowing = true;
+		try {
+			if (!this.interstitialPrepared) {
+				await AdMob.prepareInterstitial({
+					adId: ADMOB_TEST_INTERSTITIAL_ID,
+					isTesting: true
+				});
+				this.interstitialPrepared = true;
+			}
+			await AdMob.showInterstitial();
+			this.lastInterstitialShownAt = Date.now();
+			this.interstitialPrepared = false;
+			window.setTimeout(() => {
+				this.preloadInterstitial();
+			}, 1500);
+			return true;
+		} catch {
+			this.interstitialPrepared = false;
+			return false;
+		} finally {
+			this.interstitialShowing = false;
+		}
+	}
+	/**
+	* Rule B: Global Activity Interstitial Ad Counter across all unlocked forms.
+	* Increments by 1 once per completed save/print/export/share action.
+	* At `adThreshold`, shows 1 Test Interstitial Ad (with 45s cooldown) and resets to 0.
+	*/
+	recordAdActivity(actionTag = "activity") {
+		if (!this.adsAllowed || !isNativeAndroidPlatform()) return;
+		const now = Date.now();
+		if (actionTag === this.lastActivityKey && now - this.lastActivityAt < ACTIVITY_DEDUPE_WINDOW_MS) return;
+		this.lastActivityKey = actionTag;
+		this.lastActivityAt = now;
+		const nextCount = this.readActivityCounter() + 1;
+		if (nextCount >= this.adThreshold) {
+			this.writeActivityCounter(0);
+			window.setTimeout(() => {
+				this.showPolicySafeInterstitial();
+			}, 380);
+		} else {
+			this.writeActivityCounter(nextCount);
+			if (nextCount >= this.adThreshold - 1) this.preloadInterstitial();
+		}
+	}
+	/**
+	* Rule C: Form Switch Interstitial Ad when switching between two unlocked forms.
+	* Respects the 45-second policy cooldown.
+	*/
+	triggerFormSwitchInterstitial() {
+		if (!this.adsAllowed || !isNativeAndroidPlatform()) return;
+		window.setTimeout(() => {
+			this.showPolicySafeInterstitial();
+		}, 250);
+	}
+	/**
+	* Rewarded Video Ad to unlock a single locked form for 24 hours.
+	* Uses ONLY Google's Official Test Rewarded Ad Unit ID.
+	*/
+	async showRewardedUnlockAd() {
+		if (!isNativeAndroidPlatform()) return {
+			earned: false,
+			message: "Video ads are available on the official MY INVOICE Android Mobile App."
+		};
+		if (!await this.ensureInitialized()) return {
+			earned: false,
+			message: "Ad service is initializing. Please check your internet connection and try again."
+		};
+		let earnedByEvent = false;
+		let rewardHandle = null;
+		try {
+			rewardHandle = await AdMob.addListener(RewardAdPluginEvents.Rewarded, () => {
+				earnedByEvent = true;
+			});
+			await AdMob.prepareRewardVideoAd({
+				adId: ADMOB_TEST_REWARDED_ID,
+				isTesting: true
+			});
+			const rewardItem = await AdMob.showRewardVideoAd();
+			return Boolean(earnedByEvent || rewardItem && rewardItem.amount > 0) ? { earned: true } : {
+				earned: false,
+				message: "Please watch the full video ad to unlock this form for 24 hours."
+			};
+		} catch {
+			return {
+				earned: false,
+				message: "Unable to load test video ad right now. Please try again in a moment."
+			};
+		} finally {
+			if (rewardHandle) await rewardHandle.remove().catch(() => {});
+		}
+	}
+};
+var adMobController = new AdMobController();
 // src/context/AppContext.tsx
 var STORAGE_KEY = "my_invoice_erp_state_v1";
+var REWARD_UNLOCKS_STORAGE_PREFIX = "my_invoice_reward_unlocks_v1_";
 var STORAGE_LAST_UID_KEY = "my_invoice_last_uid_v1";
 var STORAGE_ACTIVE_FIRM_PREFIX = "my_invoice_active_firm_v1_";
 function createEmptyWorkspace(firmName = "Business Firm", drugLicence = "", firmType = "general") {
@@ -45139,6 +46791,16 @@ var AppProvider = ({ children }) => {
 	const pushDebounceRef = (0, import_react.useRef)(null);
 	const [adminProEmails, setAdminProEmails] = (0, import_react.useState)([]);
 	const [appDownloadLink, setAppDownloadLink] = (0, import_react.useState)(DEFAULT_APP_DOWNLOAD_LINK);
+	const [remoteSettings, setRemoteSettings] = (0, import_react.useState)(DEFAULT_REMOTE_APP_SETTINGS);
+	const [userAdminGrant, setUserAdminGrant] = (0, import_react.useState)(null);
+	const [userAccountFlags, setUserAccountFlags] = (0, import_react.useState)({
+		isPro: false,
+		isSuspended: false,
+		unlockedForms: {}
+	});
+	const [accessFlagsLoaded, setAccessFlagsLoaded] = (0, import_react.useState)(false);
+	const [rewardedUnlocks, setRewardedUnlocks] = (0, import_react.useState)({});
+	const [nowTick, setNowTick] = (0, import_react.useState)(() => Date.now());
 	const [sharedAccessRecords, setSharedAccessRecords] = (0, import_react.useState)([]);
 	const [sharedWorkspaces, setSharedWorkspaces] = (0, import_react.useState)({});
 	const lastPushedSharedFirmFpsRef = (0, import_react.useRef)({});
@@ -45147,7 +46809,43 @@ var AppProvider = ({ children }) => {
 	activeFirmIdRef.current = activeFirmId;
 	const hasOwnCloudDataRef = (0, import_react.useRef)(false);
 	const userExplicitlyPickedOwnFirmRef = (0, import_react.useRef)(false);
-	const entitlements = (0, import_react.useMemo)(() => computeUserEntitlements(user?.email, adminProEmails), [user?.email, adminProEmails]);
+	const isNativeAndroid = (0, import_react.useMemo)(() => isNativeAndroidPlatform(), []);
+	const hasVipAccess = (0, import_react.useMemo)(() => hasFullVipAccess({
+		userEmail: user?.email,
+		sharedAccessRecords,
+		adminProEmails,
+		userGrant: userAdminGrant,
+		userDocIsPro: userAccountFlags.isPro
+	}), [
+		user?.email,
+		sharedAccessRecords,
+		adminProEmails,
+		userAdminGrant,
+		userAccountFlags.isPro
+	]);
+	const hasIndividualFormGrants = (0, import_react.useMemo)(() => hasAnyIndividualUnlockedFormGrant(userAdminGrant, userAccountFlags.unlockedForms), [userAdminGrant, userAccountFlags.unlockedForms]);
+	const isAccountSuspended = (0, import_react.useMemo)(() => Boolean(user) && !isRootMasterAdminEmail(user?.email) && Boolean(userAdminGrant?.isSuspended || userAccountFlags.isSuspended), [
+		user,
+		userAdminGrant?.isSuspended,
+		userAccountFlags.isSuspended
+	]);
+	const isDesktopWebBlocked = (0, import_react.useMemo)(() => !isNativeAndroid && Boolean(user) && accessFlagsLoaded && !hasVipAccess && !hasIndividualFormGrants, [
+		isNativeAndroid,
+		user,
+		accessFlagsLoaded,
+		hasVipAccess,
+		hasIndividualFormGrants
+	]);
+	const shouldShowAds = (0, import_react.useMemo)(() => isNativeAndroid && Boolean(remoteSettings.adsEnabled) && !hasVipAccess, [
+		isNativeAndroid,
+		remoteSettings.adsEnabled,
+		hasVipAccess
+	]);
+	const entitlements = (0, import_react.useMemo)(() => computeUserEntitlements(user?.email, adminProEmails, hasVipAccess), [
+		user?.email,
+		adminProEmails,
+		hasVipAccess
+	]);
 	const ownActiveFirmId = (0, import_react.useMemo)(() => firms.some((f) => f.id === activeFirmId) ? activeFirmId : firms[0]?.id || "firm-1", [firms, activeFirmId]);
 	const currentPersistedPayload = (0, import_react.useMemo)(() => ({
 		firms,
@@ -45504,10 +47202,18 @@ var AppProvider = ({ children }) => {
 			subtitle
 		});
 		triggerHaptic("success");
+		if (!(/* @__PURE__ */ new Set([
+			"Saved & Syncing",
+			"Workspace Saved",
+			"Business Profile Saved!"
+		])).has(title)) adMobController.recordAdActivity(`save:${title}`);
 		window.setTimeout(() => {
 			setSaveSuccessBanner((curr) => curr?.id === id ? null : curr);
 		}, 2200);
 	};
+	const recordAdActivity = (0, import_react.useCallback)((actionTag = "action") => {
+		adMobController.recordAdActivity(actionTag);
+	}, []);
 	const clearErrorAlert = () => setErrorAlert(null);
 	const showErrorAlert = (message, title = "Duplicate Entry Blocked") => {
 		setErrorAlert({
@@ -45518,16 +47224,124 @@ var AppProvider = ({ children }) => {
 		triggerHaptic("warning");
 	};
 	(0, import_react.useEffect)(() => {
+		const timer = window.setInterval(() => setNowTick(Date.now()), 6e4);
+		return () => window.clearInterval(timer);
+	}, []);
+	(0, import_react.useEffect)(() => {
+		const key = `${REWARD_UNLOCKS_STORAGE_PREFIX}${user?.uid || "local"}`;
+		try {
+			const raw = localStorage.getItem(key);
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				if (parsed && typeof parsed === "object") {
+					const now = Date.now();
+					const cleaned = {};
+					for (const [k, v] of Object.entries(parsed)) if (typeof v === "number" && v > now) cleaned[k] = v;
+					setRewardedUnlocks(cleaned);
+					return;
+				}
+			}
+		} catch {}
+		setRewardedUnlocks({});
+	}, [user?.uid]);
+	(0, import_react.useEffect)(() => {
+		adMobController.configure({
+			adsAllowed: shouldShowAds,
+			adThreshold: remoteSettings.adThreshold
+		});
+	}, [shouldShowAds, remoteSettings.adThreshold]);
+	(0, import_react.useEffect)(() => {
+		const onAfterPrint = () => {
+			adMobController.recordAdActivity("print-doc");
+		};
+		window.addEventListener("afterprint", onAfterPrint);
+		return () => window.removeEventListener("afterprint", onAfterPrint);
+	}, []);
+	(0, import_react.useEffect)(() => {
+		if (activeFirmId.startsWith("shared__")) return;
+		const currentOwn = firms.find((f) => f.id === activeFirmId);
+		if (!currentOwn) return;
+		if (!evaluateFormUnlockStatus({
+			firm: currentOwn,
+			isSharedFirm: false,
+			isVip: hasVipAccess,
+			remoteSettings,
+			userGrant: userAdminGrant,
+			userDocUnlockedForms: userAccountFlags.unlockedForms,
+			rewardedUnlocks,
+			nowMs: nowTick
+		}).unlocked) {
+			const firstUnlocked = firms.find((f) => evaluateFormUnlockStatus({
+				firm: f,
+				isSharedFirm: false,
+				isVip: hasVipAccess,
+				remoteSettings,
+				userGrant: userAdminGrant,
+				userDocUnlockedForms: userAccountFlags.unlockedForms,
+				rewardedUnlocks,
+				nowMs: nowTick
+			}).unlocked);
+			if (firstUnlocked && firstUnlocked.id !== activeFirmId) setActiveFirmIdState(firstUnlocked.id);
+		}
+	}, [
+		activeFirmId,
+		firms,
+		hasVipAccess,
+		remoteSettings,
+		userAdminGrant,
+		userAccountFlags.unlockedForms,
+		rewardedUnlocks,
+		nowTick
+	]);
+	(0, import_react.useEffect)(() => {
 		if (!user) {
 			setAdminProEmails([]);
 			setAppDownloadLink(DEFAULT_APP_DOWNLOAD_LINK);
+			setRemoteSettings(DEFAULT_REMOTE_APP_SETTINGS);
+			setUserAdminGrant(null);
+			setUserAccountFlags({
+				isPro: false,
+				isSuspended: false,
+				unlockedForms: {}
+			});
+			setAccessFlagsLoaded(true);
 			return;
 		}
-		const unsub = subscribeAdminConfig((cfg) => {
+		setAccessFlagsLoaded(isRootMasterAdminEmail(user.email));
+		let grantResolved = false;
+		let userDocResolved = false;
+		let adminConfigResolved = false;
+		const maybeMarkLoaded = () => {
+			if (grantResolved && userDocResolved && adminConfigResolved) setAccessFlagsLoaded(true);
+		};
+		const safetyTimer = window.setTimeout(() => setAccessFlagsLoaded(true), 2200);
+		touchUserDirectoryRecord(user.uid, user.email);
+		const unsubAdmin = subscribeAdminConfig((cfg) => {
 			setAdminProEmails(cfg.proEmails);
 			setAppDownloadLink(cfg.appDownloadLink || "https://my-invoice-831f1.web.app");
+			adminConfigResolved = true;
+			maybeMarkLoaded();
 		});
-		return () => unsub();
+		const unsubRemote = subscribeRemoteAppSettings((settings) => {
+			setRemoteSettings(settings);
+		});
+		const unsubGrant = subscribeUserAdminGrant(user.email || "", (grant) => {
+			setUserAdminGrant(grant);
+			grantResolved = true;
+			maybeMarkLoaded();
+		});
+		const unsubUserDoc = subscribeUserAccountFlags(user.uid, (flags) => {
+			setUserAccountFlags(flags);
+			userDocResolved = true;
+			maybeMarkLoaded();
+		});
+		return () => {
+			window.clearTimeout(safetyTimer);
+			unsubAdmin();
+			unsubRemote();
+			unsubGrant();
+			unsubUserDoc();
+		};
 	}, [user]);
 	(0, import_react.useEffect)(() => {
 		if (!user?.email) {
@@ -45589,6 +47403,61 @@ var AppProvider = ({ children }) => {
 		setAppDownloadLink(saved);
 		showToast("App Download Link saved");
 	}, [user?.email]);
+	const updateRemoteSettings = (0, import_react.useCallback)(async (patch) => {
+		await saveRemoteAppSettings(patch, user?.email);
+		setRemoteSettings((prev) => ({
+			...prev,
+			...patch,
+			freeForms: patch.freeForms ? {
+				...prev.freeForms,
+				...patch.freeForms
+			} : prev.freeForms,
+			noticeBanner: patch.noticeBanner ? {
+				...prev.noticeBanner,
+				...patch.noticeBanner
+			} : prev.noticeBanner
+		}));
+	}, [user?.email]);
+	const getFormUnlockStatus = (0, import_react.useCallback)((firm, isSharedFirm = false) => evaluateFormUnlockStatus({
+		firm,
+		isSharedFirm,
+		isVip: hasVipAccess,
+		remoteSettings,
+		userGrant: userAdminGrant,
+		userDocUnlockedForms: userAccountFlags.unlockedForms,
+		rewardedUnlocks,
+		nowMs: nowTick
+	}), [
+		hasVipAccess,
+		remoteSettings,
+		userAdminGrant,
+		userAccountFlags.unlockedForms,
+		rewardedUnlocks,
+		nowTick
+	]);
+	const unlockFormWithRewardedAd = (0, import_react.useCallback)(async (firm) => {
+		const result = await adMobController.showRewardedUnlockAd();
+		if (!result.earned) {
+			if (result.message) showToast(result.message);
+			return result;
+		}
+		const expiresAt = Date.now() + REWARDED_UNLOCK_DURATION_MS;
+		const canonicalId = getCanonicalFormIdForFirm(firm);
+		setRewardedUnlocks((prev) => {
+			const next = {
+				...prev,
+				[canonicalId]: expiresAt,
+				[firm.id]: expiresAt
+			};
+			try {
+				localStorage.setItem(`${REWARD_UNLOCKS_STORAGE_PREFIX}${user?.uid || "local"}`, JSON.stringify(next));
+			} catch {}
+			return next;
+		});
+		setNowTick(Date.now());
+		showToast(`Unlocked "${firm.name}" for 24 hours!`);
+		return { earned: true };
+	}, [user?.uid]);
 	const ownedFirmEntries = (0, import_react.useMemo)(() => firms.map((firm) => ({
 		firm,
 		access: {
@@ -45795,8 +47664,17 @@ var AppProvider = ({ children }) => {
 		});
 	};
 	const setActiveFirm = (firmId) => {
+		const previousFirmId = activeFirmIdRef.current;
+		const isSharedTarget = firmId.startsWith("shared__");
+		if (!isSharedTarget) {
+			const targetFirm = firms.find((f) => f.id === firmId);
+			if (targetFirm && !getFormUnlockStatus(targetFirm, false).unlocked) {
+				showToast("This form is locked. Watch a short video ad to unlock for 24 hours.");
+				return;
+			}
+		}
 		setActiveFirmIdState(firmId);
-		if (!firmId.startsWith("shared__")) userExplicitlyPickedOwnFirmRef.current = true;
+		if (!isSharedTarget) userExplicitlyPickedOwnFirmRef.current = true;
 		if (user?.uid) try {
 			localStorage.setItem(`${STORAGE_ACTIVE_FIRM_PREFIX}${user.uid}`, firmId);
 		} catch {}
@@ -45815,6 +47693,7 @@ var AppProvider = ({ children }) => {
 		setEditingPurchaseId(null);
 		setPreviewInvoiceDraft(null);
 		setPreviewChallanDraft(null);
+		if (previousFirmId && previousFirmId !== firmId) adMobController.triggerFormSwitchInterstitial();
 	};
 	const saveFirmProfile = (firm) => {
 		const targetAccess = allAccessibleFirms.find((entry) => entry.access.workspaceKey === firm.id)?.access;
@@ -46877,6 +48756,16 @@ var AppProvider = ({ children }) => {
 			grantProEmail,
 			revokeProEmail,
 			updateAppDownloadLink,
+			hasVipAccess,
+			isNativeAndroid,
+			isDesktopWebBlocked,
+			isAccountSuspended,
+			shouldShowAds,
+			remoteSettings,
+			updateRemoteSettings,
+			getFormUnlockStatus,
+			unlockFormWithRewardedAd,
+			recordAdActivity,
 			isPharmacy,
 			itemLabel,
 			itemNameLabel,
@@ -47277,517 +49166,8 @@ var AuthView = ({ canDismissToLocal = false }) => {
 		})
 	});
 };
-// node_modules/@capacitor/core/dist/index.js
-var import_react_dom = require_react_dom();
-/*! Capacitor: https://capacitorjs.com/ - MIT License */
-var ExceptionCode;
-(function(ExceptionCode) {
-	/**
-	* API is not implemented.
-	*
-	* This usually means the API can't be used because it is not implemented for
-	* the current platform.
-	*/
-	ExceptionCode["Unimplemented"] = "UNIMPLEMENTED";
-	/**
-	* API is not available.
-	*
-	* This means the API can't be used right now because:
-	*   - it is currently missing a prerequisite, such as network connectivity
-	*   - it requires a particular platform or browser version
-	*/
-	ExceptionCode["Unavailable"] = "UNAVAILABLE";
-})(ExceptionCode || (ExceptionCode = {}));
-var CapacitorException = class extends Error {
-	constructor(message, code, data) {
-		super(message);
-		this.message = message;
-		this.code = code;
-		this.data = data;
-	}
-};
-var getPlatformId = (win) => {
-	var _a, _b;
-	if (win === null || win === void 0 ? void 0 : win.androidBridge) return "android";
-	else if ((_b = (_a = win === null || win === void 0 ? void 0 : win.webkit) === null || _a === void 0 ? void 0 : _a.messageHandlers) === null || _b === void 0 ? void 0 : _b.bridge) return "ios";
-	else return "web";
-};
-var createCapacitor = (win) => {
-	const capCustomPlatform = win.CapacitorCustomPlatform || null;
-	const cap = win.Capacitor || {};
-	const Plugins = cap.Plugins = cap.Plugins || {};
-	const getPlatform = () => {
-		return capCustomPlatform !== null ? capCustomPlatform.name : getPlatformId(win);
-	};
-	const isNativePlatform = () => getPlatform() !== "web";
-	const isPluginAvailable = (pluginName) => {
-		const plugin = registeredPlugins.get(pluginName);
-		if (plugin === null || plugin === void 0 ? void 0 : plugin.platforms.has(getPlatform())) return true;
-		if (getPluginHeader(pluginName)) return true;
-		return false;
-	};
-	const getPluginHeader = (pluginName) => {
-		var _a;
-		return (_a = cap.PluginHeaders) === null || _a === void 0 ? void 0 : _a.find((h) => h.name === pluginName);
-	};
-	const handleError = (err) => win.console.error(err);
-	const registeredPlugins = /* @__PURE__ */ new Map();
-	const registerPlugin = (pluginName, jsImplementations = {}) => {
-		const registeredPlugin = registeredPlugins.get(pluginName);
-		if (registeredPlugin) {
-			console.warn(`Capacitor plugin "${pluginName}" already registered. Cannot register plugins twice.`);
-			return registeredPlugin.proxy;
-		}
-		const platform = getPlatform();
-		const pluginHeader = getPluginHeader(pluginName);
-		let jsImplementation;
-		const loadPluginImplementation = async () => {
-			if (!jsImplementation && platform in jsImplementations) jsImplementation = typeof jsImplementations[platform] === "function" ? jsImplementation = await jsImplementations[platform]() : jsImplementation = jsImplementations[platform];
-			else if (capCustomPlatform !== null && !jsImplementation && "web" in jsImplementations) jsImplementation = typeof jsImplementations["web"] === "function" ? jsImplementation = await jsImplementations["web"]() : jsImplementation = jsImplementations["web"];
-			return jsImplementation;
-		};
-		const createPluginMethod = (impl, prop) => {
-			var _a, _b;
-			if (pluginHeader) {
-				const methodHeader = pluginHeader === null || pluginHeader === void 0 ? void 0 : pluginHeader.methods.find((m) => prop === m.name);
-				if (methodHeader) {
-					if (methodHeader.rtype === "promise") return (options) => cap.nativePromise(pluginName, prop.toString(), options);
-					else return (options, callback) => cap.nativeCallback(pluginName, prop.toString(), options, callback);
-				} else if (impl) return (_a = impl[prop]) === null || _a === void 0 ? void 0 : _a.bind(impl);
-			} else if (impl) return (_b = impl[prop]) === null || _b === void 0 ? void 0 : _b.bind(impl);
-			else throw new CapacitorException(`"${pluginName}" plugin is not implemented on ${platform}`, ExceptionCode.Unimplemented);
-		};
-		const createPluginMethodWrapper = (prop) => {
-			let remove;
-			const wrapper = (...args) => {
-				const p = loadPluginImplementation().then((impl) => {
-					const fn = createPluginMethod(impl, prop);
-					if (fn) {
-						const p = fn(...args);
-						remove = p === null || p === void 0 ? void 0 : p.remove;
-						return p;
-					} else throw new CapacitorException(`"${pluginName}.${prop}()" is not implemented on ${platform}`, ExceptionCode.Unimplemented);
-				});
-				if (prop === "addListener") p.remove = async () => remove();
-				return p;
-			};
-			wrapper.toString = () => `${prop.toString()}() { [capacitor code] }`;
-			Object.defineProperty(wrapper, "name", {
-				value: prop,
-				writable: false,
-				configurable: false
-			});
-			return wrapper;
-		};
-		const addListener = createPluginMethodWrapper("addListener");
-		const removeListener = createPluginMethodWrapper("removeListener");
-		const addListenerNative = (eventName, callback) => {
-			const call = addListener({ eventName }, callback).then((callbackId) => callbackId);
-			const remove = async () => {
-				const callbackId = await call;
-				await removeListener({
-					eventName,
-					callbackId
-				});
-			};
-			const p = new Promise((resolve) => call.then(() => resolve({ remove })));
-			p.remove = async () => {
-				console.warn(`Using addListener() without 'await' is deprecated.`);
-				await remove();
-			};
-			return p;
-		};
-		const proxy = new Proxy({}, { get(_, prop) {
-			switch (prop) {
-				case "$$typeof": return;
-				case "toJSON": return () => ({});
-				case "addListener": return pluginHeader ? addListenerNative : addListener;
-				case "removeListener": return removeListener;
-				default: return createPluginMethodWrapper(prop);
-			}
-		} });
-		Plugins[pluginName] = proxy;
-		registeredPlugins.set(pluginName, {
-			name: pluginName,
-			proxy,
-			platforms: /* @__PURE__ */ new Set([...Object.keys(jsImplementations), ...pluginHeader ? [platform] : []])
-		});
-		return proxy;
-	};
-	if (!cap.convertFileSrc) cap.convertFileSrc = (filePath) => filePath;
-	cap.getPlatform = getPlatform;
-	cap.handleError = handleError;
-	cap.isNativePlatform = isNativePlatform;
-	cap.isPluginAvailable = isPluginAvailable;
-	cap.registerPlugin = registerPlugin;
-	cap.Exception = CapacitorException;
-	cap.DEBUG = !!cap.DEBUG;
-	cap.isLoggingEnabled = !!cap.isLoggingEnabled;
-	return cap;
-};
-var initCapacitorGlobal = (win) => win.Capacitor = createCapacitor(win);
-var Capacitor = /*#__PURE__*/ initCapacitorGlobal(typeof globalThis !== "undefined" ? globalThis : typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : {});
-var registerPlugin = Capacitor.registerPlugin;
-/**
-* Base class web plugins should extend.
-*/
-var WebPlugin = class {
-	constructor() {
-		this.listeners = {};
-		this.retainedEventArguments = {};
-		this.windowListeners = {};
-	}
-	addListener(eventName, listenerFunc) {
-		let firstListener = false;
-		if (!this.listeners[eventName]) {
-			this.listeners[eventName] = [];
-			firstListener = true;
-		}
-		this.listeners[eventName].push(listenerFunc);
-		const windowListener = this.windowListeners[eventName];
-		if (windowListener && !windowListener.registered) this.addWindowListener(windowListener);
-		if (firstListener) this.sendRetainedArgumentsForEvent(eventName);
-		const remove = async () => this.removeListener(eventName, listenerFunc);
-		return Promise.resolve({ remove });
-	}
-	async removeAllListeners() {
-		this.listeners = {};
-		for (const listener in this.windowListeners) this.removeWindowListener(this.windowListeners[listener]);
-		this.windowListeners = {};
-	}
-	notifyListeners(eventName, data, retainUntilConsumed) {
-		const listeners = this.listeners[eventName];
-		if (!listeners) {
-			if (retainUntilConsumed) {
-				let args = this.retainedEventArguments[eventName];
-				if (!args) args = [];
-				args.push(data);
-				this.retainedEventArguments[eventName] = args;
-			}
-			return;
-		}
-		listeners.forEach((listener) => listener(data));
-	}
-	hasListeners(eventName) {
-		var _a;
-		return !!((_a = this.listeners[eventName]) === null || _a === void 0 ? void 0 : _a.length);
-	}
-	registerWindowListener(windowEventName, pluginEventName) {
-		this.windowListeners[pluginEventName] = {
-			registered: false,
-			windowEventName,
-			pluginEventName,
-			handler: (event) => {
-				this.notifyListeners(pluginEventName, event);
-			}
-		};
-	}
-	unimplemented(msg = "not implemented") {
-		return new Capacitor.Exception(msg, ExceptionCode.Unimplemented);
-	}
-	unavailable(msg = "not available") {
-		return new Capacitor.Exception(msg, ExceptionCode.Unavailable);
-	}
-	async removeListener(eventName, listenerFunc) {
-		const listeners = this.listeners[eventName];
-		if (!listeners) return;
-		const index = listeners.indexOf(listenerFunc);
-		if (index !== -1) this.listeners[eventName].splice(index, 1);
-		if (!this.listeners[eventName].length) this.removeWindowListener(this.windowListeners[eventName]);
-	}
-	addWindowListener(handle) {
-		window.addEventListener(handle.windowEventName, handle.handler);
-		handle.registered = true;
-	}
-	removeWindowListener(handle) {
-		if (!handle) return;
-		window.removeEventListener(handle.windowEventName, handle.handler);
-		handle.registered = false;
-	}
-	sendRetainedArgumentsForEvent(eventName) {
-		const args = this.retainedEventArguments[eventName];
-		if (!args) return;
-		delete this.retainedEventArguments[eventName];
-		args.forEach((arg) => {
-			this.notifyListeners(eventName, arg);
-		});
-	}
-};
-/******** END WEB VIEW PLUGIN ********/
-/******** COOKIES PLUGIN ********/
-/**
-* Safely web encode a string value (inspired by js-cookie)
-* @param str The string value to encode
-*/
-var encode = (str) => encodeURIComponent(str).replace(/%(2[346B]|5E|60|7C)/g, decodeURIComponent).replace(/[()]/g, escape);
-/**
-* Safely web decode a string value (inspired by js-cookie)
-* @param str The string value to decode
-*/
-var decode = (str) => str.replace(/(%[\dA-F]{2})+/gi, decodeURIComponent);
-var CapacitorCookiesPluginWeb = class extends WebPlugin {
-	async getCookies() {
-		const cookies = document.cookie;
-		const cookieMap = {};
-		cookies.split(";").forEach((cookie) => {
-			if (cookie.length <= 0) return;
-			let [key, value] = cookie.replace(/=/, "CAP_COOKIE").split("CAP_COOKIE");
-			key = decode(key).trim();
-			value = decode(value).trim();
-			cookieMap[key] = value;
-		});
-		return cookieMap;
-	}
-	async setCookie(options) {
-		try {
-			const encodedKey = encode(options.key);
-			const encodedValue = encode(options.value);
-			const expires = options.expires ? `; expires=${options.expires.replace("expires=", "")}` : "";
-			const path = (options.path || "/").replace("path=", "");
-			const domain = options.url != null && options.url.length > 0 ? `domain=${options.url}` : "";
-			document.cookie = `${encodedKey}=${encodedValue || ""}${expires}; path=${path}; ${domain};`;
-		} catch (error) {
-			return Promise.reject(error);
-		}
-	}
-	async deleteCookie(options) {
-		try {
-			document.cookie = `${options.key}=; Max-Age=0`;
-		} catch (error) {
-			return Promise.reject(error);
-		}
-	}
-	async clearCookies() {
-		try {
-			const cookies = document.cookie.split(";") || [];
-			for (const cookie of cookies) document.cookie = cookie.replace(/^ +/, "").replace(/=.*/, `=;expires=${(/* @__PURE__ */ new Date()).toUTCString()};path=/`);
-		} catch (error) {
-			return Promise.reject(error);
-		}
-	}
-	async clearAllCookies() {
-		try {
-			await this.clearCookies();
-		} catch (error) {
-			return Promise.reject(error);
-		}
-	}
-};
-registerPlugin("CapacitorCookies", { web: () => new CapacitorCookiesPluginWeb() });
-/**
-* Read in a Blob value and return it as a base64 string
-* @param blob The blob value to convert to a base64 string
-*/
-var readBlobAsBase64 = async (blob) => new Promise((resolve, reject) => {
-	const reader = new FileReader();
-	reader.onload = () => {
-		const base64String = reader.result;
-		resolve(base64String.indexOf(",") >= 0 ? base64String.split(",")[1] : base64String);
-	};
-	reader.onerror = (error) => reject(error);
-	reader.readAsDataURL(blob);
-});
-/**
-* Normalize an HttpHeaders map by lowercasing all of the values
-* @param headers The HttpHeaders object to normalize
-*/
-var normalizeHttpHeaders = (headers = {}) => {
-	const originalKeys = Object.keys(headers);
-	return Object.keys(headers).map((k) => k.toLocaleLowerCase()).reduce((acc, key, index) => {
-		acc[key] = headers[originalKeys[index]];
-		return acc;
-	}, {});
-};
-/**
-* Builds a string of url parameters that
-* @param params A map of url parameters
-* @param shouldEncode true if you should encodeURIComponent() the values (true by default)
-*/
-var buildUrlParams = (params, shouldEncode = true) => {
-	if (!params) return null;
-	return Object.entries(params).reduce((accumulator, entry) => {
-		const [key, value] = entry;
-		let encodedValue;
-		let item;
-		if (Array.isArray(value)) {
-			item = "";
-			value.forEach((str) => {
-				encodedValue = shouldEncode ? encodeURIComponent(str) : str;
-				item += `${key}=${encodedValue}&`;
-			});
-			item.slice(0, -1);
-		} else {
-			encodedValue = shouldEncode ? encodeURIComponent(value) : value;
-			item = `${key}=${encodedValue}`;
-		}
-		return `${accumulator}&${item}`;
-	}, "").substr(1);
-};
-/**
-* Build the RequestInit object based on the options passed into the initial request
-* @param options The Http plugin options
-* @param extra Any extra RequestInit values
-*/
-var buildRequestInit = (options, extra = {}) => {
-	const output = Object.assign({
-		method: options.method || "GET",
-		headers: options.headers
-	}, extra);
-	const type = normalizeHttpHeaders(options.headers)["content-type"] || "";
-	if (typeof options.data === "string") output.body = options.data;
-	else if (type.includes("application/x-www-form-urlencoded")) {
-		const params = new URLSearchParams();
-		for (const [key, value] of Object.entries(options.data || {})) params.set(key, value);
-		output.body = params.toString();
-	} else if (type.includes("multipart/form-data") || options.data instanceof FormData) {
-		const form = new FormData();
-		if (options.data instanceof FormData) options.data.forEach((value, key) => {
-			form.append(key, value);
-		});
-		else for (const key of Object.keys(options.data)) form.append(key, options.data[key]);
-		output.body = form;
-		const headers = new Headers(output.headers);
-		headers.delete("content-type");
-		output.headers = headers;
-	} else if (type.includes("application/json") || typeof options.data === "object") output.body = JSON.stringify(options.data);
-	return output;
-};
-var CapacitorHttpPluginWeb = class extends WebPlugin {
-	/**
-	* Perform an Http request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async request(options) {
-		const requestInit = buildRequestInit(options, options.webFetchExtra);
-		const urlParams = buildUrlParams(options.params, options.shouldEncodeUrlParams);
-		const url = urlParams ? `${options.url}?${urlParams}` : options.url;
-		const response = await fetch(url, requestInit);
-		const contentType = response.headers.get("content-type") || "";
-		let { responseType = "text" } = response.ok ? options : {};
-		if (contentType.includes("application/json")) responseType = "json";
-		let data;
-		let blob;
-		switch (responseType) {
-			case "arraybuffer":
-			case "blob":
-				blob = await response.blob();
-				data = await readBlobAsBase64(blob);
-				break;
-			case "json":
-				data = await response.json();
-				break;
-			default: data = await response.text();
-		}
-		const headers = {};
-		response.headers.forEach((value, key) => {
-			headers[key] = value;
-		});
-		return {
-			data,
-			headers,
-			status: response.status,
-			url: response.url
-		};
-	}
-	/**
-	* Perform an Http GET request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async get(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "GET" }));
-	}
-	/**
-	* Perform an Http POST request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async post(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "POST" }));
-	}
-	/**
-	* Perform an Http PUT request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async put(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "PUT" }));
-	}
-	/**
-	* Perform an Http PATCH request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async patch(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "PATCH" }));
-	}
-	/**
-	* Perform an Http DELETE request given a set of options
-	* @param options Options to build the HTTP request
-	*/
-	async delete(options) {
-		return this.request(Object.assign(Object.assign({}, options), { method: "DELETE" }));
-	}
-};
-registerPlugin("CapacitorHttp", { web: () => new CapacitorHttpPluginWeb() });
-/******** END HTTP PLUGIN ********/
-/******** SYSTEM BARS PLUGIN ********/
-/**
-* Available status bar styles.
-*/
-var SystemBarsStyle;
-(function(SystemBarsStyle) {
-	/**
-	* Light system bar content on a dark background.
-	*
-	* @since 8.0.0
-	*/
-	SystemBarsStyle["Dark"] = "DARK";
-	/**
-	* For dark system bar content on a light background.
-	*
-	* @since 8.0.0
-	*/
-	SystemBarsStyle["Light"] = "LIGHT";
-	/**
-	* The style is based on the device appearance or the underlying content.
-	* If the device is using Dark mode, the system bars content will be light.
-	* If the device is using Light mode, the system bars content will be dark.
-	*
-	* @since 8.0.0
-	*/
-	SystemBarsStyle["Default"] = "DEFAULT";
-})(SystemBarsStyle || (SystemBarsStyle = {}));
-/**
-* Available system bar types.
-*/
-var SystemBarType;
-(function(SystemBarType) {
-	/**
-	* The top status bar on both Android and iOS.
-	*
-	* @since 8.0.0
-	*/
-	SystemBarType["StatusBar"] = "StatusBar";
-	/**
-	* The navigation bar (or gesture bar on iOS) on both Android and iOS.
-	*
-	* @since 8.0.0
-	*/
-	SystemBarType["NavigationBar"] = "NavigationBar";
-})(SystemBarType || (SystemBarType = {}));
-var SystemBarsPluginWeb = class extends WebPlugin {
-	async setStyle() {
-		this.unavailable("not available for web");
-	}
-	async setAnimation() {
-		this.unavailable("not available for web");
-	}
-	async show() {
-		this.unavailable("not available for web");
-	}
-	async hide() {
-		this.unavailable("not available for web");
-	}
-};
-registerPlugin("SystemBars", { web: () => new SystemBarsPluginWeb() });
 // src/components/PWAInstallButton.tsx
+var import_react_dom = require_react_dom();
 var PWAInstallButton = ({ compact = false, className = "" }) => {
 	const [deferredPrompt, setDeferredPrompt] = (0, import_react.useState)(null);
 	const [isInstalled, setIsInstalled] = (0, import_react.useState)(false);
@@ -47945,6 +49325,138 @@ var Modal = ({ open, title, subtitle, onClose, children, stickyFooter, maxWidthC
 	});
 	if (typeof document !== "undefined") return (0, import_react_dom.createPortal)(modalNode, document.body);
 	return modalNode;
+};
+// src/components/LockedFormModal.tsx
+/**
+* Play Store Policy-Compliant Freemium Unlock Modal.
+* STRICT RULE: Contains ZERO external payment links, UPI QR codes, or checkout buttons.
+*/
+var LockedFormModal = ({ firm, onClose, onUnlocked }) => {
+	const { unlockFormWithRewardedAd, remoteSettings } = useApp();
+	const [loadingAd, setLoadingAd] = (0, import_react.useState)(false);
+	const [statusMessage, setStatusMessage] = (0, import_react.useState)(null);
+	(0, import_react.useEffect)(() => {
+		setStatusMessage(null);
+		setLoadingAd(false);
+	}, [firm?.id]);
+	const handleWatchRewardedAd = async (e) => {
+		triggerActionFeedback(e);
+		if (!firm || loadingAd) return;
+		setStatusMessage(null);
+		setLoadingAd(true);
+		try {
+			const result = await unlockFormWithRewardedAd(firm);
+			if (result.earned) {
+				onUnlocked?.(firm);
+				onClose();
+			} else if (result.message) setStatusMessage(result.message);
+		} finally {
+			setLoadingAd(false);
+		}
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+		open: Boolean(firm),
+		title: "Unlock This Form",
+		subtitle: firm ? `Firm ${firm.slotNumber} · ${firm.name}` : void 0,
+		onClose: loadingAd ? () => {} : onClose,
+		maxWidthClass: "max-w-md",
+		children: firm && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex flex-col gap-4 pb-2",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "w-11 h-11 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 flex items-center justify-center shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[24px]",
+							"aria-hidden": "true",
+							children: "lock"
+						})
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-headline text-[14.5px] font-bold text-light-on-surface dark:text-dark-on-surface truncate",
+							children: firm.name
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant",
+							children: [
+								"Firm ",
+								firm.slotNumber,
+								" · ",
+								firm.businessType
+							]
+						})]
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "p-4 rounded-2xl bg-gradient-to-br from-[#0F2C59] to-[#0B6E4F] text-white flex flex-col gap-3 shadow-sm",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-start gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[22px] text-amber-300 shrink-0 mt-0.5",
+								"aria-hidden": "true",
+								children: "play_circle"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "font-headline text-[14.5px] font-bold text-white",
+								children: "Free 24-Hour Unlock"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-[12px] text-white/85 leading-snug mt-0.5",
+								children: [
+									"Watch one short video ad to unlock ",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: firm.name }),
+									" for 24 hours."
+								]
+							})] })]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: loadingAd || !remoteSettings.adsEnabled,
+							onClick: handleWatchRewardedAd,
+							className: "w-full min-h-[48px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-[13.5px] inline-flex items-center justify-center gap-2 shadow-sm transition-colors",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[20px]",
+								"aria-hidden": "true",
+								children: loadingAd ? "hourglass_top" : "ondemand_video"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: loadingAd ? "Loading Video Ad..." : !remoteSettings.adsEnabled ? "Video Ads Currently Paused" : "Watch Video Ad to Unlock for 24 Hours" })]
+						}),
+						statusMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							role: "status",
+							className: "text-[12px] font-medium text-amber-100 bg-black/25 px-3 py-2 rounded-lg leading-snug",
+							children: statusMessage
+						})
+					]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "p-4 rounded-2xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+							className: "font-headline text-[14.5px] font-bold text-light-primary dark:text-dark-primary flex items-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[19px]",
+								"aria-hidden": "true",
+								children: "workspace_premium"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Pro Plan — Coming Soon" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "px-2 py-0.5 rounded-full bg-light-primary/10 text-light-primary dark:text-dark-primary text-[10px] font-bold uppercase",
+							children: "Coming Soon"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[12.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed",
+						children: "Permanent access to all 8 business forms, Multi-User Team Access (Owner / Editor / Viewer), Desktop Web Portal, and a 100% Ad-Free billing experience."
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					disabled: loadingAd,
+					onClick: onClose,
+					className: "w-full min-h-[42px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface text-[13px] font-semibold",
+					children: "Close"
+				})
+			]
+		})
+	});
 };
 // src/components/LayoutShell.tsx
 var LOGO_SRC = "/pwa-192x192.png";
@@ -48110,13 +49622,20 @@ function hasHorizontallyScrollableAncestor(target, boundary) {
 	return false;
 }
 var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight, showBottomNav = false, stickyFooter, isDashboardHeader = false, onOpenNotifications, onOpenSettings, notificationCount = 0, children }) => {
-	const { screen, navigate, firms, sharedFirms, activeFirmId, setActiveFirm, activeFirm, activeFirmRole, isActiveFirmShared, activeFirmAccess, canManageFirmSettings, cloudSyncError, isPharmacy, activeFy, availableFys, setActiveFy, addCustomFy, darkMode, toggleDarkMode, language, toggleLanguage, t, toastMessage, saveSuccessBanner, errorAlert, clearErrorAlert } = useApp();
+	const { screen, navigate, firms, sharedFirms, activeFirmId, setActiveFirm, activeFirm, activeFirmRole, isActiveFirmShared, activeFirmAccess, canManageFirmSettings, cloudSyncError, isPharmacy, activeFy, availableFys, setActiveFy, addCustomFy, darkMode, toggleDarkMode, language, toggleLanguage, t, toastMessage, saveSuccessBanner, errorAlert, clearErrorAlert, shouldShowAds, getFormUnlockStatus } = useApp();
 	const roleLabel = activeFirmRole === "owner" ? "OWNER" : activeFirmRole === "editor" ? "EDITOR" : "VIEWER";
 	const sidebarGroups = import_react.useMemo(() => getSidebarGroups(isPharmacy), [isPharmacy]);
 	const [addingCustomFy, setAddingCustomFy] = import_react.useState(false);
 	const [customFyModalOpen, setCustomFyModalOpen] = import_react.useState(false);
 	const [customFyInput, setCustomFyInput] = import_react.useState("");
 	const [firmSwitcherOpen, setFirmSwitcherOpen] = import_react.useState(false);
+	const [lockedFirmPrompt, setLockedFirmPrompt] = import_react.useState(null);
+	import_react.useEffect(() => {
+		adMobController.syncBottomBanner({
+			shouldDisplay: shouldShowAds,
+			bottomMarginDp: showBottomNav ? 66 : 0
+		});
+	}, [shouldShowAds, showBottomNav]);
 	const prevFirmIdRef = import_react.useRef(activeFirm.id);
 	const [firmGlowActive, setFirmGlowActive] = import_react.useState(false);
 	import_react.useEffect(() => {
@@ -48488,7 +50007,7 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 						ref: mainContainerRef,
 						onTouchStart: handleMainTouchStart,
 						onTouchEnd: handleMainTouchEnd,
-						className: `flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${stickyFooter || showBottomNav ? "pb-28 md:pb-12" : "pb-28 md:pb-10"}`,
+						className: `flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${shouldShowAds ? stickyFooter ? "pb-52 md:pb-12" : "pb-48 md:pb-12" : stickyFooter || showBottomNav ? "pb-28 md:pb-12" : "pb-28 md:pb-10"}`,
 						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "animate-page-enter flex flex-col gap-4 md:gap-6",
 							children: [
@@ -48531,7 +50050,7 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 						}, screen)
 					}),
 					stickyFooter && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", {
-						className: "no-print fixed md:sticky bottom-0 left-0 right-0 z-30 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant px-4 md:px-6 py-3",
+						className: `no-print fixed md:sticky ${shouldShowAds ? "bottom-[76px] md:bottom-0" : "bottom-0"} left-0 right-0 z-30 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant px-4 md:px-6 py-3`,
 						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 							className: "max-w-[440px] md:max-w-[1160px] mx-auto",
 							children: stickyFooter
@@ -48769,19 +50288,27 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 								className: "flex flex-col gap-1.5 max-h-[260px] overflow-y-auto pr-0.5",
 								children: firms.map((firm) => {
 									const isCurrent = firm.id === activeFirmId;
+									const unlockStatus = getFormUnlockStatus(firm, false);
+									const isLocked = !unlockStatus.unlocked;
+									const rewardedCountdown = unlockStatus.reason === "rewarded" && unlockStatus.expiresAtMs ? formatRemainingUnlockTime(unlockStatus.expiresAtMs) : null;
 									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										onClick: () => {
 											triggerHaptic("tap");
+											if (isLocked) {
+												setFirmSwitcherOpen(false);
+												setLockedFirmPrompt(firm);
+												return;
+											}
 											setActiveFirm(firm.id);
 											setFirmSwitcherOpen(false);
 										},
-										className: `w-full p-2.5 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${isCurrent ? "bg-light-primary/10 border-light-primary dark:border-dark-primary" : "bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant/80 hover:border-light-primary/60"}`,
+										className: `w-full p-2.5 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${isLocked ? "bg-amber-50/40 dark:bg-amber-950/15 border-amber-300/70 dark:border-amber-700/60 hover:border-amber-500" : isCurrent ? "bg-light-primary/10 border-light-primary dark:border-dark-primary" : "bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant/80 hover:border-light-primary/60"}`,
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "min-w-0",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 												className: "text-[13.5px] font-bold text-light-on-surface dark:text-dark-on-surface truncate",
-												children: firm.name
+												children: isLocked ? `🔒 ${firm.name}` : firm.name
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 												className: "text-[11px] text-light-on-surface-variant truncate",
 												children: [
@@ -48793,10 +50320,16 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 											})]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "flex items-center gap-1.5 shrink-0",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											children: [isLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 text-[10px] font-bold",
+												children: "LOCKED"
+											}) : rewardedCountdown ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200 font-mono text-[9.5px] font-bold",
+												children: rewardedCountdown
+											}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 												className: "px-2 py-0.5 rounded-full bg-light-primary/10 text-light-primary dark:text-dark-primary text-[10px] font-bold",
 												children: "OWNER"
-											}), isCurrent && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											}), isCurrent && !isLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 												className: "material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary",
 												"aria-hidden": "true",
 												children: "check_circle"
@@ -48821,6 +50354,14 @@ var LayoutShell = ({ title, subtitle, backTo, prominentBack = false, headerRight
 						})
 					]
 				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LockedFormModal, {
+				firm: lockedFirmPrompt,
+				onClose: () => setLockedFirmPrompt(null),
+				onUnlocked: (firm) => {
+					setLockedFirmPrompt(null);
+					setActiveFirm(firm.id);
+				}
 			})
 		]
 	});
@@ -48855,12 +50396,24 @@ function resizeLogoToDataUrl(file, maxDim = 320) {
 	});
 }
 var BusinessSelectionView = () => {
-	const { firms, sharedFirms, entitlements, activeFirmId, setActiveFirm, saveFirmProfile, navigate, language, toggleLanguage, t, darkMode, toggleDarkMode } = useApp();
+	const { firms, sharedFirms, entitlements, hasVipAccess, shouldShowAds, getFormUnlockStatus, activeFirmId, setActiveFirm, saveFirmProfile, navigate, language, toggleLanguage, t, darkMode, toggleDarkMode } = useApp();
 	const [editingFirm, setEditingFirm] = (0, import_react.useState)(null);
+	const [lockedFirmPrompt, setLockedFirmPrompt] = (0, import_react.useState)(null);
+	const [, setCountdownTick] = (0, import_react.useState)(0);
 	const [logoError, setLogoError] = (0, import_react.useState)(null);
 	const [qrError, setQrError] = (0, import_react.useState)(null);
 	const logoInputRef = (0, import_react.useRef)(null);
 	const paymentQrInputRef = (0, import_react.useRef)(null);
+	(0, import_react.useEffect)(() => {
+		const id = window.setInterval(() => setCountdownTick((n) => n + 1), 6e4);
+		return () => window.clearInterval(id);
+	}, []);
+	(0, import_react.useEffect)(() => {
+		adMobController.syncBottomBanner({
+			shouldDisplay: shouldShowAds,
+			bottomMarginDp: 0
+		});
+	}, [shouldShowAds]);
 	const handleLogoFileChange = async (e) => {
 		const file = e.target.files?.[0];
 		e.target.value = "";
@@ -48984,7 +50537,7 @@ var BusinessSelectionView = () => {
 				})]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", {
-				className: "flex-1 w-full max-w-[440px] md:max-w-[960px] mx-auto px-4 md:px-6 py-6 flex flex-col gap-5",
+				className: `flex-1 w-full max-w-[440px] md:max-w-[960px] mx-auto px-4 md:px-6 py-6 flex flex-col gap-5 ${shouldShowAds ? "pb-28 md:pb-10" : ""}`,
 				children: [
 					sharedFirms.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 						className: "p-4 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/25 border-2 border-emerald-400/70 dark:border-emerald-600/60 flex flex-col gap-3.5 shadow-sm",
@@ -49123,7 +50676,7 @@ var BusinessSelectionView = () => {
 								className: "flex items-center gap-2",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "px-2 py-0.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-[11px] font-semibold text-light-on-surface-variant dark:text-dark-on-surface-variant",
-									children: entitlements.plan === "pro" ? "Pro Plan · 8 Firms" : `Free Plan · ${entitlements.maxFreeFirms} Firm`
+									children: hasVipAccess || entitlements.plan === "pro" ? "Pro / VIP · All 8 Firms" : "Free Plan · 2 Free Forms"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 									className: "text-label-sm text-light-secondary dark:text-dark-secondary font-medium",
 									children: [firms.length, " of 8 Firms Configured"]
@@ -49139,8 +50692,11 @@ var BusinessSelectionView = () => {
 						children: [firms.map((firm) => {
 							const isActive = firm.id === activeFirmId;
 							const firmIsPharma = isPharmacyFirm(firm);
+							const unlockStatus = getFormUnlockStatus(firm, false);
+							const isLocked = !unlockStatus.unlocked;
+							const rewardedCountdown = unlockStatus.reason === "rewarded" && unlockStatus.expiresAtMs ? formatRemainingUnlockTime(unlockStatus.expiresAtMs) : null;
 							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", {
-								className: `p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${isActive ? "border-2 border-light-primary dark:border-dark-primary shadow-sm" : "border border-light-outline-variant dark:border-dark-outline-variant"}`,
+								className: `p-4 rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low flex flex-col justify-between gap-4 ${isLocked ? "border border-amber-300/80 dark:border-amber-700/60 opacity-95" : isActive ? "border-2 border-light-primary dark:border-dark-primary shadow-sm" : "border border-light-outline-variant dark:border-dark-outline-variant"}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex flex-col gap-3",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
@@ -49184,15 +50740,24 @@ var BusinessSelectionView = () => {
 													})
 												]
 											})]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 											className: "flex flex-col items-end gap-1 shrink-0",
-											children: [isActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											children: isLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 font-body text-[10.5px] font-bold inline-flex items-center gap-1",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													"aria-hidden": "true",
+													children: "🔒"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Locked" })]
+											}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [isActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 												className: "px-2 py-0.5 rounded bg-success-container text-on-success-container font-body text-label-sm",
 												children: "Active"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											}), rewardedCountdown ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 font-mono text-[10px] font-bold",
+												children: rewardedCountdown
+											}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 												className: "px-2 py-0.5 rounded bg-light-primary/10 text-light-primary dark:text-dark-primary font-body text-[10.5px] font-bold",
 												children: "Owner"
-											})]
+											})] })
 										})]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "grid grid-cols-2 gap-2.5 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container",
@@ -49255,21 +50820,28 @@ var BusinessSelectionView = () => {
 									className: "flex items-center justify-between gap-2 pt-3 border-t border-light-outline-variant dark:border-dark-outline-variant",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
-										onClick: () => setEditingFirm(firm),
+										onClick: () => {
+											if (isLocked) setLockedFirmPrompt(firm);
+											else setEditingFirm(firm);
+										},
 										className: "inline-flex items-center gap-1 px-3 py-2 rounded-md border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-body text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container whitespace-nowrap",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 											className: "material-symbols-outlined text-title-md",
 											"aria-hidden": "true",
-											children: "edit"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Edit Profile" })]
+											children: isLocked ? "lock" : "edit"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isLocked ? "Locked" : "Edit Profile" })]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										onClick: () => {
+											if (isLocked) {
+												setLockedFirmPrompt(firm);
+												return;
+											}
 											setActiveFirm(firm.id);
 											navigate("dashboard");
 										},
-										className: `inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${isActive ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container"}`,
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isActive ? "Open Dashboard" : "Switch to Firm" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `inline-flex items-center gap-1 px-4 py-2 rounded-md font-body text-label-lg whitespace-nowrap ${isLocked ? "bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold" : isActive ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary" : "bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isLocked ? "🔒 Unlock Form" : isActive ? "Open Dashboard" : "Switch to Firm" }), !isLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 											className: "material-symbols-outlined text-title-md",
 											"aria-hidden": "true",
 											children: "arrow_forward"
@@ -50016,6 +51588,15 @@ var BusinessSelectionView = () => {
 						})
 					]
 				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LockedFormModal, {
+				firm: lockedFirmPrompt,
+				onClose: () => setLockedFirmPrompt(null),
+				onUnlocked: (firm) => {
+					setLockedFirmPrompt(null);
+					setActiveFirm(firm.id);
+					navigate("dashboard");
+				}
 			})
 		]
 	});
@@ -60850,7 +62431,7 @@ var ALL_QUICK_ACTIONS = [
 	}
 ];
 var DashboardView = () => {
-	const { activeFirm, activeFy, availableFys, setActiveFy, addCustomFy, workspace, navigate, darkMode, toggleDarkMode, uiStyleId, setUiStyleId, uiAccentId, setUiAccentId, language, toggleLanguage, t, updateQuickActionIds, resetDemoData, createChallanFromInvoice, showToast, canCreateOrEdit, canManageFirmSettings, isActiveFirmShared } = useApp();
+	const { activeFirm, activeFy, availableFys, setActiveFy, addCustomFy, workspace, navigate, darkMode, toggleDarkMode, uiStyleId, setUiStyleId, uiAccentId, setUiAccentId, language, toggleLanguage, t, updateQuickActionIds, resetDemoData, createChallanFromInvoice, showToast, canCreateOrEdit, canManageFirmSettings, isActiveFirmShared, remoteSettings, shouldShowAds } = useApp();
 	const [fabOpen, setFabOpen] = (0, import_react.useState)(false);
 	const [notifOpen, setNotifOpen] = (0, import_react.useState)(false);
 	const [settingsOpen, setSettingsOpen] = (0, import_react.useState)(false);
@@ -60951,6 +62532,27 @@ var DashboardView = () => {
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "flex flex-col gap-4 md:gap-6",
 					children: [
+						remoteSettings.noticeBanner?.enabled && remoteSettings.noticeBanner.message?.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							role: "status",
+							className: "no-print px-4 py-3 rounded-2xl bg-gradient-to-r from-[#0F2C59] via-[#15437D] to-[#0B6E4F] text-white border border-white/15 shadow-sm flex items-start gap-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "w-8 h-8 rounded-xl bg-amber-400/20 text-amber-300 border border-amber-300/30 flex items-center justify-center shrink-0 mt-0.5",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[19px]",
+									"aria-hidden": "true",
+									children: "campaign"
+								})
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "min-w-0 flex-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "block text-[10.5px] font-bold uppercase tracking-wider text-amber-200",
+									children: "Notice"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-[13px] font-medium leading-snug text-white whitespace-pre-wrap break-words",
+									children: remoteSettings.noticeBanner.message.trim()
+								})]
+							})]
+						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 							className: "flex flex-col gap-3",
 							children: [
@@ -61419,7 +63021,7 @@ var DashboardView = () => {
 				className: "no-print fixed inset-0 z-[70] bg-black/25 backdrop-blur-[2px]",
 				"aria-hidden": "true"
 			}, "fab-backdrop") }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "no-print fixed bottom-[82px] md:bottom-6 right-4 md:right-6 z-[75] flex flex-col items-end gap-2",
+				className: `no-print fixed ${shouldShowAds ? "bottom-[148px] md:bottom-6" : "bottom-[82px] md:bottom-6"} right-4 md:right-6 z-[75] flex flex-col items-end gap-2`,
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(AnimatePresence, { children: fabOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(motion.div, {
 					initial: { opacity: 0 },
 					animate: { opacity: 1 },
@@ -65862,123 +67464,13 @@ var Encoding;
 	*/
 	Encoding["UTF16"] = "utf16";
 })(Encoding || (Encoding = {}));
-// \0vite/preload-helper.js
-var scriptRel, assetsURL, seen, failedCssLinks, isCssPreloadUrl, preloadOnce, __vitePreload;
-var init_preload_helper = __esmMin((() => {
-	scriptRel = "modulepreload";
-	assetsURL = function(dep) {
-		return "/" + dep;
-	};
-	seen = {};
-	failedCssLinks = {};
-	isCssPreloadUrl = function isCssPreloadUrl(url) {
-		return url.pathname.endsWith(".css");
-	};
-	preloadOnce = function preloadOnce(seen, href, preload) {
-		if (href in seen) return seen[href];
-		const promise = preload();
-		if (!promise) {
-			seen[href] = void 0;
-			return;
-		}
-		const preloadPromise = promise.then(() => {
-			seen[href] = void 0;
-		}, (err) => {
-			delete seen[href];
-			throw err;
-		});
-		seen[href] = preloadPromise;
-		return preloadPromise;
-	};
-	__vitePreload = function preload(baseModule, deps, importerUrl) {
-		let promise = Promise.resolve();
-		if (deps && deps.length > 0) {
-			let preloadedHrefs;
-			const cspNonceMeta = document.querySelector("meta[property=csp-nonce]");
-			const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
-			function allSettled(promises) {
-				return Promise.all(promises.map((p) => Promise.resolve(p).then((value) => ({
-					status: "fulfilled",
-					value
-				}), (reason) => ({
-					status: "rejected",
-					reason
-				}))));
-			}
-			function importMetaResolve(specifier) {
-				if (import.meta.resolve) return new URL(import.meta.resolve(specifier));
-				return new URL(
-					specifier,
-					/** #__KEEP__ */
-					import.meta.url
-				);
-			}
-			promise = allSettled(deps.map((depString) => {
-				depString = assetsURL(depString, importerUrl);
-				const dep = importMetaResolve(depString);
-				const isCss = isCssPreloadUrl(dep);
-				return preloadOnce(seen, dep.href, () => {
-					if (preloadedHrefs === void 0) {
-						preloadedHrefs = {
-							all: /* @__PURE__ */ new Set(),
-							styles: /* @__PURE__ */ new Set()
-						};
-						const links = document.getElementsByTagName("link");
-						for (let i = links.length - 1; i >= 0; i--) {
-							const link = links[i];
-							preloadedHrefs.all.add(link.href);
-							if (link.rel === "stylesheet") preloadedHrefs.styles.add(link.href);
-						}
-					}
-					const preloadedHrefSet = isCss ? preloadedHrefs.styles : preloadedHrefs.all;
-					const failedCssLink = isCss ? failedCssLinks[dep.href] : void 0;
-					if (!failedCssLink && preloadedHrefSet.has(dep.href)) return;
-					const link = document.createElement("link");
-					link.rel = isCss ? "stylesheet" : scriptRel;
-					if (!isCss) link.as = "script";
-					link.crossOrigin = "";
-					link.href = dep.href;
-					if (cspNonce) link.setAttribute("nonce", cspNonce);
-					if (failedCssLink) delete failedCssLinks[dep.href];
-					if (failedCssLink?.isConnected) failedCssLink.replaceWith(link);
-					else document.head.appendChild(link);
-					if (isCss) return new Promise((res, rej) => {
-						const handleSettle = (e) => {
-							link.removeEventListener("load", handleSettle);
-							link.removeEventListener("error", handleSettle);
-							if (e.type === "error") {
-								failedCssLinks[dep.href] = link;
-								rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`));
-							} else res(e);
-						};
-						link.addEventListener("load", handleSettle);
-						link.addEventListener("error", handleSettle);
-					});
-				});
-			}).filter((p) => p !== void 0));
-		}
-		function handlePreloadError(err) {
-			const e = new Event("vite:preloadError", { cancelable: true });
-			e.payload = err;
-			window.dispatchEvent(e);
-			if (!e.defaultPrevented) throw err;
-		}
-		return promise.then((res) => {
-			for (const item of res || []) {
-				if (item.status !== "rejected") continue;
-				handlePreloadError(item.reason);
-			}
-			return baseModule().catch(handlePreloadError);
-		});
-	};
-}));
 // node_modules/@capacitor/filesystem/dist/esm/index.js
 init_preload_helper();
-var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-DKMo5hUj.js").then((m) => new m.FilesystemWeb()), []) });
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-BQo6YIw_.js").then((m) => new m.FilesystemWeb()), []) });
 f$1();
 // node_modules/@capacitor/share/dist/esm/index.js
 init_preload_helper();
-var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-OkGMynYO.js").then((m) => new m.ShareWeb()), []) });
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-BQgve4YI.js").then((m) => new m.ShareWeb()), []) });
 // node_modules/@babel/runtime/helpers/esm/typeof.js
 function _typeof(o) {
 	"@babel/helpers - typeof";
@@ -80234,14 +81726,14 @@ var init_jspdf_es_min = __esmMin((() => {
 		}, t.loadImageFile = t.loadFile;
 	}(E.API), function(e) {
 		function r() {
-			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-Slez8zIn.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.html2canvas ? Promise.resolve(n.html2canvas) : __vitePreload(() => import("./html2canvas-kXky1-sJ.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
 			}));
 		}
 		function i() {
-			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-CGwlw1CV.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
+			return (n.DOMPurify ? Promise.resolve(n.DOMPurify) : __vitePreload(() => import("./purify-DDL4qpAb.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load dompurify: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -81599,7 +83091,7 @@ var init_jspdf_es_min = __esmMin((() => {
 		* ====================================================================
 		*/
 		function e() {
-			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-DSC4hFay.js"), [])).catch((function(t) {
+			return (n.canvg ? Promise.resolve(n.canvg) : __vitePreload(() => import("./index.es-DhnKemjG.js"), [])).catch((function(t) {
 				return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 			})).then((function(t) {
 				return t.default ? t.default : t;
@@ -104045,6 +105537,7 @@ function triggerBlobDownload(filename, blob) {
 }
 function downloadExcelXLSX(filename, sheets) {
 	triggerBlobDownload(filename.endsWith(".xlsx") ? filename : `${filename}.xlsx`, buildExcelWorkbookBlob(sheets));
+	adMobController.recordAdActivity("excel-download");
 }
 function downloadJSONBackup(filename, data) {
 	triggerBlobDownload(filename.endsWith(".json") ? filename : `${filename}.json`, new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" }));
@@ -105136,9 +106629,11 @@ async function downloadPDFBlob(filename, blob) {
 				dialogTitle: "Save or Open PDF"
 			});
 		}
+		adMobController.recordAdActivity("pdf-download");
 		return;
 	} catch {}
 	triggerBlobDownload(safeName, blob);
+	adMobController.recordAdActivity("pdf-download");
 }
 async function shareFileNatively(filename, blob, title, text) {
 	const safeName = sanitizeFileName(filename, blob.type === "application/pdf" ? ".pdf" : "");
@@ -105151,6 +106646,7 @@ async function shareFileNatively(filename, blob, title, text) {
 				files: [uri],
 				dialogTitle: title
 			});
+			adMobController.recordAdActivity("native-share");
 			return "shared";
 		} catch {
 			await Share.share({
@@ -105159,6 +106655,7 @@ async function shareFileNatively(filename, blob, title, text) {
 				url: uri,
 				dialogTitle: title
 			});
+			adMobController.recordAdActivity("native-share");
 			return "shared";
 		}
 	} catch {}
@@ -105171,12 +106668,14 @@ async function shareFileNatively(filename, blob, title, text) {
 				text,
 				files: [file]
 			});
+			adMobController.recordAdActivity("web-share");
 			return "shared";
 		}
 	} catch (err) {
 		if (err instanceof Error && err.name === "AbortError") return "shared";
 	}
 	triggerBlobDownload(safeName, blob);
+	adMobController.recordAdActivity("file-export");
 	return "downloaded";
 }
 // src/views/PurchaseEntryView.tsx
@@ -107549,7 +109048,7 @@ async function runOfflineBillOcr(imageDataUrl, scanMode, onProgress) {
 	const processedUrl = await preprocessImageForOcr(imageDataUrl);
 	onProgress?.(18, "Loading on-device OCR engine...");
 	const { recognize } = await __vitePreload(async () => {
-		const { recognize } = await import("./src-ab0deWaD.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
+		const { recognize } = await import("./src-XOCtKSfN.js").then((m) => /* @__PURE__ */ __toESM(m.default, 1));
 		return { recognize };
 	}, []);
 	const result = await recognize(processedUrl, "eng", { logger: (m) => {
@@ -124385,7 +125884,7 @@ async function copyTextToClipboard(text) {
 }
 var TeamAccessSection = () => {
 	const { user, openAuthPrompt } = useAuth();
-	const { activeFirm, activeFirmAccess, activeFirmRole, appDownloadLink, workspace, showToast } = useApp();
+	const { activeFirm, activeFirmAccess, activeFirmRole, appDownloadLink, hasVipAccess, workspace, showToast } = useApp();
 	const [members, setMembers] = (0, import_react.useState)([]);
 	const [memberEmail, setMemberEmail] = (0, import_react.useState)("");
 	const [memberRole, setMemberRole] = (0, import_react.useState)("editor");
@@ -124394,8 +125893,10 @@ var TeamAccessSection = () => {
 	const [busyId, setBusyId] = (0, import_react.useState)(null);
 	const [errorMsg, setErrorMsg] = (0, import_react.useState)(null);
 	const [copiedEmail, setCopiedEmail] = (0, import_react.useState)(null);
+	const [teamLockModalOpen, setTeamLockModalOpen] = (0, import_react.useState)(false);
 	const [recentInvite, setRecentInvite] = (0, import_react.useState)(null);
-	const isFirmOwner = Boolean(user && activeFirmRole === "owner");
+	const isTeamLockedForFreeUser = Boolean(user && !hasVipAccess && !activeFirmAccess.isShared);
+	const isFirmOwner = Boolean(user && activeFirmRole === "owner" && !isTeamLockedForFreeUser);
 	const targetOwnerUid = activeFirmAccess.isShared ? activeFirmAccess.ownerUid : user?.uid || "";
 	const targetOwnerEmail = activeFirmAccess.isShared ? activeFirmAccess.ownerEmail || user?.email : user?.email;
 	const targetFirmId = activeFirmAccess.firmId;
@@ -124421,6 +125922,78 @@ var TeamAccessSection = () => {
 		targetFirmId
 	]);
 	if (user && activeFirmRole !== "owner") return null;
+	if (isTeamLockedForFreeUser) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+		className: "p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-amber-300/80 dark:border-amber-700/60 shadow-sm flex flex-col gap-3",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			className: "flex items-start justify-between gap-3",
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-start gap-2.5 min-w-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 flex items-center justify-center shrink-0",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[21px]",
+						"aria-hidden": "true",
+						children: "lock"
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex flex-wrap items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "font-headline text-[15px] font-bold text-light-on-surface dark:text-dark-on-surface",
+							children: "🔒 Team & Multi-User Access"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 text-[10px] font-bold uppercase",
+							children: "Pro Plan"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5",
+						children: "Invite staff & accountants with Editor or Viewer roles across your business firms."
+					})]
+				})]
+			})
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+			type: "button",
+			onClick: (e) => {
+				triggerActionFeedback(e);
+				setTeamLockModalOpen(true);
+			},
+			className: "w-full min-h-[44px] px-4 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/60 text-amber-950 dark:text-amber-200 text-[13px] font-bold inline-flex items-center justify-center gap-2 transition-colors",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+				className: "material-symbols-outlined text-[18px]",
+				"aria-hidden": "true",
+				children: "lock"
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "🔒 Unlock Multi-User Team Access" })]
+		})]
+	}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Modal, {
+		open: teamLockModalOpen,
+		title: "Multi-User Team Access",
+		subtitle: "Pro Feature",
+		onClose: () => setTeamLockModalOpen(false),
+		maxWidthClass: "max-w-sm",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex flex-col gap-4 pb-1",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-start gap-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 flex items-center justify-center shrink-0",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[22px]",
+						"aria-hidden": "true",
+						children: "workspace_premium"
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "text-[13.5px] font-medium text-light-on-surface dark:text-dark-on-surface leading-relaxed",
+					children: "Multi-User Team Access is available in Pro Plan (Coming Soon)."
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+				type: "button",
+				onClick: () => setTeamLockModalOpen(false),
+				className: "w-full min-h-[44px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13.5px] font-bold",
+				children: "OK"
+			})]
+		})
+	})] });
 	const syncOwnerFirmDocNow = async () => {
 		if (!targetOwnerUid || !targetFirmId) return;
 		await pushSharedFirmWorkspace(targetOwnerUid, targetFirmId, workspace, SESSION_CLIENT_ID);
@@ -124829,56 +126402,207 @@ var TeamAccessSection = () => {
 };
 // src/components/SuperAdminConsole.tsx
 /**
-* Hidden Dynamic Super Admin Console.
-* STRICT VISIBILITY RULE: Renders ONLY when
-* `currentUser?.email?.toLowerCase() === 'nadimkhannpk2020@gmail.com'`.
-* Completely invisible (returns null) for all regular users and added Pro users.
+* Hidden Dynamic Super Admin Control Panel (6 Remote Features).
+* STRICT VISIBILITY RULE: Renders ONLY for the Root Master Admin.
+* Completely invisible (returns null) for all regular users, staff, and Pro users.
 */
 var SuperAdminConsole = () => {
 	const { user } = useAuth();
-	const { adminProEmails, appDownloadLink, grantProEmail, revokeProEmail, updateAppDownloadLink, showToast } = useApp();
-	const [newEmail, setNewEmail] = (0, import_react.useState)("");
-	const [submitting, setSubmitting] = (0, import_react.useState)(false);
-	const [removingEmail, setRemovingEmail] = (0, import_react.useState)(null);
-	const [errorMsg, setErrorMsg] = (0, import_react.useState)(null);
+	const { adminProEmails, appDownloadLink, remoteSettings, grantProEmail, revokeProEmail, updateAppDownloadLink, updateRemoteSettings, showToast } = useApp();
+	const isMaster = isRootMasterAdminEmail(user?.email);
+	const [activeTab, setActiveTab] = (0, import_react.useState)("users");
+	const [lookupEmail, setLookupEmail] = (0, import_react.useState)("");
+	const [lookingUpUser, setLookingUpUser] = (0, import_react.useState)(false);
+	const [loadedGrant, setLoadedGrant] = (0, import_react.useState)(null);
+	const [savingGrant, setSavingGrant] = (0, import_react.useState)(false);
+	const [grantError, setGrantError] = (0, import_react.useState)(null);
+	const [adsEnabledDraft, setAdsEnabledDraft] = (0, import_react.useState)(remoteSettings.adsEnabled);
+	const [adThresholdDraft, setAdThresholdDraft] = (0, import_react.useState)(String(remoteSettings.adThreshold));
+	const [savingAdSettings, setSavingAdSettings] = (0, import_react.useState)(false);
+	const [freeFormsDraft, setFreeFormsDraft] = (0, import_react.useState)(remoteSettings.freeForms);
+	const [savingFreeForms, setSavingFreeForms] = (0, import_react.useState)(false);
+	const [noticeEnabledDraft, setNoticeEnabledDraft] = (0, import_react.useState)(remoteSettings.noticeBanner.enabled);
+	const [noticeMessageDraft, setNoticeMessageDraft] = (0, import_react.useState)(remoteSettings.noticeBanner.message);
+	const [savingNotice, setSavingNotice] = (0, import_react.useState)(false);
+	const [minVersionDraft, setMinVersionDraft] = (0, import_react.useState)(remoteSettings.minAppVersion);
+	const [updateMsgDraft, setUpdateMsgDraft] = (0, import_react.useState)(remoteSettings.updateMessage);
+	const [forceUpdateDraft, setForceUpdateDraft] = (0, import_react.useState)(remoteSettings.forceUpdate);
+	const [savingUpdateCtrl, setSavingUpdateCtrl] = (0, import_react.useState)(false);
+	const [statsLoading, setStatsLoading] = (0, import_react.useState)(false);
+	const [statsError, setStatsError] = (0, import_react.useState)(null);
+	const [userSearch, setUserSearch] = (0, import_react.useState)("");
+	const [suspendingEmail, setSuspendingEmail] = (0, import_react.useState)(null);
+	const [userStats, setUserStats] = (0, import_react.useState)({
+		totalUsers: 0,
+		proCount: 0,
+		freeCount: 0,
+		suspendedCount: 0,
+		users: []
+	});
 	const [linkInput, setLinkInput] = (0, import_react.useState)(appDownloadLink || "https://my-invoice-831f1.web.app");
 	const [savingLink, setSavingLink] = (0, import_react.useState)(false);
 	const [linkErrorMsg, setLinkErrorMsg] = (0, import_react.useState)(null);
 	const [linkSavedNote, setLinkSavedNote] = (0, import_react.useState)(false);
+	const [newProEmail, setNewProEmail] = (0, import_react.useState)("");
+	const [submittingPro, setSubmittingPro] = (0, import_react.useState)(false);
+	const [removingProEmail, setRemovingProEmail] = (0, import_react.useState)(null);
+	const [proErrorMsg, setProErrorMsg] = (0, import_react.useState)(null);
+	(0, import_react.useEffect)(() => {
+		setAdsEnabledDraft(remoteSettings.adsEnabled);
+		setAdThresholdDraft(String(remoteSettings.adThreshold));
+		setFreeFormsDraft(remoteSettings.freeForms);
+		setNoticeEnabledDraft(remoteSettings.noticeBanner.enabled);
+		setNoticeMessageDraft(remoteSettings.noticeBanner.message);
+		setMinVersionDraft(remoteSettings.minAppVersion);
+		setUpdateMsgDraft(remoteSettings.updateMessage);
+		setForceUpdateDraft(remoteSettings.forceUpdate);
+	}, [remoteSettings]);
 	(0, import_react.useEffect)(() => {
 		setLinkInput(appDownloadLink || "https://my-invoice-831f1.web.app");
 	}, [appDownloadLink]);
-	if (!isRootMasterAdminEmail(user?.email)) return null;
-	const handleGrantPro = async (e) => {
-		e.preventDefault();
-		setErrorMsg(null);
-		if (!newEmail.trim()) {
-			setErrorMsg("Enter an email address to grant Lifetime Pro access.");
+	const loadUserStats = (0, import_react.useCallback)(async () => {
+		if (!isMaster) return;
+		setStatsLoading(true);
+		setStatsError(null);
+		try {
+			const overview = await fetchRegisteredUsersOverview(user?.email, adminProEmails);
+			setUserStats(overview);
+		} catch (err) {
+			setStatsError(err instanceof Error ? err.message : "Unable to load user directory stats");
+		} finally {
+			setStatsLoading(false);
+		}
+	}, [
+		isMaster,
+		user?.email,
+		adminProEmails
+	]);
+	(0, import_react.useEffect)(() => {
+		if (isMaster) loadUserStats();
+	}, [isMaster, loadUserStats]);
+	const filteredUsers = (0, import_react.useMemo)(() => {
+		const q = userSearch.trim().toLowerCase();
+		if (!q) return userStats.users;
+		return userStats.users.filter((u) => u.email.toLowerCase().includes(q));
+	}, [userStats.users, userSearch]);
+	if (!isMaster) return null;
+	const handleLookupUser = async (emailOverride) => {
+		const target = (emailOverride ?? lookupEmail).trim();
+		setGrantError(null);
+		if (!target) {
+			setGrantError("Enter a user Gmail address to inspect or edit access.");
 			return;
 		}
-		setSubmitting(true);
+		setLookingUpUser(true);
 		try {
-			await grantProEmail(newEmail);
-			setNewEmail("");
+			const result = await lookupUserGrantByEmail(target, user?.email);
+			setLookupEmail(result.email);
+			setLoadedGrant(result);
 		} catch (err) {
-			const msg = err instanceof Error ? err.message : "Unable to update config/admins";
-			setErrorMsg(msg);
+			const msg = err instanceof Error ? err.message : "Unable to load user access record";
+			setGrantError(msg);
 			showToast(msg);
 		} finally {
-			setSubmitting(false);
+			setLookingUpUser(false);
 		}
 	};
-	const handleRevokePro = async (email) => {
-		setErrorMsg(null);
-		setRemovingEmail(email);
+	const handleSaveUserGrant = async () => {
+		if (!loadedGrant) return;
+		setGrantError(null);
+		setSavingGrant(true);
 		try {
-			await revokeProEmail(email);
+			const saved = await saveUserAdminGrant(loadedGrant, user?.email);
+			setLoadedGrant(saved);
+			showToast(`Saved Pro & form access for ${saved.email}`);
+			loadUserStats();
 		} catch (err) {
-			const msg = err instanceof Error ? err.message : "Unable to remove email";
-			setErrorMsg(msg);
+			const msg = err instanceof Error ? err.message : "Unable to save user access";
+			setGrantError(msg);
 			showToast(msg);
 		} finally {
-			setRemovingEmail(null);
+			setSavingGrant(false);
+		}
+	};
+	const handleQuickSuspendToggle = async (targetUser) => {
+		if (isRootMasterAdminEmail(targetUser.email)) {
+			showToast("Master Admin account cannot be suspended.");
+			return;
+		}
+		setSuspendingEmail(targetUser.email);
+		try {
+			const nextSuspended = !targetUser.isSuspended;
+			await saveUserAdminGrant({
+				email: targetUser.email,
+				uid: targetUser.uid || void 0,
+				isPro: targetUser.isPro,
+				unlockedForms: targetUser.unlockedForms || {},
+				isSuspended: nextSuspended
+			}, user?.email);
+			if (loadedGrant?.email === targetUser.email) setLoadedGrant({
+				...loadedGrant,
+				isSuspended: nextSuspended
+			});
+			showToast(nextSuspended ? `Suspended ${targetUser.email}` : `Unsuspended ${targetUser.email}`);
+			await loadUserStats();
+		} catch (err) {
+			showToast(err instanceof Error ? err.message : "Unable to update suspension status");
+		} finally {
+			setSuspendingEmail(null);
+		}
+	};
+	const handleSaveAdSettings = async (e) => {
+		e.preventDefault();
+		const parsedThreshold = Math.max(1, Math.min(50, parseInt(adThresholdDraft, 10) || 5));
+		setSavingAdSettings(true);
+		try {
+			await updateRemoteSettings({
+				adsEnabled: adsEnabledDraft,
+				adThreshold: parsedThreshold
+			});
+			setAdThresholdDraft(String(parsedThreshold));
+		} catch (err) {
+			showToast(err instanceof Error ? err.message : "Unable to save ad settings");
+		} finally {
+			setSavingAdSettings(false);
+		}
+	};
+	const handleSaveFreeForms = async () => {
+		setSavingFreeForms(true);
+		try {
+			await updateRemoteSettings({ freeForms: freeFormsDraft });
+		} catch (err) {
+			showToast(err instanceof Error ? err.message : "Unable to save free form toggles");
+		} finally {
+			setSavingFreeForms(false);
+		}
+	};
+	const handleSaveNoticeBanner = async (e) => {
+		e.preventDefault();
+		setSavingNotice(true);
+		try {
+			await updateRemoteSettings({ noticeBanner: {
+				enabled: noticeEnabledDraft,
+				message: noticeMessageDraft.trim()
+			} });
+		} catch (err) {
+			showToast(err instanceof Error ? err.message : "Unable to save notice banner");
+		} finally {
+			setSavingNotice(false);
+		}
+	};
+	const handleSaveUpdateControl = async (e) => {
+		e.preventDefault();
+		setSavingUpdateCtrl(true);
+		try {
+			await updateRemoteSettings({
+				minAppVersion: minVersionDraft.trim() || "1.0",
+				updateMessage: updateMsgDraft.trim() || "A new version of MY INVOICE is available. Update now for the latest features and fixes.",
+				forceUpdate: forceUpdateDraft
+			});
+		} catch (err) {
+			showToast(err instanceof Error ? err.message : "Unable to save update control");
+		} finally {
+			setSavingUpdateCtrl(false);
 		}
 	};
 	const handleSaveDownloadLink = async (e) => {
@@ -124896,6 +126620,40 @@ var SuperAdminConsole = () => {
 			showToast(msg);
 		} finally {
 			setSavingLink(false);
+		}
+	};
+	const handleGrantProList = async (e) => {
+		e.preventDefault();
+		setProErrorMsg(null);
+		if (!newProEmail.trim()) {
+			setProErrorMsg("Enter an email address to grant Lifetime Pro access.");
+			return;
+		}
+		setSubmittingPro(true);
+		try {
+			await grantProEmail(newProEmail);
+			setNewProEmail("");
+			loadUserStats();
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Unable to update config/admins";
+			setProErrorMsg(msg);
+			showToast(msg);
+		} finally {
+			setSubmittingPro(false);
+		}
+	};
+	const handleRevokeProList = async (email) => {
+		setProErrorMsg(null);
+		setRemovingProEmail(email);
+		try {
+			await revokeProEmail(email);
+			loadUserStats();
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Unable to remove email";
+			setProErrorMsg(msg);
+			showToast(msg);
+		} finally {
+			setRemovingProEmail(null);
 		}
 	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
@@ -124917,161 +126675,725 @@ var SuperAdminConsole = () => {
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex flex-wrap items-center gap-2",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-								className: "font-headline text-[15.5px] font-bold text-white",
-								children: "Super Admin Console"
+								className: "font-headline text-[16px] font-bold text-white",
+								children: "Super Admin Control"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 								className: "px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 border border-amber-300/30 text-[10.5px] font-bold",
 								children: "Lifetime Pro — Ad-Free"
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 							className: "text-[11.5px] text-slate-300 mt-0.5",
-							children: ["Root Master Admin: ", /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "font-mono text-amber-200",
-								children: ROOT_MASTER_ADMIN_EMAIL
-							})]
+							children: [
+								"Root Master Admin:",
+								" ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "font-mono text-amber-200",
+									children: ROOT_MASTER_ADMIN_EMAIL
+								})
+							]
 						})]
 					})]
 				})
 			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-				onSubmit: handleSaveDownloadLink,
-				className: "p-3 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-2",
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-white/10 border border-white/15",
+				children: [
+					{
+						id: "users",
+						label: "Users & Grants",
+						icon: "manage_accounts"
+					},
+					{
+						id: "ads-forms",
+						label: "Ads & Forms",
+						icon: "tune"
+					},
+					{
+						id: "notice-update",
+						label: "Notice & Update",
+						icon: "campaign"
+					}
+				].map((tab) => {
+					const active = activeTab === tab.id;
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => setActiveTab(tab.id),
+						className: `min-h-[38px] px-2 py-1.5 rounded-lg text-[11.5px] font-bold inline-flex items-center justify-center gap-1 transition-colors ${active ? "bg-amber-400 text-slate-950 shadow-xs" : "text-slate-200 hover:bg-white/10"}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[16px]",
+							"aria-hidden": "true",
+							children: tab.icon
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "truncate",
+							children: tab.label
+						})]
+					}, tab.id);
+				})
+			}),
+			activeTab === "users" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col gap-4",
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center justify-between gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-							htmlFor: "super-admin-app-download-link",
-							className: "text-[12px] font-bold text-amber-200 flex items-center gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "material-symbols-outlined text-[16px]",
-								"aria-hidden": "true",
-								children: "link"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "App Download / Play Store Link" })]
-						}), linkSavedNote && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-[11px] font-bold text-emerald-300",
-							children: "Saved to Firestore"
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-col sm:flex-row gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							id: "super-admin-app-download-link",
-							type: "url",
-							value: linkInput,
-							onChange: (e) => setLinkInput(e.target.value),
-							placeholder: DEFAULT_APP_DOWNLOAD_LINK,
-							className: "flex-1 min-h-[42px] px-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 font-mono text-[12.5px] focus:outline-none focus:ring-2 focus:ring-emerald-300/60",
-							required: true
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "submit",
-							disabled: savingLink,
-							onClick: (e) => triggerActionFeedback(e),
-							className: "min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "material-symbols-outlined text-[17px]",
-								"aria-hidden": "true",
-								children: "save"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: savingLink ? "Saving..." : "Save Link" })]
-						})]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-						className: "text-[11px] text-slate-300 leading-snug",
+						className: "p-3.5 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-3",
 						children: [
-							"Stored in ",
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
-								className: "px-1 py-0.5 rounded bg-white/10 font-mono text-[10.5px]",
-								children: "config/admins.appDownloadLink"
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+								className: "text-[13px] font-bold text-amber-200 flex items-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[17px]",
+									"aria-hidden": "true",
+									children: "key"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "1. User Pro & Individual Form Unlocker" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-[11px] text-slate-300 mt-0.5",
+								children: [
+									"Search any user Gmail to toggle Full Pro Access, unlock individual forms, or suspend access live via",
+									" ",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
+										className: "font-mono text-[10.5px] bg-white/10 px-1 rounded",
+										children: "admin_grants"
+									}),
+									"."
+								]
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+								onSubmit: (e) => {
+									e.preventDefault();
+									handleLookupUser();
+								},
+								className: "flex flex-col sm:flex-row gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "email",
+									value: lookupEmail,
+									onChange: (e) => setLookupEmail(e.target.value),
+									placeholder: "Enter user Gmail (e.g. buyer@gmail.com)",
+									"aria-label": "Search user Gmail",
+									className: "flex-1 min-h-[42px] px-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 text-[13px] focus:outline-none focus:ring-2 focus:ring-amber-300/60",
+									required: true
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "submit",
+									disabled: lookingUpUser,
+									onClick: (e) => triggerActionFeedback(e),
+									className: "min-h-[42px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 shrink-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[17px]",
+										"aria-hidden": "true",
+										children: "search"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: lookingUpUser ? "Loading..." : "Load User" })]
+								})]
 							}),
-							" and used automatically in all Team WhatsApp Invites."
+							grantError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[11.5px] font-semibold text-rose-300",
+								children: grantError
+							}),
+							loadedGrant && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "p-3 rounded-xl bg-slate-950/55 border border-amber-300/30 flex flex-col gap-3",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[13px] font-bold font-mono text-white break-all",
+												children: loadedGrant.email
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[10.5px] text-slate-300",
+												children: loadedGrant.uid ? `Linked UID: ${loadedGrant.uid.slice(0, 12)}...` : "Pre-grant active (applies automatically when this Gmail logs in)"
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-1.5 shrink-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: `px-2 py-0.5 rounded-full text-[10px] font-bold ${loadedGrant.isPro ? "bg-emerald-500/25 text-emerald-200 border border-emerald-400/40" : "bg-white/10 text-slate-200"}`,
+												children: loadedGrant.isPro ? "PRO ACTIVE" : "FREE"
+											}), loadedGrant.isSuspended && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "px-2 py-0.5 rounded-full bg-rose-500/30 text-rose-200 border border-rose-400/40 text-[10px] font-bold",
+												children: "SUSPENDED"
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "grid grid-cols-1 sm:grid-cols-2 gap-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "p-2.5 rounded-xl bg-white/8 border border-white/15 flex items-center justify-between gap-2 cursor-pointer",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-[12px] font-bold text-white",
+												children: "Full Pro Access (All 8 Forms)"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-[10.5px] text-slate-300",
+												children: "Multi-User, Desktop Web, Ad-Free"
+											})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "checkbox",
+												checked: loadedGrant.isPro,
+												onChange: (e) => setLoadedGrant({
+													...loadedGrant,
+													isPro: e.target.checked
+												}),
+												className: "w-5 h-5 accent-emerald-400 shrink-0"
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+											className: "p-2.5 rounded-xl bg-rose-500/12 border border-rose-400/30 flex items-center justify-between gap-2 cursor-pointer",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-[12px] font-bold text-rose-200",
+												children: "Suspend Account"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "block text-[10.5px] text-rose-200/80",
+												children: "Blocks app access on login"
+											})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "checkbox",
+												checked: loadedGrant.isSuspended,
+												disabled: isRootMasterAdminEmail(loadedGrant.email),
+												onChange: (e) => setLoadedGrant({
+													...loadedGrant,
+													isSuspended: e.target.checked
+												}),
+												className: "w-5 h-5 accent-rose-500 shrink-0"
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex flex-col gap-1.5",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[11px] font-bold uppercase tracking-wider text-slate-300",
+											children: "Individual Form Unlocks (Even Without Full Pro)"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "grid grid-cols-1 sm:grid-cols-2 gap-1.5",
+											children: MANAGED_FORM_SLOTS.map((slot) => {
+												const checked = Boolean(loadedGrant.unlockedForms?.[slot.id]);
+												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+													className: `px-2.5 py-2 rounded-lg border text-[11.5px] flex items-center justify-between gap-2 cursor-pointer ${checked ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-100" : "bg-white/5 border-white/10 text-slate-200"}`,
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "truncate",
+														children: slot.label
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+														type: "checkbox",
+														checked,
+														onChange: (e) => setLoadedGrant({
+															...loadedGrant,
+															unlockedForms: {
+																...loadedGrant.unlockedForms || {},
+																[slot.id]: e.target.checked
+															}
+														}),
+														className: "w-4 h-4 accent-emerald-400 shrink-0"
+													})]
+												}, slot.id);
+											})
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										disabled: savingGrant,
+										onClick: (e) => {
+											triggerActionFeedback(e);
+											handleSaveUserGrant();
+										},
+										className: "w-full min-h-[42px] rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-[13px] inline-flex items-center justify-center gap-1.5",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "material-symbols-outlined text-[18px]",
+											"aria-hidden": "true",
+											children: "save"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: savingGrant ? "Saving Access..." : "Save User Access" })]
+									})
+								]
+							})
 						]
 					}),
-					linkErrorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "text-[11.5px] font-semibold text-rose-300",
-						children: linkErrorMsg
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-3.5 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-3",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+									className: "text-[13px] font-bold text-amber-200 flex items-center gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[17px]",
+										"aria-hidden": "true",
+										children: "analytics"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "6. Live User Stats & Suspension" })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									disabled: statsLoading,
+									onClick: () => void loadUserStats(),
+									className: "px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-60",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[14px]",
+										"aria-hidden": "true",
+										children: "refresh"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: statsLoading ? "Loading..." : "Refresh" })]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-2 sm:grid-cols-4 gap-2",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "p-2.5 rounded-xl bg-white/10 border border-white/10 text-center",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "block text-[10px] uppercase tracking-wider text-slate-300",
+											children: "Total Users"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-mono text-[18px] font-bold text-white",
+											children: userStats.totalUsers
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-center",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "block text-[10px] uppercase tracking-wider text-emerald-200",
+											children: "Pro / VIP"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-mono text-[18px] font-bold text-emerald-200",
+											children: userStats.proCount
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "p-2.5 rounded-xl bg-blue-500/15 border border-blue-400/30 text-center",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "block text-[10px] uppercase tracking-wider text-blue-200",
+											children: "Free Users"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-mono text-[18px] font-bold text-blue-200",
+											children: userStats.freeCount
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/30 text-center",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "block text-[10px] uppercase tracking-wider text-rose-200",
+											children: "Suspended"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "font-mono text-[18px] font-bold text-rose-200",
+											children: userStats.suspendedCount
+										})]
+									})
+								]
+							}),
+							statsError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[11.5px] font-semibold text-rose-300",
+								children: statsError
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "search",
+								value: userSearch,
+								onChange: (e) => setUserSearch(e.target.value),
+								placeholder: "Filter registered users by Gmail...",
+								className: "w-full min-h-[38px] px-3 rounded-xl bg-white/10 border border-white/20 text-white placeholder:text-slate-300 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-amber-300/60"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex flex-col gap-1.5 max-h-[240px] overflow-y-auto pr-0.5",
+								children: filteredUsers.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-[11.5px] text-slate-300 p-3 rounded-xl bg-white/5 text-center",
+									children: statsLoading ? "Loading registered accounts..." : "No matching registered accounts found."
+								}) : filteredUsers.map((u) => {
+									const isAdminRow = isRootMasterAdminEmail(u.email);
+									const unlockedCount = Object.values(u.unlockedForms || {}).filter(Boolean).length;
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "p-2.5 rounded-xl bg-white/8 border border-white/12 flex flex-wrap items-center justify-between gap-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0 flex-1",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[12px] font-mono font-semibold text-white truncate",
+												children: u.email
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex flex-wrap items-center gap-1.5 mt-0.5",
+												children: [
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: `px-1.5 py-0.5 rounded text-[9.5px] font-bold ${u.isPro ? "bg-emerald-500/25 text-emerald-200" : "bg-white/15 text-slate-200"}`,
+														children: u.isPro ? "PRO" : "FREE"
+													}),
+													unlockedCount > 0 && !u.isPro && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-200 text-[9.5px] font-bold",
+														children: [
+															"+",
+															unlockedCount,
+															" Form",
+															unlockedCount > 1 ? "s" : ""
+														]
+													}),
+													u.isSuspended && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "px-1.5 py-0.5 rounded bg-rose-500/30 text-rose-200 text-[9.5px] font-bold",
+														children: "SUSPENDED"
+													})
+												]
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-1.5 shrink-0",
+											children: [u.email.includes("@") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => void handleLookupUser(u.email),
+												className: "px-2 py-1 rounded-lg bg-white/12 hover:bg-white/20 text-white text-[10.5px] font-bold",
+												children: "Manage"
+											}), !isAdminRow && u.email.includes("@") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												disabled: suspendingEmail === u.email,
+												onClick: () => void handleQuickSuspendToggle(u),
+												className: `px-2 py-1 rounded-lg text-[10.5px] font-bold disabled:opacity-50 ${u.isSuspended ? "bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-100" : "bg-rose-500/25 hover:bg-rose-500/40 text-rose-100"}`,
+												children: suspendingEmail === u.email ? "..." : u.isSuspended ? "Unsuspend" : "Suspend"
+											})]
+										})]
+									}, `${u.email}-${u.uid}`);
+								})
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-3.5 rounded-xl bg-white/6 border border-white/12 flex flex-col gap-2.5",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[11.5px] font-bold text-slate-200",
+								children: [
+									"VIP Lifetime Pro List (",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
+										className: "font-mono text-[10.5px]",
+										children: "config/admins.proEmails"
+									}),
+									" · ",
+									adminProEmails.length,
+									")"
+								]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+								onSubmit: handleGrantProList,
+								className: "flex flex-col sm:flex-row gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "email",
+									value: newProEmail,
+									onChange: (e) => setNewProEmail(e.target.value),
+									placeholder: "Add VIP Gmail to permanent Pro list...",
+									className: "flex-1 min-h-[40px] px-3 rounded-xl bg-white/10 border border-white/20 text-white placeholder:text-slate-300 text-[12.5px]",
+									required: true
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "submit",
+									disabled: submittingPro,
+									className: "min-h-[40px] px-3.5 rounded-xl bg-amber-400/90 hover:bg-amber-300 text-slate-950 font-bold text-[12px] shrink-0 disabled:opacity-60",
+									children: submittingPro ? "Adding..." : "+ Add VIP"
+								})]
+							}),
+							proErrorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[11px] font-semibold text-rose-300",
+								children: proErrorMsg
+							}),
+							adminProEmails.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "flex flex-col gap-1.5",
+								children: adminProEmails.map((proEmail) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "px-3 py-1.5 rounded-lg bg-white/10 border border-white/10 flex items-center justify-between gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[12px] font-mono text-white truncate",
+										children: proEmail
+									}), !isRootMasterAdminEmail(proEmail) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										disabled: removingProEmail === proEmail,
+										onClick: () => handleRevokeProList(proEmail),
+										className: "px-2 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 text-[11px] font-bold shrink-0",
+										children: removingProEmail === proEmail ? "..." : "Remove"
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[10px] font-bold text-amber-300 shrink-0",
+										children: "Permanent"
+									})]
+								}, proEmail))
+							})
+						]
 					})
 				]
 			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-				className: "text-[12px] text-slate-200 leading-relaxed",
-				children: [
-					"Add any personal or VIP Gmail address to Firestore ",
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
-						className: "px-1.5 py-0.5 rounded bg-white/10 font-mono text-[11px]",
-						children: "config/admins"
-					}),
-					" (",
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
-						className: "px-1 py-0.5 rounded bg-white/10 font-mono text-[11px]",
-						children: "proEmails"
-					}),
-					") for instant Lifetime Pro access (all 8 firms, Multi-User access, Desktop Web sync, zero ads) without rebuilding the APK."
-				]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-				onSubmit: handleGrantPro,
-				className: "flex flex-col sm:flex-row gap-2",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-					type: "email",
-					value: newEmail,
-					onChange: (e) => setNewEmail(e.target.value),
-					placeholder: "Enter VIP Gmail address...",
-					"aria-label": "VIP Gmail address for Lifetime Pro",
-					className: "flex-1 min-h-[44px] px-3.5 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-amber-300/60",
-					required: true
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "submit",
-					disabled: submitting,
-					onClick: (e) => triggerActionFeedback(e),
-					className: "min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-[13px] inline-flex items-center justify-center gap-1.5 shrink-0",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "material-symbols-outlined text-[18px]",
-						"aria-hidden": "true",
-						children: "workspace_premium"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: submitting ? "Saving..." : "Grant Lifetime Pro" })]
-				})]
-			}),
-			errorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-				className: "text-[12px] font-semibold text-rose-300",
-				children: errorMsg
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex flex-col gap-1.5",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-					className: "text-[11px] font-bold uppercase tracking-wider text-slate-300",
+			activeTab === "ads-forms" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col gap-4",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					onSubmit: handleSaveAdSettings,
+					className: "p-3.5 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-3",
 					children: [
-						"Active Lifetime Pro Emails (",
-						adminProEmails.length,
-						")"
-					]
-				}), adminProEmails.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-					className: "text-[12px] text-slate-300 p-2.5 rounded-xl bg-white/5 border border-white/10",
-					children: [
-						"No extra emails added in ",
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
-							className: "font-mono",
-							children: "config/admins.proEmails"
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+							className: "text-[13px] font-bold text-amber-200 flex items-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[17px]",
+								"aria-hidden": "true",
+								children: "ad_units"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "2. Ad Frequency & Global Ad Switch" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[11px] text-slate-300 mt-0.5",
+							children: "Controls Google AdMob (Test Mode) on Android for regular free users. Master Admin, VIP/Pro users, and your team are always 100% Ad-Free."
+						})] }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "p-3 rounded-xl bg-white/10 border border-white/15 flex items-center justify-between gap-3 cursor-pointer",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "block text-[12.5px] font-bold text-white",
+								children: [
+									"Global Ads Master Switch (",
+									adsEnabledDraft ? "ON" : "OFF",
+									")"
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "block text-[11px] text-slate-300",
+								children: "Turn OFF to disable all Banner, Interstitial & Rewarded ads globally."
+							})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "checkbox",
+								checked: adsEnabledDraft,
+								onChange: (e) => setAdsEnabledDraft(e.target.checked),
+								className: "w-5 h-5 accent-emerald-400 shrink-0"
+							})]
 						}),
-						" yet. Root Master Admin always has permanent Lifetime Pro access."
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-end",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[11.5px] font-semibold text-slate-200",
+									children: "Interstitial Activity Threshold (Default: 5 actions)"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "number",
+									min: 1,
+									max: 50,
+									value: adThresholdDraft,
+									onChange: (e) => setAdThresholdDraft(e.target.value),
+									className: "min-h-[42px] px-3 rounded-xl bg-white/10 border border-white/25 text-white font-mono text-[13.5px] focus:outline-none focus:ring-2 focus:ring-amber-300/60",
+									required: true
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "submit",
+								disabled: savingAdSettings,
+								onClick: (e) => triggerActionFeedback(e),
+								className: "min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[17px]",
+									"aria-hidden": "true",
+									children: "save"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: savingAdSettings ? "Saving..." : "Save Ad Settings" })]
+							})]
+						})
 					]
-				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "flex flex-col gap-1.5",
-					children: adminProEmails.map((proEmail) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "px-3 py-2 rounded-xl bg-white/10 border border-white/15 flex items-center justify-between gap-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-[12.5px] font-mono text-white truncate",
-							children: proEmail
-						}), proEmail !== "nadimkhannpk2020@gmail.com" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "p-3.5 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-3",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+							className: "text-[13px] font-bold text-amber-200 flex items-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[17px]",
+								"aria-hidden": "true",
+								children: "lock_open"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "3. Dynamic Form Free / Lock Toggle" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+							className: "text-[11px] text-slate-300 mt-0.5",
+							children: [
+								"Choose which of the 8 forms are globally FREE vs LOCKED for regular users (synced via",
+								" ",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
+									className: "font-mono text-[10.5px] bg-white/10 px-1 rounded",
+									children: "app_config/settings.freeForms"
+								}),
+								")."
+							]
+						})] }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "grid grid-cols-1 sm:grid-cols-2 gap-2",
+							children: MANAGED_FORM_SLOTS.map((slot) => {
+								const isFree = typeof freeFormsDraft[slot.id] === "boolean" ? freeFormsDraft[slot.id] : slot.defaultFree;
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: `p-2.5 rounded-xl border flex items-center justify-between gap-2 cursor-pointer transition-colors ${isFree ? "bg-emerald-500/15 border-emerald-400/40" : "bg-white/6 border-white/15"}`,
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "min-w-0",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "block text-[12px] font-bold text-white truncate",
+											children: slot.label
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: `text-[10px] font-bold uppercase ${isFree ? "text-emerald-300" : "text-amber-300"}`,
+											children: isFree ? "FREE FOR ALL" : "LOCKED (REWARDED / PRO)"
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "checkbox",
+										checked: isFree,
+										onChange: (e) => setFreeFormsDraft((prev) => ({
+											...prev,
+											[slot.id]: e.target.checked
+										})),
+										className: "w-5 h-5 accent-emerald-400 shrink-0"
+									})]
+								}, slot.id);
+							})
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
-							disabled: removingEmail === proEmail,
-							onClick: () => handleRevokePro(proEmail),
-							className: "px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 text-[11.5px] font-bold shrink-0 disabled:opacity-50",
-							children: removingEmail === proEmail ? "Removing..." : "Remove"
-						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-[10.5px] font-bold text-amber-300 shrink-0",
-							children: "Permanent"
-						})]
-					}, proEmail))
+							disabled: savingFreeForms,
+							onClick: (e) => {
+								triggerActionFeedback(e);
+								handleSaveFreeForms();
+							},
+							className: "w-full min-h-[42px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-[13px] inline-flex items-center justify-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "save"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: savingFreeForms ? "Saving Form Locks..." : "Save Form Free / Lock Rules" })]
+						})
+					]
 				})]
+			}),
+			activeTab === "notice-update" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col gap-4",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+						onSubmit: handleSaveNoticeBanner,
+						className: "p-3.5 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-3",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+									className: "text-[13px] font-bold text-amber-200 flex items-center gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[17px]",
+										"aria-hidden": "true",
+										children: "campaign"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "4. Global Notice Banner" })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "inline-flex items-center gap-2 cursor-pointer text-[11.5px] font-bold text-white",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "checkbox",
+										checked: noticeEnabledDraft,
+										onChange: (e) => setNoticeEnabledDraft(e.target.checked),
+										className: "w-4 h-4 accent-emerald-400"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: noticeEnabledDraft ? "Visible" : "Hidden" })]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", {
+								rows: 2,
+								value: noticeMessageDraft,
+								onChange: (e) => setNoticeMessageDraft(e.target.value),
+								placeholder: "Write announcement shown at the top of every user's Home Dashboard...",
+								className: "w-full px-3 py-2.5 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-amber-300/60"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "submit",
+								disabled: savingNotice,
+								onClick: (e) => triggerActionFeedback(e),
+								className: "w-full min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[17px]",
+									"aria-hidden": "true",
+									children: "save"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: savingNotice ? "Publishing..." : "Save Notice Banner" })]
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+						onSubmit: handleSaveUpdateControl,
+						className: "p-3.5 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-3",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+									className: "text-[13px] font-bold text-amber-200 flex items-center gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[17px]",
+										"aria-hidden": "true",
+										children: "system_update"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "5. Force / Soft App Update Control" })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "px-2 py-0.5 rounded bg-white/10 font-mono text-[10.5px] text-slate-200",
+									children: ["App v", "1.0"]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "flex flex-col gap-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[11px] font-semibold text-slate-200",
+										children: "Minimum App Version"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										value: minVersionDraft,
+										onChange: (e) => setMinVersionDraft(e.target.value),
+										placeholder: "e.g. 1.0 or 1.2",
+										className: "min-h-[40px] px-3 rounded-xl bg-white/10 border border-white/25 text-white font-mono text-[13px]"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "p-2.5 rounded-xl bg-white/10 border border-white/15 flex items-center justify-between gap-2 cursor-pointer self-end min-h-[40px]",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[11.5px] font-bold text-white",
+										children: forceUpdateDraft ? "Force Update (Blocking)" : "Soft Update (Dismissible)"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "checkbox",
+										checked: forceUpdateDraft,
+										onChange: (e) => setForceUpdateDraft(e.target.checked),
+										className: "w-4 h-4 accent-rose-400 shrink-0"
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex flex-col gap-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[11px] font-semibold text-slate-200",
+									children: "Update Message"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", {
+									rows: 2,
+									value: updateMsgDraft,
+									onChange: (e) => setUpdateMsgDraft(e.target.value),
+									placeholder: "Message displayed to users on older app versions...",
+									className: "w-full px-3 py-2 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 text-[12.5px]"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "submit",
+								disabled: savingUpdateCtrl,
+								onClick: (e) => triggerActionFeedback(e),
+								className: "w-full min-h-[40px] rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "material-symbols-outlined text-[17px]",
+									"aria-hidden": "true",
+									children: "save"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: savingUpdateCtrl ? "Saving..." : "Save Update Control" })]
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+						onSubmit: handleSaveDownloadLink,
+						className: "p-3.5 rounded-xl bg-white/8 border border-white/15 flex flex-col gap-2",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									htmlFor: "super-admin-app-download-link",
+									className: "text-[12px] font-bold text-amber-200 flex items-center gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[16px]",
+										"aria-hidden": "true",
+										children: "link"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "App Download / Play Store Link" })]
+								}), linkSavedNote && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[11px] font-bold text-emerald-300",
+									children: "Saved"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-col sm:flex-row gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									id: "super-admin-app-download-link",
+									type: "url",
+									value: linkInput,
+									onChange: (e) => setLinkInput(e.target.value),
+									placeholder: "https://my-invoice-831f1.web.app",
+									className: "flex-1 min-h-[40px] px-3 rounded-xl bg-white/10 border border-white/25 text-white placeholder:text-slate-300 font-mono text-[12px]",
+									required: true
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "submit",
+									disabled: savingLink,
+									onClick: (e) => triggerActionFeedback(e),
+									className: "min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-[12px] inline-flex items-center justify-center gap-1.5 shrink-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "material-symbols-outlined text-[16px]",
+										"aria-hidden": "true",
+										children: "save"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: savingLink ? "Saving..." : "Save Link" })]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[10.5px] text-slate-300",
+								children: "Used automatically in Update App prompts and Team WhatsApp Invites."
+							}),
+							linkErrorMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[11px] font-semibold text-rose-300",
+								children: linkErrorMsg
+							})
+						]
+					})
+				]
 			})
 		]
 	});
@@ -129314,7 +131636,20 @@ var ActiveScreenRouter = () => {
 	}
 };
 var AuthGate = () => {
-	const { user, authLoading, localMode, authPromptOpen } = useAuth();
+	const { user, authLoading, localMode, authPromptOpen, logout } = useAuth();
+	const { isAccountSuspended, isDesktopWebBlocked, remoteSettings, appDownloadLink, hasVipAccess } = useApp();
+	const [dismissedSoftUpdateVersion, setDismissedSoftUpdateVersion] = import_react.useState(null);
+	const needsAppUpdate = isVersionOlderThan("1.0", remoteSettings.minAppVersion);
+	const isForceUpdateBlocked = Boolean(user && needsAppUpdate && remoteSettings.forceUpdate && !hasVipAccess);
+	const showSoftUpdateDialog = Boolean(user && needsAppUpdate && !isForceUpdateBlocked && dismissedSoftUpdateVersion !== remoteSettings.minAppVersion);
+	import_react.useEffect(() => {
+		if (isAccountSuspended || isDesktopWebBlocked || isForceUpdateBlocked || !user) adMobController.hideAndRemoveBanner();
+	}, [
+		isAccountSuspended,
+		isDesktopWebBlocked,
+		isForceUpdateBlocked,
+		user
+	]);
 	if (authLoading) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "min-h-screen w-full bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface flex flex-col items-center justify-center gap-3 px-4",
 		children: [
@@ -129337,10 +131672,227 @@ var AuthGate = () => {
 		]
 	});
 	if (!user && !localMode || authPromptOpen) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AuthView, { canDismissToLocal: localMode && authPromptOpen });
+	if (user && isAccountSuspended) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "min-h-screen w-full bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background flex items-center justify-center p-4",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full max-w-md rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-rose-300 dark:border-rose-800/70 shadow-xl p-6 flex flex-col items-center text-center gap-4",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "w-14 h-14 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 flex items-center justify-center",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[30px]",
+						"aria-hidden": "true",
+						children: "block"
+					})
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-1.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+						className: "font-headline text-[19px] font-bold text-light-on-surface dark:text-dark-on-surface",
+						children: "Account Suspended"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[14px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed",
+						children: "Your account has been suspended. Contact support."
+					})]
+				}),
+				user.email && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+					className: "px-3 py-1.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container font-mono text-[12px] text-light-on-surface-variant break-all",
+					children: user.email
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: () => {
+						logout();
+					},
+					className: "w-full min-h-[46px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-bold text-[14px] inline-flex items-center justify-center gap-2 hover:opacity-95",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[19px]",
+						"aria-hidden": "true",
+						children: "logout"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Logout" })]
+				})
+			]
+		})
+	});
+	if (user && isDesktopWebBlocked) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "min-h-screen w-full bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background flex items-center justify-center p-4",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full max-w-md rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-xl p-6 flex flex-col items-center text-center gap-4",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "w-16 h-16 rounded-2xl bg-gradient-to-br from-[#0F2C59] to-[#0B6E4F] text-white shadow-md flex items-center justify-center",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[32px]",
+						"aria-hidden": "true",
+						children: "devices"
+					})
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-2",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "mx-auto px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 text-[11px] font-bold uppercase tracking-wide",
+							children: "MY INVOICE · Web Portal"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+							className: "font-headline text-[19px] font-bold text-light-on-surface dark:text-dark-on-surface leading-snug",
+							children: "Desktop Web Access — Pro Feature (Coming Soon)"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[13.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed",
+							children: "Free accounts are supported on our official Android Mobile App. Please sign in on the Android app to continue billing."
+						})
+					]
+				}),
+				user.email && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "w-full px-3.5 py-2.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant/60 text-[12px] text-light-on-surface-variant",
+					children: [
+						"Signed in as",
+						" ",
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+							className: "font-mono text-light-on-surface dark:text-dark-on-surface break-all",
+							children: user.email
+						})
+					]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: () => {
+						logout();
+					},
+					className: "w-full min-h-[48px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-bold text-[14.5px] inline-flex items-center justify-center gap-2 hover:opacity-95 shadow-sm",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[19px]",
+						"aria-hidden": "true",
+						children: "logout"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Logout" })]
+				})
+			]
+		})
+	});
+	if (isForceUpdateBlocked) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "min-h-screen w-full bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background flex items-center justify-center p-4",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full max-w-md rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-xl p-6 flex flex-col items-center text-center gap-4",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "w-15 h-15 rounded-2xl bg-light-primary/12 text-light-primary dark:bg-dark-primary/20 dark:text-dark-primary flex items-center justify-center",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "material-symbols-outlined text-[32px]",
+						"aria-hidden": "true",
+						children: "system_update"
+					})
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col gap-1.5",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "mx-auto px-2.5 py-0.5 rounded-full bg-light-primary/10 text-light-primary dark:text-dark-primary text-[11px] font-bold font-mono",
+							children: [
+								"v",
+								"1.0",
+								" → v",
+								remoteSettings.minAppVersion
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+							className: "font-headline text-[19px] font-bold text-light-on-surface dark:text-dark-on-surface",
+							children: "Update Required"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[13.5px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed",
+							children: remoteSettings.updateMessage
+						})
+					]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "w-full flex flex-col gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+						href: appDownloadLink,
+						target: "_blank",
+						rel: "noopener noreferrer",
+						className: "w-full min-h-[48px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-bold text-[14.5px] inline-flex items-center justify-center gap-2 hover:opacity-95 shadow-sm",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "material-symbols-outlined text-[20px]",
+							"aria-hidden": "true",
+							children: "download"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Update App Now" })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => {
+							logout();
+						},
+						className: "w-full min-h-[42px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant font-semibold text-[13px]",
+						children: "Logout"
+					})]
+				})
+			]
+		})
+	});
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
 		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SplashScreen, {}),
 		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaveSuccessOverlay, {}),
-		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ActiveScreenRouter, {})
+		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ActiveScreenRouter, {}),
+		showSoftUpdateDialog && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			role: "dialog",
+			"aria-modal": "true",
+			"aria-labelledby": "soft-update-dialog-title",
+			className: "no-print fixed inset-0 z-[9990] flex items-center justify-center p-4 bg-black/50 backdrop-blur-[2px]",
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "w-full max-w-sm rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant shadow-2xl p-5 flex flex-col gap-3.5",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-start gap-3",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-11 h-11 rounded-xl bg-light-primary/12 text-light-primary dark:bg-dark-primary/20 dark:text-dark-primary flex items-center justify-center shrink-0",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[24px]",
+								"aria-hidden": "true",
+								children: "system_update"
+							})
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+								id: "soft-update-dialog-title",
+								className: "font-headline text-[16px] font-bold text-light-on-surface dark:text-dark-on-surface",
+								children: "New Update Available"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-[11.5px] font-mono text-light-secondary dark:text-dark-secondary",
+								children: [
+									"Installed v",
+									"1.0",
+									" · Latest v",
+									remoteSettings.minAppVersion
+								]
+							})]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed",
+						children: remoteSettings.updateMessage
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2 pt-1",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setDismissedSoftUpdateVersion(remoteSettings.minAppVersion),
+							className: "flex-1 min-h-[44px] rounded-xl border border-light-outline-variant dark:border-dark-outline-variant text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface",
+							children: "Later"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", {
+							href: appDownloadLink,
+							target: "_blank",
+							rel: "noopener noreferrer",
+							className: "flex-1 min-h-[44px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-bold inline-flex items-center justify-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "material-symbols-outlined text-[18px]",
+								"aria-hidden": "true",
+								children: "download"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Update Now" })]
+						})]
+					})
+				]
+			})
+		})
 	] });
 };
 function App() {
@@ -129359,4 +131911,4 @@ function App() {
 }
 // src/main.tsx
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}));
-export { buildRequestInit as a, __exportAll as c, __toESM as d, WebPlugin as i, __require as l, init_typeof as n, __commonJSMin as o, Encoding as r, __esmMin as s, _typeof as t, __toCommonJS as u };
+export { WebPlugin as a, __esmMin as c, __toCommonJS as d, __toESM as f, AdmobConsentStatus as i, __exportAll as l, init_typeof as n, buildRequestInit as o, Encoding as r, __commonJSMin as s, _typeof as t, __require as u };

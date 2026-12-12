@@ -1,10 +1,13 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
-import { ScreenId } from '../types';
+import { FirmProfile, ScreenId } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { Modal } from './Modal';
+import { LockedFormModal } from './LockedFormModal';
 import { triggerHaptic } from '../utils/haptics';
+import { adMobController } from '../services/adMobService';
+import { formatRemainingUnlockTime } from '../services/remoteConfigService';
 
 export const LOGO_SRC = '/pwa-192x192.png';
 
@@ -172,6 +175,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
     saveSuccessBanner,
     errorAlert,
     clearErrorAlert,
+    shouldShowAds,
+    getFormUnlockStatus,
   } = useApp();
 
   const roleLabel =
@@ -183,6 +188,17 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   const [customFyModalOpen, setCustomFyModalOpen] = React.useState(false);
   const [customFyInput, setCustomFyInput] = React.useState('');
   const [firmSwitcherOpen, setFirmSwitcherOpen] = React.useState(false);
+  const [lockedFirmPrompt, setLockedFirmPrompt] = React.useState<FirmProfile | null>(null);
+
+  // Rule A: Policy-Safe Adaptive Bottom Banner Ad for regular Android users only.
+  // Positioned cleanly above Bottom Navigation Bar (margin 66dp) or at screen bottom (margin 0dp)
+  // while stickyFooter lifts above the banner with >= 16px buffer.
+  React.useEffect(() => {
+    void adMobController.syncBottomBanner({
+      shouldDisplay: shouldShowAds,
+      bottomMarginDp: showBottomNav ? 66 : 0,
+    });
+  }, [shouldShowAds, showBottomNav]);
 
   // Firm Switcher Slide & Glow Transition
   const prevFirmIdRef = React.useRef<string>(activeFirm.id);
@@ -588,7 +604,13 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           onTouchStart={handleMainTouchStart}
           onTouchEnd={handleMainTouchEnd}
           className={`flex-1 w-full max-w-[440px] md:max-w-[1160px] mx-auto px-4 md:px-6 py-4 md:py-6 flex flex-col gap-4 md:gap-6 ${
-            stickyFooter || showBottomNav ? 'pb-28 md:pb-12' : 'pb-28 md:pb-10'
+            shouldShowAds
+              ? stickyFooter
+                ? 'pb-52 md:pb-12'
+                : 'pb-48 md:pb-12'
+              : stickyFooter || showBottomNav
+                ? 'pb-28 md:pb-12'
+                : 'pb-28 md:pb-10'
           }`}
         >
           <div key={screen} className="animate-page-enter flex flex-col gap-4 md:gap-6">
@@ -627,9 +649,13 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           </div>
         </main>
 
-        {/* Sticky Footer (for forms/previews/ledgers) */}
+        {/* Sticky Footer (for forms/previews/ledgers) — lifts cleanly >=16px above AdMob banner on Android */}
         {stickyFooter && (
-          <footer className="no-print fixed md:sticky bottom-0 left-0 right-0 z-30 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant px-4 md:px-6 py-3">
+          <footer
+            className={`no-print fixed md:sticky ${
+              shouldShowAds ? 'bottom-[76px] md:bottom-0' : 'bottom-0'
+            } left-0 right-0 z-30 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant px-4 md:px-6 py-3`}
+          >
             <div className="max-w-[440px] md:max-w-[1160px] mx-auto">{stickyFooter}</div>
           </footer>
         )}
@@ -872,34 +898,57 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             <div className="flex flex-col gap-1.5 max-h-[260px] overflow-y-auto pr-0.5">
               {firms.map((firm) => {
                 const isCurrent = firm.id === activeFirmId;
+                const unlockStatus = getFormUnlockStatus(firm, false);
+                const isLocked = !unlockStatus.unlocked;
+                const rewardedCountdown =
+                  unlockStatus.reason === 'rewarded' && unlockStatus.expiresAtMs
+                    ? formatRemainingUnlockTime(unlockStatus.expiresAtMs)
+                    : null;
                 return (
                   <button
                     key={firm.id}
                     type="button"
                     onClick={() => {
                       triggerHaptic('tap');
+                      if (isLocked) {
+                        setFirmSwitcherOpen(false);
+                        setLockedFirmPrompt(firm);
+                        return;
+                      }
                       setActiveFirm(firm.id);
                       setFirmSwitcherOpen(false);
                     }}
                     className={`w-full p-2.5 rounded-xl text-left flex items-center justify-between gap-2.5 border transition-colors ${
-                      isCurrent
-                        ? 'bg-light-primary/10 border-light-primary dark:border-dark-primary'
-                        : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant/80 hover:border-light-primary/60'
+                      isLocked
+                        ? 'bg-amber-50/40 dark:bg-amber-950/15 border-amber-300/70 dark:border-amber-700/60 hover:border-amber-500'
+                        : isCurrent
+                          ? 'bg-light-primary/10 border-light-primary dark:border-dark-primary'
+                          : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-light-outline-variant/80 hover:border-light-primary/60'
                     }`}
                   >
                     <div className="min-w-0">
                       <p className="text-[13.5px] font-bold text-light-on-surface dark:text-dark-on-surface truncate">
-                        {firm.name}
+                        {isLocked ? `🔒 ${firm.name}` : firm.name}
                       </p>
                       <p className="text-[11px] text-light-on-surface-variant truncate">
                         Firm {firm.slotNumber} · {firm.businessType}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="px-2 py-0.5 rounded-full bg-light-primary/10 text-light-primary dark:text-dark-primary text-[10px] font-bold">
-                        OWNER
-                      </span>
-                      {isCurrent && (
+                      {isLocked ? (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200 text-[10px] font-bold">
+                          LOCKED
+                        </span>
+                      ) : rewardedCountdown ? (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200 font-mono text-[9.5px] font-bold">
+                          {rewardedCountdown}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-light-primary/10 text-light-primary dark:text-dark-primary text-[10px] font-bold">
+                          OWNER
+                        </span>
+                      )}
+                      {isCurrent && !isLocked && (
                         <span className="material-symbols-outlined text-[18px] text-light-primary dark:text-dark-primary" aria-hidden="true">
                           check_circle
                         </span>
@@ -930,6 +979,16 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
           </button>
         </div>
       </Modal>
+
+      {/* Play Store Policy-Compliant Locked Form Unlock Modal */}
+      <LockedFormModal
+        firm={lockedFirmPrompt}
+        onClose={() => setLockedFirmPrompt(null)}
+        onUnlocked={(firm) => {
+          setLockedFirmPrompt(null);
+          setActiveFirm(firm.id);
+        }}
+      />
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { adMobController } from '../services/adMobService';
 
 export interface SheetDefinition {
   name: string;
@@ -71,6 +72,7 @@ export function downloadExcelXLSX(filename: string, sheets: SheetDefinition[]): 
   const safeName = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
   const blob = buildExcelWorkbookBlob(sheets);
   triggerBlobDownload(safeName, blob);
+  adMobController.recordAdActivity('excel-download');
 }
 
 export function downloadJSONBackup(filename: string, data: unknown): void {

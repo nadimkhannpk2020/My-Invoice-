@@ -19,6 +19,7 @@ import {
 } from '../types';
 import { numberToIndianWords } from './formatters';
 import { triggerBlobDownload } from './exportUtils';
+import { adMobController } from '../services/adMobService';
 
 type AutoTableFn = (doc: jsPDF, options: UserOptions) => void;
 
@@ -1319,6 +1320,7 @@ export async function downloadPDFBlob(filename: string, blob: Blob): Promise<voi
           dialogTitle: 'Save or Open PDF',
         });
       }
+      adMobController.recordAdActivity('pdf-download');
       return;
     } catch {
       // Fallback to web blob download if native plugins unavailable
@@ -1326,6 +1328,7 @@ export async function downloadPDFBlob(filename: string, blob: Blob): Promise<voi
   }
 
   triggerBlobDownload(safeName, blob);
+  adMobController.recordAdActivity('pdf-download');
 }
 
 export async function shareFileNatively(
@@ -1347,6 +1350,7 @@ export async function shareFileNatively(
           files: [uri],
           dialogTitle: title,
         });
+        adMobController.recordAdActivity('native-share');
         return 'shared';
       } catch {
         await Share.share({
@@ -1355,6 +1359,7 @@ export async function shareFileNatively(
           url: uri,
           dialogTitle: title,
         });
+        adMobController.recordAdActivity('native-share');
         return 'shared';
       }
     } catch {
@@ -1370,6 +1375,7 @@ export async function shareFileNatively(
     };
     if (typeof nav.share === 'function' && typeof nav.canShare === 'function' && nav.canShare({ files: [file] })) {
       await nav.share({ title, text, files: [file] });
+      adMobController.recordAdActivity('web-share');
       return 'shared';
     }
   } catch (err: unknown) {
@@ -1381,5 +1387,6 @@ export async function shareFileNatively(
 
   // 3. Universal fallback: download the actual PDF/Excel file directly so user can attach to WhatsApp/Email
   triggerBlobDownload(safeName, blob);
+  adMobController.recordAdActivity('file-export');
   return 'downloaded';
 }

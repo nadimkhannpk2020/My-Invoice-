@@ -10,6 +10,7 @@ import {
 } from '../services/accessControlService';
 import { pushSharedFirmWorkspace, SESSION_CLIENT_ID } from '../services/cloudSyncService';
 import { triggerActionFeedback } from '../utils/haptics';
+import { Modal } from './Modal';
 
 const ROLE_OPTIONS: Array<{ value: FirmAccessRole; label: string; desc: string }> = [
   {
@@ -71,6 +72,7 @@ export const TeamAccessSection: React.FC = () => {
     activeFirmAccess,
     activeFirmRole,
     appDownloadLink,
+    hasVipAccess,
     workspace,
     showToast,
   } = useApp();
@@ -83,13 +85,15 @@ export const TeamAccessSection: React.FC = () => {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
+  const [teamLockModalOpen, setTeamLockModalOpen] = useState(false);
   const [recentInvite, setRecentInvite] = useState<{
     memberEmail: string;
     role: FirmAccessRole;
     firmName: string;
   } | null>(null);
 
-  const isFirmOwner = Boolean(user && activeFirmRole === 'owner');
+  const isTeamLockedForFreeUser = Boolean(user && !hasVipAccess && !activeFirmAccess.isShared);
+  const isFirmOwner = Boolean(user && activeFirmRole === 'owner' && !isTeamLockedForFreeUser);
   const targetOwnerUid = activeFirmAccess.isShared
     ? activeFirmAccess.ownerUid
     : user?.uid || '';
@@ -125,6 +129,80 @@ export const TeamAccessSection: React.FC = () => {
   // Strict role enforcement: hide Team & Multi-User Access management from Viewer and Editor
   if (user && activeFirmRole !== 'owner') {
     return null;
+  }
+
+  // Freemium Lock: Multi-User / Team Access is locked across ALL forms for regular free users
+  if (isTeamLockedForFreeUser) {
+    return (
+      <>
+        <section className="p-4 rounded-2xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-amber-300/80 dark:border-amber-700/60 shadow-sm flex flex-col gap-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[21px]" aria-hidden="true">
+                  lock
+                </span>
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-headline text-[15px] font-bold text-light-on-surface dark:text-dark-on-surface">
+                    🔒 Team &amp; Multi-User Access
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 text-[10px] font-bold uppercase">
+                    Pro Plan
+                  </span>
+                </div>
+                <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">
+                  Invite staff &amp; accountants with Editor or Viewer roles across your business firms.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              triggerActionFeedback(e);
+              setTeamLockModalOpen(true);
+            }}
+            className="w-full min-h-[44px] px-4 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/60 text-amber-950 dark:text-amber-200 text-[13px] font-bold inline-flex items-center justify-center gap-2 transition-colors"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              lock
+            </span>
+            <span>🔒 Unlock Multi-User Team Access</span>
+          </button>
+        </section>
+
+        <Modal
+          open={teamLockModalOpen}
+          title="Multi-User Team Access"
+          subtitle="Pro Feature"
+          onClose={() => setTeamLockModalOpen(false)}
+          maxWidthClass="max-w-sm"
+        >
+          <div className="flex flex-col gap-4 pb-1">
+            <div className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[22px]" aria-hidden="true">
+                  workspace_premium
+                </span>
+              </div>
+              <p className="text-[13.5px] font-medium text-light-on-surface dark:text-dark-on-surface leading-relaxed">
+                Multi-User Team Access is available in Pro Plan (Coming Soon).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTeamLockModalOpen(false)}
+              className="w-full min-h-[44px] rounded-xl bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13.5px] font-bold"
+            >
+              OK
+            </button>
+          </div>
+        </Modal>
+      </>
+    );
   }
 
   const syncOwnerFirmDocNow = async () => {

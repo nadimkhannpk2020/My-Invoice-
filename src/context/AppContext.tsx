@@ -11,18 +11,21 @@ import {
   FirmProfile,
   FirmWorkspaceData,
   FormMode,
+  FormUnlockStatus,
   isPharmacyFirm,
   LetterPadData,
   MedicineItem,
   PaymentMode,
   PurchaseEntryRecord,
   QuotationRecord,
+  RemoteAppSettings,
   ReturnNoteRecord,
   SalesInvoiceRecord,
   ScannedPurchaseDraft,
   ScreenId,
   SharedAccessRecord,
   Supplier,
+  UserAdminGrant,
   UserEntitlements,
   VisitingCardRecord,
 } from '../types';
@@ -67,14 +70,30 @@ import {
   computeUserEntitlements,
   DEFAULT_APP_DOWNLOAD_LINK,
   fetchSharedFirmsForMember,
+  isRootMasterAdminEmail,
   removeProEmailFromAdmins,
   saveAppDownloadLinkToAdmins,
   subscribeAdminConfig,
   subscribeSharedFirmsForMember,
   syncSharedAccessFirmProfile,
 } from '../services/accessControlService';
+import {
+  DEFAULT_REMOTE_APP_SETTINGS,
+  evaluateFormUnlockStatus,
+  getCanonicalFormIdForFirm,
+  hasAnyIndividualUnlockedFormGrant,
+  hasFullVipAccess,
+  REWARDED_UNLOCK_DURATION_MS,
+  saveRemoteAppSettings,
+  subscribeRemoteAppSettings,
+  subscribeUserAccountFlags,
+  subscribeUserAdminGrant,
+  touchUserDirectoryRecord,
+} from '../services/remoteConfigService';
+import { adMobController, isNativeAndroidPlatform } from '../services/adMobService';
 
 const STORAGE_KEY = 'my_invoice_erp_state_v1';
+const REWARD_UNLOCKS_STORAGE_PREFIX = 'my_invoice_reward_unlocks_v1_';
 const STORAGE_LAST_UID_KEY = 'my_invoice_last_uid_v1';
 const STORAGE_ACTIVE_FIRM_PREFIX = 'my_invoice_active_firm_v1_';
 
@@ -100,6 +119,16 @@ interface AppContextValue {
   grantProEmail: (email: string) => Promise<void>;
   revokeProEmail: (email: string) => Promise<void>;
   updateAppDownloadLink: (link: string) => Promise<void>;
+  hasVipAccess: boolean;
+  isNativeAndroid: boolean;
+  isDesktopWebBlocked: boolean;
+  isAccountSuspended: boolean;
+  shouldShowAds: boolean;
+  remoteSettings: RemoteAppSettings;
+  updateRemoteSettings: (patch: Partial<RemoteAppSettings>) => Promise<void>;
+  getFormUnlockStatus: (firm: Pick<FirmProfile, 'id' | 'slotNumber'>, isSharedFirm?: boolean) => FormUnlockStatus;
+  unlockFormWithRewardedAd: (firm: FirmProfile) => Promise<{ earned: boolean; message?: string }>;
+  recordAdActivity: (actionTag?: string) => void;
   isPharmacy: boolean;
   itemLabel: string;
   itemNameLabel: string;
@@ -525,9 +554,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastPushedFirmFpsRef = useRef<Record<string, string>>({});
   const pushDebounceRef = useRef<number | null>(null);
 
-  // Dynamic Super Admin (config/admins.proEmails & appDownloadLink) & Multi-User Shared Firms state
+  // Dynamic Super Admin (config/admins, app_config/settings, admin_grants) & Multi-User Shared Firms state
   const [adminProEmails, setAdminProEmails] = useState<string[]>([]);
   const [appDownloadLink, setAppDownloadLink] = useState<string>(DEFAULT_APP_DOWNLOAD_LINK);
+  const [remoteSettings, setRemoteSettings] = useState<RemoteAppSettings>(DEFAULT_REMOTE_APP_SETTINGS);
+  const [userAdminGrant, setUserAdminGrant] = useState<UserAdminGrant | null>(null);
+  const [userAccountFlags, setUserAccountFlags] = useState<{
+    isPro: boolean;
+    isSuspended: boolean;
+    unlockedForms: Record<string, boolean>;
+  }>({ isPro: false, isSuspended: false, unlockedForms: {} });
+  const [accessFlagsLoaded, setAccessFlagsLoaded] = useState<boolean>(false);
+  const [rewardedUnlocks, setRewardedUnlocks] = useState<Record<string, number>>({});
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
   const [sharedAccessRecords, setSharedAccessRecords] = useState<SharedAccessRecord[]>([]);
   const [sharedWorkspaces, setSharedWorkspaces] = useState<Record<string, FirmWorkspaceData>>({});
   const lastPushedSharedFirmFpsRef = useRef<Record<string, string>>({});
@@ -537,9 +577,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const hasOwnCloudDataRef = useRef<boolean>(false);
   const userExplicitlyPickedOwnFirmRef = useRef<boolean>(false);
 
+  const isNativeAndroid = useMemo(() => isNativeAndroidPlatform(), []);
+
+  const hasVipAccess = useMemo(
+    () =>
+      hasFullVipAccess({
+        userEmail: user?.email,
+        sharedAccessRecords,
+        adminProEmails,
+        userGrant: userAdminGrant,
+        userDocIsPro: userAccountFlags.isPro,
+      }),
+    [user?.email, sharedAccessRecords, adminProEmails, userAdminGrant, userAccountFlags.isPro]
+  );
+
+  const hasIndividualFormGrants = useMemo(
+    () => hasAnyIndividualUnlockedFormGrant(userAdminGrant, userAccountFlags.unlockedForms),
+    [userAdminGrant, userAccountFlags.unlockedForms]
+  );
+
+  const isAccountSuspended = useMemo(
+    () =>
+      Boolean(user) &&
+      !isRootMasterAdminEmail(user?.email) &&
+      Boolean(userAdminGrant?.isSuspended || userAccountFlags.isSuspended),
+    [user, userAdminGrant?.isSuspended, userAccountFlags.isSuspended]
+  );
+
+  const isDesktopWebBlocked = useMemo(
+    () =>
+      !isNativeAndroid &&
+      Boolean(user) &&
+      accessFlagsLoaded &&
+      !hasVipAccess &&
+      !hasIndividualFormGrants,
+    [isNativeAndroid, user, accessFlagsLoaded, hasVipAccess, hasIndividualFormGrants]
+  );
+
+  const shouldShowAds = useMemo(
+    () => isNativeAndroid && Boolean(remoteSettings.adsEnabled) && !hasVipAccess,
+    [isNativeAndroid, remoteSettings.adsEnabled, hasVipAccess]
+  );
+
   const entitlements: UserEntitlements = useMemo(
-    () => computeUserEntitlements(user?.email, adminProEmails),
-    [user?.email, adminProEmails]
+    () => computeUserEntitlements(user?.email, adminProEmails, hasVipAccess),
+    [user?.email, adminProEmails, hasVipAccess]
   );
 
   // Always keep persisted own-firm activeFirmId pointing to an owned firm so shared firms never leak into personal meta
@@ -1050,10 +1132,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const id = Date.now();
     setSaveSuccessBanner({ id, title, subtitle });
     triggerHaptic('success');
+    // Rule B: Global Activity Interstitial Ad Counter for non-Pro Android users
+    const nonActivityTitles = new Set([
+      'Saved & Syncing',
+      'Workspace Saved',
+      'Business Profile Saved!',
+    ]);
+    if (!nonActivityTitles.has(title)) {
+      adMobController.recordAdActivity(`save:${title}`);
+    }
     window.setTimeout(() => {
       setSaveSuccessBanner((curr) => (curr?.id === id ? null : curr));
     }, 2200);
   };
+
+  const recordAdActivity = useCallback((actionTag = 'action') => {
+    adMobController.recordAdActivity(actionTag);
+  }, []);
 
   const clearErrorAlert = () => setErrorAlert(null);
 
@@ -1063,18 +1158,153 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     triggerHaptic('warning');
   };
 
-  // Subscribe to Firestore `config/admins` (proEmails + appDownloadLink) whenever a user is signed in
+  // Keep 24-hour rewarded unlock countdowns fresh every 60 seconds
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Load persisted 24-hour rewarded unlocks for the active user
+  useEffect(() => {
+    const key = `${REWARD_UNLOCKS_STORAGE_PREFIX}${user?.uid || 'local'}`;
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, number>;
+        if (parsed && typeof parsed === 'object') {
+          const now = Date.now();
+          const cleaned: Record<string, number> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'number' && v > now) cleaned[k] = v;
+          }
+          setRewardedUnlocks(cleaned);
+          return;
+        }
+      }
+    } catch {
+      // ignore parse errors
+    }
+    setRewardedUnlocks({});
+  }, [user?.uid]);
+
+  // Configure AdMob test-mode controller whenever remote adsEnabled / adThreshold / VIP changes
+  useEffect(() => {
+    adMobController.configure({
+      adsAllowed: shouldShowAds,
+      adThreshold: remoteSettings.adThreshold,
+    });
+  }, [shouldShowAds, remoteSettings.adThreshold]);
+
+  // Rule B: Record print completion globally across Invoices, Letter Pads, Visiting Cards & Reports
+  useEffect(() => {
+    const onAfterPrint = () => {
+      adMobController.recordAdActivity('print-doc');
+    };
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => window.removeEventListener('afterprint', onAfterPrint);
+  }, []);
+
+  // Safeguard: If a user's active own firm becomes locked (e.g. 24h rewarded unlock expired),
+  // automatically switch back to the first unlocked own firm.
+  useEffect(() => {
+    if (activeFirmId.startsWith('shared__')) return;
+    const currentOwn = firms.find((f) => f.id === activeFirmId);
+    if (!currentOwn) return;
+    const status = evaluateFormUnlockStatus({
+      firm: currentOwn,
+      isSharedFirm: false,
+      isVip: hasVipAccess,
+      remoteSettings,
+      userGrant: userAdminGrant,
+      userDocUnlockedForms: userAccountFlags.unlockedForms,
+      rewardedUnlocks,
+      nowMs: nowTick,
+    });
+    if (!status.unlocked) {
+      const firstUnlocked = firms.find((f) =>
+        evaluateFormUnlockStatus({
+          firm: f,
+          isSharedFirm: false,
+          isVip: hasVipAccess,
+          remoteSettings,
+          userGrant: userAdminGrant,
+          userDocUnlockedForms: userAccountFlags.unlockedForms,
+          rewardedUnlocks,
+          nowMs: nowTick,
+        }).unlocked
+      );
+      if (firstUnlocked && firstUnlocked.id !== activeFirmId) {
+        setActiveFirmIdState(firstUnlocked.id);
+      }
+    }
+  }, [
+    activeFirmId,
+    firms,
+    hasVipAccess,
+    remoteSettings,
+    userAdminGrant,
+    userAccountFlags.unlockedForms,
+    rewardedUnlocks,
+    nowTick,
+  ]);
+
+  // Subscribe to Firestore `config/admins` (proEmails + appDownloadLink) & `app_config/settings`
   useEffect(() => {
     if (!user) {
       setAdminProEmails([]);
       setAppDownloadLink(DEFAULT_APP_DOWNLOAD_LINK);
+      setRemoteSettings(DEFAULT_REMOTE_APP_SETTINGS);
+      setUserAdminGrant(null);
+      setUserAccountFlags({ isPro: false, isSuspended: false, unlockedForms: {} });
+      setAccessFlagsLoaded(true);
       return;
     }
-    const unsub = subscribeAdminConfig((cfg) => {
+
+    setAccessFlagsLoaded(isRootMasterAdminEmail(user.email));
+    let grantResolved = false;
+    let userDocResolved = false;
+    let adminConfigResolved = false;
+    const maybeMarkLoaded = () => {
+      if (grantResolved && userDocResolved && adminConfigResolved) {
+        setAccessFlagsLoaded(true);
+      }
+    };
+
+    // Safety timeout so offline devices never stall waiting for remote grant docs
+    const safetyTimer = window.setTimeout(() => setAccessFlagsLoaded(true), 2200);
+
+    void touchUserDirectoryRecord(user.uid, user.email);
+
+    const unsubAdmin = subscribeAdminConfig((cfg) => {
       setAdminProEmails(cfg.proEmails);
       setAppDownloadLink(cfg.appDownloadLink || DEFAULT_APP_DOWNLOAD_LINK);
+      adminConfigResolved = true;
+      maybeMarkLoaded();
     });
-    return () => unsub();
+
+    const unsubRemote = subscribeRemoteAppSettings((settings) => {
+      setRemoteSettings(settings);
+    });
+
+    const unsubGrant = subscribeUserAdminGrant(user.email || '', (grant) => {
+      setUserAdminGrant(grant);
+      grantResolved = true;
+      maybeMarkLoaded();
+    });
+
+    const unsubUserDoc = subscribeUserAccountFlags(user.uid, (flags) => {
+      setUserAccountFlags(flags);
+      userDocResolved = true;
+      maybeMarkLoaded();
+    });
+
+    return () => {
+      window.clearTimeout(safetyTimer);
+      unsubAdmin();
+      unsubRemote();
+      unsubGrant();
+      unsubUserDoc();
+    };
   }, [user]);
 
   // Subscribe to Firestore `sharedAccess` for firms shared WITH this user's email
@@ -1167,6 +1397,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('App Download Link saved');
     },
     [user?.email]
+  );
+
+  const updateRemoteSettings = useCallback(
+    async (patch: Partial<RemoteAppSettings>) => {
+      await saveRemoteAppSettings(patch, user?.email);
+      setRemoteSettings((prev) => ({
+        ...prev,
+        ...patch,
+        freeForms: patch.freeForms ? { ...prev.freeForms, ...patch.freeForms } : prev.freeForms,
+        noticeBanner: patch.noticeBanner ? { ...prev.noticeBanner, ...patch.noticeBanner } : prev.noticeBanner,
+      }));
+    },
+    [user?.email]
+  );
+
+  const getFormUnlockStatus = useCallback(
+    (firm: Pick<FirmProfile, 'id' | 'slotNumber'>, isSharedFirm = false): FormUnlockStatus =>
+      evaluateFormUnlockStatus({
+        firm,
+        isSharedFirm,
+        isVip: hasVipAccess,
+        remoteSettings,
+        userGrant: userAdminGrant,
+        userDocUnlockedForms: userAccountFlags.unlockedForms,
+        rewardedUnlocks,
+        nowMs: nowTick,
+      }),
+    [
+      hasVipAccess,
+      remoteSettings,
+      userAdminGrant,
+      userAccountFlags.unlockedForms,
+      rewardedUnlocks,
+      nowTick,
+    ]
+  );
+
+  const unlockFormWithRewardedAd = useCallback(
+    async (firm: FirmProfile): Promise<{ earned: boolean; message?: string }> => {
+      const result = await adMobController.showRewardedUnlockAd();
+      if (!result.earned) {
+        if (result.message) showToast(result.message);
+        return result;
+      }
+      const expiresAt = Date.now() + REWARDED_UNLOCK_DURATION_MS;
+      const canonicalId = getCanonicalFormIdForFirm(firm);
+      setRewardedUnlocks((prev) => {
+        const next = {
+          ...prev,
+          [canonicalId]: expiresAt,
+          [firm.id]: expiresAt,
+        };
+        try {
+          localStorage.setItem(
+            `${REWARD_UNLOCKS_STORAGE_PREFIX}${user?.uid || 'local'}`,
+            JSON.stringify(next)
+          );
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setNowTick(Date.now());
+      showToast(`Unlocked "${firm.name}" for 24 hours!`);
+      return { earned: true };
+    },
+    [user?.uid]
   );
 
   const ownedFirmEntries = useMemo(
@@ -1446,8 +1743,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const setActiveFirm = (firmId: string) => {
+    const previousFirmId = activeFirmIdRef.current;
+    const isSharedTarget = firmId.startsWith('shared__');
+    if (!isSharedTarget) {
+      const targetFirm = firms.find((f) => f.id === firmId);
+      if (targetFirm && !getFormUnlockStatus(targetFirm, false).unlocked) {
+        showToast('This form is locked. Watch a short video ad to unlock for 24 hours.');
+        return;
+      }
+    }
+
     setActiveFirmIdState(firmId);
-    if (!firmId.startsWith('shared__')) {
+    if (!isSharedTarget) {
       userExplicitlyPickedOwnFirmRef.current = true;
     }
     if (user?.uid) {
@@ -1472,6 +1779,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setEditingPurchaseId(null);
     setPreviewInvoiceDraft(null);
     setPreviewChallanDraft(null);
+
+    // Rule C: Form Switch Interstitial Ad for non-Pro Android users (respects 45s cooldown)
+    if (previousFirmId && previousFirmId !== firmId) {
+      adMobController.triggerFormSwitchInterstitial();
+    }
   };
 
   const saveFirmProfile = (firm: FirmProfile) => {
@@ -2855,6 +3167,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         grantProEmail,
         revokeProEmail,
         updateAppDownloadLink,
+        hasVipAccess,
+        isNativeAndroid,
+        isDesktopWebBlocked,
+        isAccountSuspended,
+        shouldShowAds,
+        remoteSettings,
+        updateRemoteSettings,
+        getFormUnlockStatus,
+        unlockFormWithRewardedAd,
+        recordAdActivity,
         isPharmacy,
         itemLabel,
         itemNameLabel,

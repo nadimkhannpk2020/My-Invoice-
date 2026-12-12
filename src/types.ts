@@ -500,3 +500,41 @@ export interface FirmAccessDescriptor {
   isShared: boolean;
 }
 
+export interface RemoteNoticeBanner {
+  enabled: boolean;
+  message: string;
+}
+
+export interface RemoteAppSettings {
+  adsEnabled: boolean;
+  adThreshold: number;
+  freeForms: Record<string, boolean>;
+  noticeBanner: RemoteNoticeBanner;
+  minAppVersion: string;
+  updateMessage: string;
+  forceUpdate?: boolean;
+}
+
+export interface UserAdminGrant {
+  email: string;
+  uid?: string;
+  isPro: boolean;
+  unlockedForms: Record<string, boolean>;
+  isSuspended: boolean;
+  updatedAtMs?: number;
+}
+
+export interface FormUnlockStatus {
+  unlocked: boolean;
+  reason: 'vip' | 'free-default' | 'remote-free' | 'admin-grant' | 'rewarded' | 'locked';
+  expiresAtMs?: number;
+}
+
+export interface RegisteredUserSummary {
+  uid: string;
+  email: string;
+  isPro: boolean;
+  isSuspended: boolean;
+  unlockedForms: Record<string, boolean>;
+  updatedAtMs?: number;
+}
